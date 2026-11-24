@@ -2,7 +2,7 @@
 
 REQ-21・REQ-33。CLI 7 工程のうち `evaluate`・`package`・`infer` の出力 JSON・照合・終了コードの詳細を置く。もとは `AGENTS.md`「sandbox 下の完走確認」節の 1 項目にあった文を、中身を変えずに移した。
 
-`AGENTS.md` から参照され、PR 自動レビュー（codex）は base の版を根拠に読む。CLI の JSON 出力・終了コード・照合の規則を変える差分は、同じ PR で本書も直す。
+`AGENTS.md` から参照され、PR 自動レビュー（codex）は base の版を根拠に読む。`evaluate`・`package`・`infer` の JSON 出力・終了コード・照合の規則を変える差分は、同じ PR で本書も直す。
 
 ## `evaluate` の評価と出力 JSON（REQ-24・#314・#477〜#480）
 
