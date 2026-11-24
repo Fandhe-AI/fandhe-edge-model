@@ -9,7 +9,7 @@
 - `docs/spec`（`fandhe-edge-model-spec` submodule）は private であり、レビュー実行環境からは読めない前提とする。レビューでは spec 本文との一致を判定材料にせず、**REQ-n・TASK-n・M-n・PoC-n の併記があるか** という、diff だけで確認できる観点に限定する。ID が欠けた spec 由来の変更は「spec 参照規約」観点（P1）として指摘する
 - Rust の crate は `crates/<name>/` の 1 階層に置く。TASK-15.2（#28）で `crates/core`（`fandhe-edge-core`。共通コア）・`crates/cli`（`fandhe-edge-cli`。操作アダプターの CLI）を、TASK-17.1-1（#44）で `crates/data`（`fandhe-edge-data`。データ契約）を、TASK-24.1-1（#59）で `crates/eval`（`fandhe-edge-eval`。評価器）を作成した。#117 で `crates/runtime`（`fandhe-edge-runtime`。成果物・推論 SDK）、TASK-39.2-1（#153）で `crates/guard`、issue #177 で `crates/train` も作成済み。TUI・MCP の crate は後続 TASK で追加する。本書の層区分は spec の 6 層（共通コア・データ契約・学習ワーカー・評価器・成果物 / 推論 SDK・操作アダプター）に従う
 - 本書の各観点の詳細な根拠は `.claude/rules/`（`security.md`・`evaluation-contract.md`・`coding-rust.md`・`coding-python.md`・`dependency-policy.md`・`licensing.md`・`ci.md` 等）にある。レビュー環境の作業ツリーには `.claude/` が無いため、`git show <base>:.claude/rules/<名前>.md` で base の版を読む（PR 側の版は根拠にしない。PR が書き換えた規約はマージ後の次の PR から効く）。本書に無い規約は base の `.claude/rules/`・`CLAUDE.md` を根拠にしてよい。本書と `.claude/rules/` が食い違う場合は、本書の優先度判定を正としつつ、食い違い自体を P2 として指摘する
-- レビューに渡るのは差分・変更ファイル一覧・本書（base 版）・人の未解決スレッドで、PR 本文は渡らない。PR 本文・Issue・AI の指摘スレッドへの返信は判断材料にしない。本書で「記録があるか」を確かめる項目は、差分・リポ内のファイル（`docs/design/`・台帳 `dependency-approvals.json`・`unsafe-allowlist.json` 等）・コミット本文（`git log <merge-base>..<head>`）で確かめる。本書や参照先の `.claude/rules/` が PR 本文・Issue への記載を求める項目（フック追加の理由と実測値など）も同じで、差分かコミット本文に同じ記録があるかで確かめ、無ければ記録なしとして扱う
+- レビューに渡るのは差分・変更ファイル一覧・本書（base 版）・人の未解決スレッドで、PR 本文は渡らない。PR 本文・Issue・AI の指摘スレッドへの返信は判断材料にしない。本書で「記録があるか」を確かめる項目は、差分・リポ内のファイル（`docs/design/`・台帳 `dependency-approvals.json`・`unsafe-allowlist.json` 等）・コミット本文（`git log <merge-base>..<head>`）で確かめる。本書や参照先の `.claude/rules/` が PR 本文・Issue への記載を求める項目（フック追加の理由と実測値など）も同じで、差分かコミット本文に同じ記録があるかで確かめ、無ければ記録なしとして扱う。承認の記録を確かめる行（表の「`unsafe`/FFI」「依存の追加・更新」「重み・データのライセンス」「契約の破壊的変更」）はこの総則の対象外とする。承認の確かめ方は、[#774](https://github.com/Fandhe-AI/fandhe-edge-model/issues/774) で作り直すまで各行の記載（main の扱い）のままとする
 
 ## 優先度定義
 
@@ -206,7 +206,7 @@ make doctor      # 環境診断のみ（何も導入しない）
 | スタブの明示 | 未実装・簡易実装箇所が「実装済みを装って」いないか。ドキュメントコメントに将来仕様と対応する REQ-n が明記されているか | P0 |
 | コメント規約 | crate・モジュールの入口に `//!`、公開 API に `///`（Python は docstring）で役割要約があるか。呼び出し元・呼び出し先の文脈、他層との契約が書かれているか。逐語説明や spec 本文の長い引用になっていないか（`.claude/rules/code-comment-style.md`） | P2 |
 | テストと REQ-n の対応 | 挙動が REQ-n に対応づけてテストされ、テスト名またはドキュメントコメントに ID が記されているか。期待値が具体値で書かれているか（真偽値のみの assert に頼っていないか）。統計計算に既知の数値例による具体値の assert があるか | P1 |
-| スコープ外事項の混入 | 差分に、その PR の関心事と無関係な変更（スコープ外の修正・ついでの整理等）が混ざっていないか。混ざっていれば別 PR へ分けるよう指摘する（Issue への切り出しの有無はレビューから見えないため確かめない。`.claude/rules/out-of-scope-tracking.md`） | P1 |
+| スコープ外事項の追跡 | 実装・レビュー中に見つかったスコープ外の事項が、当該 PR に混入していないか（混ざっていれば別 PR へ分けるよう指摘する）。差分から外したと分かる事項について、差分かコミット本文（`git log <merge-base>..<head>`）に切り出し先の Issue 番号があるか（Issue の中身はレビューから見えないため、番号の有無で確かめる。`.claude/rules/out-of-scope-tracking.md`） | P1 |
 
 ### 再利用・アセット化
 
