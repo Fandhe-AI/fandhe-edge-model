@@ -423,9 +423,9 @@ MAX_AR_EXPORT_CHOICE_LOGPROB_ELEMENTS = 200_000_000
 #: 厳密な上限になる（以前は密な入力かつ PAD なしという限定的な近似
 #: だったが、Slice の導入でこの限定が外れた。PR #222 レビュー指摘）。
 #: 書き出し時点（`_check_ar_export_resources`）では `N=1`・`T=max_bytes`
-#: の 1 ケースを検査する。`N > 1` 分の上限は、`MAX_AR_EXPORT_CHOICE_
-#: LOGPROB_ELEMENTS` の docstring に記した `n_max` の算出式（本定数の
-#: N=1 相当値も分母に使う）を通じて、ONNX グラフ内へ埋め込んだ固定長
+#: の 1 ケースを検査する。`N > 1` 分の上限は、モデル固有の `n_max`（算出は下の
+#: `MAX_AR_INFER_BATCH_N` の説明を参照。本定数の N=1 相当値も分母に使う）を
+#: 通じて、ONNX グラフ内へ埋め込んだ固定長
 #: テーブルの `Gather` で fail-closed に検査する（オーナー判断
 #: 2026-09-28。PR #222 レビュー指摘）。
 MAX_AR_EXPORT_ATTENTION_ELEMENTS = 200_000_000
