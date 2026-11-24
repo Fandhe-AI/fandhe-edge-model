@@ -3,7 +3,8 @@
 //! （REQ-40・TASK-40.1-2・issue #75）。
 //!
 //! 呼び出し文脈: CLI からは呼ばれていない。来歴の取り込みは CLI の `register` 工程
-//! （取り込み時）と `inspect` 工程（改変の再検証）で配線済みだが、どちらも
+//! （取り込み時）と `inspect` 工程（取り込み済み来歴の形式と、学習用の場合は生成元の再検証。
+//! 取り込み時の内容との比較はしない）で配線済みだが、どちらも
 //! `fandhe_edge_cli::project::check_provenance` から [`parse_provenance_json`]・
 //! [`check_default_training_source`] を直接呼ぶ（データ検査と来歴の検査を別々に行うため）。
 //! 本モジュールは両者を 1 回で行うライブラリ関数を提供するに留まる。
