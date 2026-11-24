@@ -2,10 +2,11 @@
 //! （[`crate::provenance::ingest::parse_provenance_json`]）の接続点
 //! （REQ-40・TASK-40.1-2・issue #75）。
 //!
-//! 呼び出し文脈: 将来は CLI の `inspect` 工程（`stages::inspect`）
-//! から、ガード層を通過済みの JSONL 本文と（任意の）来歴 JSON 文字列を
-//! 受け取って呼ばれる想定。現行の `stages::inspect` からは未接続（来歴の取り込みの配線は未着手）
-//! のため、本モジュールは接続点となるライブラリ関数を提供するに留まる。
+//! 呼び出し文脈: CLI からは呼ばれていない。来歴の取り込みは CLI の `register` 工程
+//! （取り込み時）と `inspect` 工程（改変の再検証）で配線済みだが、どちらも
+//! `fandhe_edge_cli::project::check_provenance` から [`parse_provenance_json`]・
+//! [`check_default_training_source`] を直接呼ぶ（データ検査と来歴の検査を別々に行うため）。
+//! 本モジュールは両者を 1 回で行うライブラリ関数を提供するに留まる。
 //!
 //! [`crate::inspect::InspectOutcome`]・[`crate::inspect::inspect_records`]
 //! のシグネチャ・構造は変更しない（既存テスト
