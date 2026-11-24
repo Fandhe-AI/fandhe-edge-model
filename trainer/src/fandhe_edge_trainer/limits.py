@@ -118,7 +118,7 @@ MAX_SEED = 2**32 - 1
 #: （`train_mlx.py` の `BUDGET = 3600.0` と同じ水準）。証拠種別: 目安。
 #: REQ-18 の探索予算「1 時間」との関係（オーナー判断 2026-09-27。spec の REQ-18・
 #: TASK-18.1・18.2 に注記済み）: 探索予算は全候補の学習の合計に対する予算で、
-#: 選定（TASK-18.1。未着手）は候補ごとの持ち時間を決めて、リクエストの
+#: 選定（TASK-18.1。`crates/train` に実装済み・#83・#84）は候補ごとの持ち時間を決めて、リクエストの
 #: `time_limit_seconds` で各学習ジョブへ渡す。本定数は、その持ち時間が超えては
 #: ならない 1 ジョブの絶対の上限として残す（持ち時間に達した候補は TASK-18.2 で
 #: 「予算到達」と記録し、合格扱いにしない）。
@@ -396,17 +396,19 @@ MAX_AR_ATTENTION_ELEMENTS = 200_000_000
 #: 参照）の要素数上限（`K × M × VOCAB_SIZE`）。書き出し前（グラフ構築前）に
 #: この上限で fail-closed に拒否する（`limit_exceeded`・exit 20）。
 #:
-#: バッチ件数 N 分の上限は、書き出し時に `MAX_AR_INFER_BATCH_N` との
-#: 組み合わせで `n_max = min(MAX_AR_INFER_BATCH_N, 本定数 // (本定数の
-#: N=1 相当値))` として算出し、ONNX グラフ内へ埋め込んだ固定長テーブルの
+#: バッチ件数 N 分の上限は、書き出し時にモデル固有の `n_max`（算出は下の
+#: `MAX_AR_INFER_BATCH_N` の説明を参照）として算出し、ONNX グラフ内へ埋め込んだ固定長テーブルの
 #: `Gather`（`_export_ar_onnx` の `n_guard_table` 参照）で fail-closed に
 #: 検査する（推論時の実際の N がこの `n_max` を超えると Gather が範囲外
 #: 参照で失敗する。オーナー判断 2026-09-28。PR #222 レビュー指摘を受けて
 #: グラフ内で完結させる方針に変更。以前は推論ランタイム・ガード層側の
 #: 将来対応としていたが、ガード層は未実装のため空隙が残っていた）。
-#: ガード層（REQ-39。パス未確定）は実装後も、同じ条件を `invalid_input`
+#: ガード層（REQ-39・`crates/guard`）でも、同じ条件を `invalid_input`
 #: として拒否すべき（グラフ内の失敗は `runtime_error`/exit 70 にしかならず、
-#: 機械可読な入力エラーにはならないため）。
+#: 機械可読な入力エラーにはならないため）。現状、1 回の ONNX グラフ実行に渡す N の上限
+#: （`n_max`）はグラフ内でだけ強制し、ガード層でこの N を検査して
+#: `invalid_input` を返す処理は未実装。Rust のバッチ推論 API が受け付ける入力件数の上限
+#: （`MAX_INFER_BATCH_LEN`）とは別の上限である。
 MAX_AR_EXPORT_CHOICE_LOGPROB_ELEMENTS = 200_000_000
 
 #: decoder の attention が確保しうる要素数（`N × K × heads × layers × L^2`。
@@ -421,9 +423,9 @@ MAX_AR_EXPORT_CHOICE_LOGPROB_ELEMENTS = 200_000_000
 #: 厳密な上限になる（以前は密な入力かつ PAD なしという限定的な近似
 #: だったが、Slice の導入でこの限定が外れた。PR #222 レビュー指摘）。
 #: 書き出し時点（`_check_ar_export_resources`）では `N=1`・`T=max_bytes`
-#: の 1 ケースを検査する。`N > 1` 分の上限は、`MAX_AR_EXPORT_CHOICE_
-#: LOGPROB_ELEMENTS` の docstring に記した `n_max` の算出式（本定数の
-#: N=1 相当値も分母に使う）を通じて、ONNX グラフ内へ埋め込んだ固定長
+#: の 1 ケースを検査する。`N > 1` 分の上限は、モデル固有の `n_max`（算出は下の
+#: `MAX_AR_INFER_BATCH_N` の説明を参照。本定数の N=1 相当値も分母に使う）を
+#: 通じて、ONNX グラフ内へ埋め込んだ固定長
 #: テーブルの `Gather` で fail-closed に検査する（オーナー判断
 #: 2026-09-28。PR #222 レビュー指摘）。
 MAX_AR_EXPORT_ATTENTION_ELEMENTS = 200_000_000

@@ -23,7 +23,9 @@
 //! - [`split_files`]: 分割ファイル群（重みの shard。1 ファイル 2 GiB 以下）の受け付け・パッケージ合計の上限（20 GiB。#654）・各 shard の sha256 の記録と照合（TASK-41.2-5・#580）。実装済み。CLI・trainer への配線は #398・#581
 //! - [`kind_version`]: `kind` ごとの `kind_version` 許可リスト判定（TASK-39.6-1・#174）。実装済み。`infer` の `artifact.json` へ CLI 統合済み
 //! - 未統合（#136）: `train` への `kind` 検査（[`kind`] の許可リスト）の統合。`register` は経路の閉じ込め
-//!   （[`path`]）まで接続済み。破損パッケージの確認（TASK-39.6-2・#175）は未着手
+//!   （[`path`]）まで接続済み
+//! - 破損パッケージの拒否の確認（TASK-39.6-2・#175）: `crates/cli/tests/infer_corrupted_package.rs`・
+//!   `crates/runtime/tests/onnx_reject.rs` で済み（証拠種別: テストハーネス）
 
 pub mod base_model;
 pub mod file_size;
