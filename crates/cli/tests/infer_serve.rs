@@ -284,8 +284,10 @@ fn issue787_isolate_does_not_delegate_to_default_serve() {
     let ws = workspace("iso");
     let home = PathBuf::from(format!("/tmp/fe-h-{}", unique("iso")));
     let default_dir = home.join("Library/Application Support/fandhe-edge");
+    // 残った同名のディレクトリを HOME として使い回さない（`create_dir` は既にあれば失敗する）。
+    fs::create_dir(&home).expect("fresh home");
     fs::create_dir_all(default_dir.parent().expect("parent")).expect("home");
-    let _server = Server::start(&ws, &default_dir, "c", &[]);
+    let server = Server::start(&ws, &default_dir, "c", &[]);
     let run = |isolated: bool| {
         let mut cmd = if isolated {
             crate::cli_env::fandhe_edge()
@@ -314,6 +316,8 @@ fn issue787_isolate_does_not_delegate_to_default_serve() {
     let (alone, alone_err) = run(true);
     assert_eq!(alone_err, "");
     assert_eq!(alone, served);
+    // 常駐を止めてから、このテストが作った HOME だけを消す。
+    drop(server);
     let _ = fs::remove_dir_all(&home);
     let _ = fs::remove_dir_all(&ws);
 }
