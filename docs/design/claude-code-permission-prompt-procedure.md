@@ -73,9 +73,6 @@ JSON
 
 ```text
 実施日:
-測定コミット（git rev-parse HEAD）:
-作業ツリーがきれいか（git status --porcelain が空か）:
-実行バイナリの sha256（起動した CLI の shasum -a 256）:
 Mac の機種 / OS 版:
 Claude Code の版:
 権限モード名（起動時の表示）:

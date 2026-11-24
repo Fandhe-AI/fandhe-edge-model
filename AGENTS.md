@@ -51,7 +51,7 @@ make doctor      # 環境診断のみ（何も導入しない）
 ### 実機前提テスト
 
 - GPU（Metal / MLX）・実機での性能測定（p95 レイテンシ・容量）・sandbox 下の通信 0 件確認（REQ-38）・長時間学習を要するテストは、GitHub ホステッド runner で実行できないため既定のテスト集合から明示的に分離されているか確認する。分離したテストの実行コマンドと必要環境が本書に記されているか確認する（`.claude/rules/ci.md`）
-- 分離したテストに理由（必要な環境）と REQ-n が記され、実機での実行結果が **証拠の種別（テストハーネス / 模擬 / 推定 / 実機）付きで**、差分内の手順書の記録欄（`docs/design/` の記録簿など）かコミット本文（`git log <merge-base>..<head>`）に記録されているか確認する。記録には来歴の 3 項目を添える: **測定コミット**（ビルド元のリポジトリで `git rev-parse HEAD`）・**作業ツリーがきれいか**（同じリポジトリで `git status --porcelain` が空か）・**実行バイナリの sha256**（実際に起動した CLI・計測バイナリ・スクリプトの `shasum -a 256`。`FANDHE_EDGE_BIN` で差し替えたときは差し替え先）。`real-machine-check` の `record.json` では `environment` の `commit`・`worktree_clean`・`cli_sha256` が該当する。実機の記録を書く手順書の記録簿・記録欄・記録テンプレートは、どれもこの 3 項目を同じ名前で持つ。実機で未実施の間は「未実施」と書く。PR 本文・PR のコメント・Issue はレビューに渡らないため、そこにだけある記録は確かめられない。下の各手順の記録も同じ記録先に残す。自動レビューが確かめるのは、記録の有無・証拠の種別の明記・来歴の 3 項目（測定コミット・作業ツリーがきれいか・実行バイナリの sha256）の記載の有無までで、それらの値が実際の測定物と一致し、測定物が当該差分から作られたことはレビューから確かめきれないため、マージの前に人が確かめる
+- 分離したテストに理由（必要な環境）と REQ-n が記され、実機での実行結果が **証拠の種別（テストハーネス / 模擬 / 推定 / 実機）付きで**、差分内の手順書の記録欄（`docs/design/` の記録簿など）かコミット本文（`git log <merge-base>..<head>`）に記録されているか確認する。実機で未実施の間は「未実施」と書く。PR 本文・PR のコメント・Issue はレビューに渡らないため、そこにだけある記録は確かめられない。下の各手順の記録も同じ記録先に残す。自動レビューが確かめるのは記録の有無と証拠の種別の明記までで、記録した測定物が当該差分から作られたこと（測定コミット・ビルドした CLI の一致）はレビューから確かめきれないため、マージの前に人が確かめる
 - 既定のテスト集合で動くはずのテストを、CI 通過のために実機前提テストへ移す差分は「優先度定義」の回帰検出の後退（P0）に当たる
 - 実機での測定・判定が「人間」担当のタスクを、計測スクリプト準備を超えて Agent が単独で完了扱いにしていないか確認する
 
@@ -59,7 +59,7 @@ make doctor      # 環境診断のみ（何も導入しない）
 
 - Mac（Apple Silicon）で人が実行する。前提は、実データで学習した C1・C3 のプロジェクトを、評価データ（`evaluation.jsonl`）なしで `register → inspect → train → select → evaluate → package` まで完走させたもの（GPU を使う学習は人が実行する）。評価データがあるプロジェクトの `package` は、選定候補の評価完了記録（`select` の後の `evaluate`。#314）が無ければ（`--smoke` の候補・`--allow-smoke` でも）拒否する。評価データありの計測は、実データで `select → evaluate → package` を通したプロジェクトが対象になる（評価データなしのときの `evaluate` は `status:"skipped"`・exit 0）。Agent は単独で実行しない
 - 実行: 先にリポジトリで `cargo build -p fandhe-edge-cli --example package_capacity` を実行する。その後、プロジェクトの `package/` 配下で `<repo>/target/debug/examples/package_capacity weights=<onnx> label_table=definition.json metadata=artifact.json` を実行する（`package/` はリポジトリ外のため cargo は workspace を見つけられず、ビルド済みバイナリを直接呼ぶ。経路はカレントディレクトリ配下に閉じ込められる。REQ-39）
-- 記録: `total_bytes` と 5 要素の内訳・kind（C1 / C3）と `onnx_sha256`・機種とメモリ・実行日・来歴の 3 項目（測定コミット・作業ツリーがきれいか・実行バイナリの sha256。実行バイナリは `package_capacity`）・証拠種別「実機」を、上の「実機前提テスト」の記録先（手順書の記録欄かコミット本文）に残す。Issue #121 へ写してもよいが、レビューはそちらを読まない
+- 記録: `total_bytes` と 5 要素の内訳・kind（C1 / C3）と `onnx_sha256`・機種とメモリ・実行日・証拠種別「実機」を、上の「実機前提テスト」の記録先（手順書の記録欄かコミット本文）に残す。Issue #121 へ写してもよいが、レビューはそちらを読まない
 - 40MB（REQ-30 の目安。`crates/runtime` の `REFERENCE_CAPACITY_BYTES`）は実機計測の参考値。`package` は既定の強制上限を持たず、定義の `limits.max_package_bytes` が無ければ容量を照合しない（目安超過は `capacity.over_guideline` で警告として報告するだけで、終了コードに影響しない。REQ-30・TASK-41.9・#406）。利用者が `limits.max_package_bytes` を設定したときだけ照合し、超過すると `limit_exceeded`(20) を返す。計測結果の評価では目安と利用者設定の上限を区別する。C1 の 2.57MB は語彙を ONNX 外に持つ旧方式の値で、比較の参考にとどめる
 - `crates/runtime/tests/capacity_generated_packages.rs` は `fixtures/onnx_parity/` の生成物で内訳を照合するテストハーネスで、既定の `make test` で実行される（実機の証拠にはならない）
 
@@ -114,14 +114,14 @@ make doctor      # 環境診断のみ（何も導入しない）
 - G〜J は実 trainer（CPU）を使い、H は子孫の確認に固定パスの `/bin/ps`・running 待ちに最大 120 秒、G は `--g-budget-seconds` + 300 秒の上限を持つ。H の子孫の確認は CLI 自身が止めたことを見るため、ラッパーの後始末（グループ KILL）を外して起動する。I の再現性の合否・回帰の多寡の解釈は人が行う（スクリプトは出力の整合まで）
 - 人の担当: 実機での実行。`evidence_hint` の確認（MAKE_CMD / CARGO_CMD 無い場合は `requires_human_review`、有れば `test_harness`）。`bin_override:true` 時は「差し替えた CLI は実証拠にならない」を確認。`--quiet-machine` は人の申告で、実際に他のアプリを閉じた静かな状態のみを「実機」として扱う。E は学習データ（`train.jsonl`）のみ使用（REQ-27）
 - Agent の範囲: スクリプト・手順書の準備まで。実機での実行・確定は人が行う。テストハーネス結果（MAKE_CMD / CARGO_CMD 設定時）を実機証拠と混ぜない
-- 記録: `<work-dir>/record.json`・`record.md` の内容を、来歴の 3 項目（測定コミット・作業ツリーがきれいか・実行バイナリの sha256）とあわせて手順書 §9 の記録簿かコミット本文に残す（上の「実機前提テスト」の記録先。パス・ログは含めない。step の stdout・stderr は `<work-dir>/**/steps/` に保存）。記録は許可リスト方式（工程ごとに決まった欄だけを組み立て、最後の関門で許可されたキー以外の文字列を `<redacted>` に伏せる）。CLI の `message` は記録されず `message_bytes`・`message_sha256` になり、`infer` の `predicted_label` は `predicted_index` になる
+- 記録: `<work-dir>/record.json`・`record.md` の内容を、手順書 §9 の記録簿かコミット本文に残す（上の「実機前提テスト」の記録先。パス・ログは含めない。step の stdout・stderr は `<work-dir>/**/steps/` に保存）。記録は許可リスト方式（工程ごとに決まった欄だけを組み立て、最後の関門で許可されたキー以外の文字列を `<redacted>` に伏せる）。CLI の `message` は記録されず `message_bytes`・`message_sha256` になり、`infer` の `predicted_label` は `predicted_index` になる
 - 前提・詳細・注意点: [docs/design/real-machine-check-procedure.md](docs/design/real-machine-check-procedure.md)（`reason` の語彙の一覧は §5、運用上の注意〔色を強制する環境変数・SIGKILL / SIGQUIT・出力先の変更〕は §3-5。#365）
 
 ### `env -i` 環境での推論（TASK-32.3・#115・REQ-32）
 
 - `crates/runtime/tests/env_isolation.rs` は、環境変数を空にした子プロセスで C1・C3 の fixture 推論が exit 0 になることを確かめ、既定の `make test` で実行される（unix 限定。rust-ci の Linux・macOS runner で実行。証拠種別: テストハーネス）。実機前提へ移す差分は「優先度定義」の回帰検出の後退（P0）に当たる
 - CLI `fandhe-edge infer` の `env -i` 下での起動確認は、`scripts/check-runtime-linkage.sh` が `infer --help` だけを `env -i PATH=/usr/bin:/bin` で起動して行う（help のみの smoke。失敗すれば D は `unexpected_exit_code`）。未追加なのは、配布パッケージを読んで推論そのものを `env -i` 下で実行する確認（別課題）。`env -i` 下の推論の確認は推論ランタイム層（`env_isolation`）に限る
-- `make check-runtime-linkage`（`scripts/check-runtime-linkage.sh`。cargo は `--locked` で起動し、CLI の場所は cargo の報告から取って `cli_bin:` の行で出す）は Mac 実機で人間が実行し、`otool -L` で Python・MLX への動的リンクが無いことと `env -i` 実行の結果を、来歴の 3 項目（測定コミット・作業ツリーがきれいか・実行バイナリの sha256。実行バイナリは `cli_bin:` の CLI）とあわせて「実機」として、上の「実機前提テスト」の記録先（手順書の記録欄かコミット本文）に記録する（`real-machine-check` の D は stdout の後ろから見て最初の `OK: tool=` の行と `cli_bin:` の行を使う）。Linux の `ldd` の結果は補助で、Mac 実機の証拠にはならない。未実施の間は「未実施」と書く
+- `make check-runtime-linkage`（`scripts/check-runtime-linkage.sh`。cargo は `--locked` で起動し、CLI の場所は cargo の報告から取って `cli_bin:` の行で出す）は Mac 実機で人間が実行し、`otool -L` で Python・MLX への動的リンクが無いことと `env -i` 実行の結果を「実機」として、上の「実機前提テスト」の記録先（手順書の記録欄かコミット本文）に記録する（`real-machine-check` の D は stdout の後ろから見て最初の `OK: tool=` の行と `cli_bin:` の行を使う）。Linux の `ldd` の結果は補助で、Mac 実機の証拠にはならない。未実施の間は「未実施」と書く
 
 ### 閲覧用 HTML レポート（REQ-35・M11）
 

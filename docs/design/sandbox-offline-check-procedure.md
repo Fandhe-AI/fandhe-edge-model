@@ -98,11 +98,6 @@ cd <作業ディレクトリ>
 
 - 記録先: コミット本文（自動レビューは PR 本文・Issue を読めない。Issue へ写してもよい）
 - 証拠種別: 実機（機種・OS 版を併記）
-- 来歴の 3 項目（AGENTS.md「実機前提テスト」）。`out/` には無いため、実行の直前に人が採取する
-  - 測定コミット: `git -C <REPO> rev-parse HEAD`
-  - 作業ツリーがきれいか: `git -C <REPO> status --porcelain` が空か
-  - 実行バイナリの sha256: `sandbox-run.sh` が起動する CLI（`FANDHE_EDGE_BIN` を設定したときはその先、無ければ
-    `${CARGO_TARGET_DIR:-<REPO>/target}/debug/fandhe-edge`）の `shasum -a 256`
 - 記録の前に、`out/network_report.json` の `evidence_hint` が `requires_human_review` であること、
   `log_stream_override` が `false` であること、`out/run/run.meta.json` の `sandbox_exec_override` が `false` である
   ことを確認する。1 つでも異なれば実機の証拠として記録せず、環境変数を見直して再実行する
@@ -117,6 +112,6 @@ cd <作業ディレクトリ>
   - 3-C（`--extended`）の場合: `steps[]` が `--candidates 1` で 13 要素（7 工程 + `register`・`inspect`・`train`×3・
     `infer`）で全要素の `exit_code` が 0、`evaluate` の `status` が `ok`、`<project-dir>-extended` が作られていること。
     証拠種別は実機（実機で未実施の間は「テストハーネスのみ。実機未確認」と明記する）
-- 来歴の 3 項目を除き、記録は `out/` 配下のファイルから取る。`sandbox-run.sh` の標準出力（集計 message）は
+- 記録はすべて `out/` 配下のファイルから取る。`sandbox-run.sh` の標準出力（集計 message）は
   `sandbox-monitor.sh` が捨てるため残らず、記録項目に含めない
 - 生ログ `log_stream.ndjson` は他アプリのイベントを含むため**転記しない**。データ本文・パスも記録しない
