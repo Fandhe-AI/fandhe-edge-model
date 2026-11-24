@@ -406,7 +406,8 @@ MAX_AR_ATTENTION_ELEMENTS = 200_000_000
 #: 将来対応としていたが、ガード層は未実装のため空隙が残っていた）。
 #: ガード層（REQ-39・`crates/guard`）でも、同じ条件を `invalid_input`
 #: として拒否すべき（グラフ内の失敗は `runtime_error`/exit 70 にしかならず、
-#: 機械可読な入力エラーにはならないため）。
+#: 機械可読な入力エラーにはならないため）。現状は ONNX グラフ内でだけ上限を強制し、
+#: ガード層の側でこの件数を検査して `invalid_input` を返す処理は未実装。
 MAX_AR_EXPORT_CHOICE_LOGPROB_ELEMENTS = 200_000_000
 
 #: decoder の attention が確保しうる要素数（`N × K × heads × layers × L^2`。
