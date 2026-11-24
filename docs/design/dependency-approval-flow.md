@@ -2,7 +2,7 @@
 
 REQ-38・TASK-38.3（#165）。依存の追加・更新・削除は通信を伴う操作（crates.io・PyPI からの取得）で、ユーザーの明示承認を経てから行う（[dependency-policy](../../.claude/rules/dependency-policy.md)）。承認を運用ルールだけに任せず、承認記録を台帳に残し、記録の無い依存変更を機械で止める。根拠は PoC-14・PoC-16 の依存追加運用（すべてユーザー承認済み）。
 
-証拠の種別: 照合ゲートの動作はテストハーネス（合成の変異を加えた pytest）で確認している。承認が実在するかどうかは機械では確かめられず、PR レビューで確認する。
+証拠の種別: 照合ゲートの動作はテストハーネス（合成の変異を加えた pytest）で確認している。承認が実在するかどうかは機械では確かめられない。承認の台帳（[approval-ledger](approval-ledger.md)）の行の有無は自動レビューが、行が本物かはマージする担当がマージ前に確かめる。
 
 ## 構成要素
 
@@ -26,15 +26,15 @@ REQ-38・TASK-38.3（#165）。依存の追加・更新・削除は通信を伴�
 
 1. builder は依存の追加・更新・削除の必要が生じたら、実行せずに main へ「承認事項」として報告する（builder は依存も台帳も独断で変更しない）
 2. main が承認に必要な 5 項目（名前と版・目的・配置する層 / ライセンス / メンテナンス状況 / 推移的依存とネイティブビルドの有無 / 配布サイズ・レイテンシへの影響）をユーザーに示す
-3. ユーザーが明示的に承認する。承認前には `cargo add`・`cargo update`・`uv add`・`uv lock`・`uv sync --upgrade` など通信を伴う操作を実行しない
+3. 承認者が承認の issue に 5 項目と承認を書く。承認前には `cargo add`・`cargo update`・`uv add`・`uv lock`・`uv sync --upgrade` など通信を伴う操作を実行しない
 4. 承認後に操作を実行する（通信は承認の範囲に限る）
-5. `Cargo.toml`・`pyproject.toml`・lock の変更と同じコミットで、`dependency-approvals.json`（`direct` は承認日・`record`、推移的依存は `locked` の `basis`）と dependency-policy.md の「承認済みの依存」表を更新し、PR 本文にも承認の記録を残す
+5. `Cargo.toml`・`pyproject.toml`・lock の変更と同じコミットで、`dependency-approvals.json`（`direct` は承認日・`record`、推移的依存は `locked` の `basis`）と dependency-policy.md の「承認済みの依存」表を更新し、承認の台帳（[approval-ledger](approval-ledger.md)）に承認の issue へのリンクを 1 行足す（自動レビューは PR 本文を読めず、台帳の行で確かめる）
 6. `make check-dependency-approvals` と `make ci` を通す。PR では python-ci が同じ照合を実行する
 
 ## PR チェックリスト（依存に触れる PR の本文に貼る）
 
 ```text
-- [ ] 承認を得た（名前・版・目的・配置する層・ライセンス・保守状況・推移的依存・サイズ / レイテンシ）。承認の記録: （PR / Issue のリンク）
+- [ ] 承認を得た（名前・版・目的・配置する層・ライセンス・保守状況・推移的依存・サイズ / レイテンシ）。承認の記録: 承認の台帳に足した行（承認の issue へのリンク）
 - [ ] 承認前に通信を伴う操作（cargo update・uv lock 等）を実行していない
 - [ ] dependency-approvals.json の direct / locked を更新した（record・basis は実在の記録を指す）
 - [ ] Cargo は =x.y.z・Python は ==x.y.z の完全固定で、lock をコミットした
