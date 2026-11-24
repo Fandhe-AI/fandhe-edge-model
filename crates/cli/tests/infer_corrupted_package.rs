@@ -14,6 +14,9 @@
 //! 期待値を再導出する（許容を緩めない）。100..200 は構造領域の内側にある。
 //! 形式検査・閉じ込めは Linux・macOS のみ対応のため、本ファイルのテストは両 OS に限定する。
 
+#[path = "support/cli_env.rs"]
+mod cli_env;
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix_only {
     use fandhe_edge_cli::args::{InferArgs, InferSource};
@@ -21,7 +24,7 @@ mod unix_only {
     use fandhe_edge_runtime::onnx::{ModelKind, OnnxBackend};
     use std::fs;
     use std::path::PathBuf;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     const FORMAT_NOT_ALLOWED: &str =
         "{\"code\":\"invalid_input\",\"message\":\"format rejected: format_not_allowed\"}\n";
@@ -114,7 +117,7 @@ mod unix_only {
 
         /// バイナリで `infer` を起動し、`invalid_input`（64）の固定 1 行で拒否されることを確認する。
         fn assert_infer_rejected(&self, ctx: &str) {
-            let out = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+            let out = crate::cli_env::fandhe_edge()
                 .current_dir(&self.base)
                 .args(["infer", "--package", "pkg", "--text", "a"])
                 .stdin(Stdio::null())

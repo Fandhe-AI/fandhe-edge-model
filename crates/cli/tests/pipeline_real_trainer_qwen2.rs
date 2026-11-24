@@ -17,6 +17,9 @@
 //! テストで、既定集合から移したものではない。`make test-trainer-integration` が `--ignored --exact` で実行する。
 //! テスト名を変えるときは `scripts/test-trainer-integration.sh` も更新すること。
 
+#[path = "support/cli_env.rs"]
+mod cli_env;
+
 use std::fs;
 use std::io::Read;
 use std::os::unix::process::CommandExt;
@@ -80,7 +83,7 @@ fn run(mut cmd: Command) -> (Option<i32>, String) {
 
 /// `fandhe-edge <args>` を cwd = `work` で実行し、exit 0 を確かめて stdout を返す。
 fn cli_ok(work: &Path, args: &[&str]) -> String {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"));
+    let mut cmd = crate::cli_env::fandhe_edge();
     cmd.args(args).current_dir(work);
     let (code, stdout) = run(cmd);
     assert_eq!(code, Some(0), "args={args:?} stdout={stdout}");
@@ -222,7 +225,7 @@ fn req41_issue628_real_trainer_qwen2_lora_trains_via_cli() {
     let (label_name, index) = id.split_once('-').expect("synthetic id");
     let i: usize = index.parse().expect("row index");
     let text = format!("{label_name}{} {label_name}{} x{i}", i % 4, (i + 1) % 4);
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"));
+    let mut cmd = crate::cli_env::fandhe_edge();
     cmd.args(["infer", "--package", "proj/package", "--text", &text])
         .current_dir(&work_dir);
     let (code, inferred) = run(cmd);

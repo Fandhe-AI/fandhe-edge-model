@@ -8,10 +8,13 @@
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
+#[path = "support/cli_env.rs"]
+mod cli_env;
+
 use fandhe_edge_core::hash::Sha256Digest;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 const MIN_ONNX: [u8; 9] = [0x08, 0x07, 0x3a, 0x05, 0x62, 0x03, 0x0a, 0x01, 0x78];
 const CANARY: &str = "CANARY_SECRET";
@@ -69,7 +72,7 @@ impl Pkg {
     }
 
     fn run(&self) -> (Option<i32>, String, String) {
-        let out = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+        let out = crate::cli_env::fandhe_edge()
             .current_dir(&self.base)
             .args(["infer", "--package", "p", "--text", "a"])
             .stdin(Stdio::null())

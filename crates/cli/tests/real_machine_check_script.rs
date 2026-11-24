@@ -15,6 +15,9 @@
 
 #![cfg(unix)]
 
+#[path = "support/cli_env.rs"]
+mod cli_env;
+
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -609,6 +612,7 @@ impl Env {
         closed_fd: bool,
     ) -> Command {
         let mut cmd = Command::new("sh");
+        crate::cli_env::isolate(&mut cmd);
         if closed_fd {
             cmd.args(["-c", "exec sh \"$@\" >&-", "sh"]);
         }

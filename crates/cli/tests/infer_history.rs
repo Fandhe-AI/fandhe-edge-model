@@ -5,6 +5,9 @@
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
+#[path = "support/cli_env.rs"]
+mod cli_env;
+
 use std::fs;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
@@ -60,7 +63,7 @@ struct Server {
 
 impl Server {
     fn start(ws: &Path, dir: &Path) -> Self {
-        let child = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+        let child = crate::cli_env::fandhe_edge()
             .args(["serve", "--package", "c"])
             .current_dir(ws)
             .env("FANDHE_EDGE_SERVE_DIR", dir)
@@ -105,7 +108,7 @@ struct Run {
 }
 
 fn infer_args(ws: &Path, dir: &Path, history: Option<&str>, no_serve: bool, args: &[&str]) -> Run {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"));
+    let mut cmd = crate::cli_env::fandhe_edge();
     cmd.arg("infer")
         .args(args)
         .current_dir(ws)
@@ -153,6 +156,63 @@ fn field<'a>(line: &'a str, key: &str) -> &'a str {
     let rest = &line[start..];
     let end = rest.find(",\"").unwrap_or(rest.len() - 1);
     &rest[..end]
+}
+
+/// REQ-33・REQ-38・#787: テストが起動する `fandhe-edge` は、利用者の履歴・常駐の設定を引き継がない。
+/// 親が `FANDHE_EDGE_HISTORY=1` と置き場所を持っていても、[`cli_env::isolate`] の後の `infer --text` は
+/// 親の置き場所にも差し替え先にも何も作らない。対照として、断たなければ親の置き場所へ 1 行書く。
+#[test]
+fn issue787_isolate_drops_inherited_history_settings() {
+    let ws = workspace("iso");
+    let bin = env!("CARGO_BIN_EXE_fandhe-edge");
+    let run = |user_dir: &Path, isolated: bool| {
+        let mut cmd = Command::new(bin);
+        cmd.env("FANDHE_EDGE_HISTORY", "1")
+            .env("FANDHE_EDGE_SERVE_DIR", user_dir)
+            .env("FANDHE_EDGE_NO_SERVE", "1");
+        if isolated {
+            cli_env::isolate(&mut cmd);
+        }
+        let out = cmd
+            .args(["infer", "--package", "c", "--text", "hello"])
+            .current_dir(&ws)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run");
+        assert_eq!(out.status.code(), Some(0));
+    };
+    let user_dir = dir_for("iso-user");
+    run(&user_dir, true);
+    assert!(!user_dir.exists());
+    assert!(!cli_env::unused_serve_dir().exists());
+    let control = dir_for("iso-control");
+    run(&control, false);
+    assert_eq!(lines(&control, "history.jsonl").len(), 1);
+    let _ = fs::remove_dir_all(&control);
+    let _ = fs::remove_dir_all(&ws);
+}
+
+/// #787: cli の結合テストは `fandhe-edge` を `cli_env::fandhe_edge()` で作る。`Command::new` で直に作ると
+/// 利用者の履歴・常駐の設定を引き継ぐ（`GuardedCommand` 等の別の型は対象外）。
+#[test]
+fn issue787_tests_build_cli_command_through_cli_env() {
+    let pat = concat!("Command::new(env!(\"CARGO_BIN_", "EXE_fandhe-edge\"))");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut direct = Vec::new();
+    for entry in fs::read_dir(&dir).expect("tests dir") {
+        let path = entry.expect("entry").path();
+        if path.extension().is_none_or(|e| e != "rs") {
+            continue;
+        }
+        let src = fs::read_to_string(&path).expect("read test source");
+        let hit = src
+            .match_indices(pat)
+            .any(|(i, _)| !src[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_'));
+        if hit {
+            direct.push(path);
+        }
+    }
+    assert_eq!(direct, Vec::<PathBuf>::new());
 }
 
 /// REQ-33・#711: 環境変数なし・`"1"` 以外では置き場所に何も作られない。

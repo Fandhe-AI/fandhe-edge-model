@@ -4,8 +4,11 @@
 
 #![cfg(unix)]
 
+#[path = "support/cli_env.rs"]
+mod cli_env;
+
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 const LABELS: [&str; 3] = ["alpha", "beta", "gamma"];
 const PROV_BASE: &str = r#""model_requested":"m","prompt_sha256":"30382f17d2a33e6e40c9a6ce38563083ab4c788c83785fd70bff6b7e9c03f19c","started_utc":"2026-09-24T00:14:33+00:00","usage_observed":null"#;
@@ -43,7 +46,7 @@ impl Env {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+        crate::cli_env::fandhe_edge()
             .current_dir(&self.0)
             .args(args)
             .output()

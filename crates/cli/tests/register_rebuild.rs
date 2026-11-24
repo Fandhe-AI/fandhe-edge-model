@@ -5,8 +5,11 @@
 
 #![cfg(unix)]
 
+#[path = "support/cli_env.rs"]
+mod cli_env;
+
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 use fandhe_edge_core::definition::Definition;
 
@@ -39,7 +42,7 @@ impl Env {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+        crate::cli_env::fandhe_edge()
             .current_dir(&self.0)
             .args(args)
             .output()

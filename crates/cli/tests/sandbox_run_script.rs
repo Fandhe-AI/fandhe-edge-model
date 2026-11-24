@@ -14,6 +14,9 @@
 
 #![cfg(unix)]
 
+#[path = "support/cli_env.rs"]
+mod cli_env;
+
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
@@ -206,6 +209,7 @@ impl Env {
             .join("scripts")
             .join("sandbox-run.sh");
         let mut cmd = Command::new("sh");
+        crate::cli_env::isolate(&mut cmd);
         cmd.process_group(0)
             .arg(script)
             .args(args)

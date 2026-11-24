@@ -14,6 +14,9 @@
 
 #![cfg(unix)]
 
+#[path = "support/cli_env.rs"]
+mod cli_env;
+
 use fandhe_edge_cli::args::{self, Subcommand};
 use fandhe_edge_cli::output::write_error_report;
 use fandhe_edge_core::exitcode::{ErrorReport, ExitCode};
@@ -56,6 +59,7 @@ fn run_script_env(args: &[&str], envs: &[(&str, &str)]) -> Out {
 
 fn run_script_in_env(cwd: Option<&std::path::Path>, args: &[&str], envs: &[(&str, &str)]) -> Out {
     let mut cmd = Command::new("sh");
+    crate::cli_env::isolate(&mut cmd);
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
@@ -132,7 +136,7 @@ fn req36_infer_help_via_sh_exits_0_with_exact_json() {
 /// バイナリ不在でも stdout 1 JSON・stderr の exit_code=70 を守ること。
 #[test]
 fn req36_missing_binary_returns_json_and_exit_code_70() {
-    let out = Command::new("sh")
+    let out = crate::cli_env::isolate(&mut Command::new("sh"))
         .arg(script_path())
         .arg("--help")
         .env("FANDHE_EDGE_BIN", "/nonexistent/fandhe-edge")
@@ -154,7 +158,7 @@ fn req36_missing_binary_returns_json_and_exit_code_70() {
 /// runtime_error の JSON と exit 70 になること（REQ-21・REQ-36）。
 #[test]
 fn req36_directory_as_binary_returns_json_and_exit_code_70() {
-    let out = Command::new("sh")
+    let out = crate::cli_env::isolate(&mut Command::new("sh"))
         .arg(script_path())
         .arg("--help")
         .env("FANDHE_EDGE_BIN", env!("CARGO_MANIFEST_DIR"))
@@ -370,7 +374,7 @@ fn run_with_fake_bin_args(name: &str, body: &str, args: &[&str], envs: &[(&str, 
     let bin = dir.join("fake-bin");
     std::fs::write(&bin, format!("#!/bin/sh\n{body}\n")).expect("write");
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    let out = Command::new("sh")
+    let out = crate::cli_env::isolate(&mut Command::new("sh"))
         .arg(script_path())
         .args(args)
         .env("FANDHE_EDGE_BIN", &bin)
@@ -1010,7 +1014,7 @@ fn req39_wrapper_sigkill_does_not_leave_child_group() {
     )
     .expect("write");
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    let mut wrapper = Command::new("sh")
+    let mut wrapper = crate::cli_env::isolate(&mut Command::new("sh"))
         .arg(script_path())
         .arg("--help")
         .env("FANDHE_EDGE_BIN", &bin)
@@ -1045,7 +1049,7 @@ fn req39_wrapper_sigterm_does_not_leave_child_group() {
     )
     .expect("write");
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    let wrapper = Command::new("sh")
+    let wrapper = crate::cli_env::isolate(&mut Command::new("sh"))
         .arg(script_path())
         .arg("--help")
         .env("FANDHE_EDGE_BIN", &bin)
@@ -1487,7 +1491,7 @@ fn req36_run_record_invalid_utf8_path_arg_is_replaced() {
     std::fs::write(&bin, "#!/bin/sh\necho '{\"code\":\"ok\"}'\nexit 0\n").expect("write");
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     let bad = std::ffi::OsStr::from_bytes(b"p\xff\xfe");
-    let out = Command::new("sh")
+    let out = crate::cli_env::isolate(&mut Command::new("sh"))
         .arg(script_path())
         .arg("--package")
         .arg(bad)
@@ -2070,7 +2074,7 @@ fn req39_run_record_write_failure_is_70_without_leftover() {
     // 引数 64 件で記録が 1024 バイトを超える（ulimit -f 1 は 512 または 1024 バイト）
     let mut args: Vec<String> = vec!["--help".to_string()];
     args.extend((0..63).map(|i| format!("tok{i}")));
-    let out = Command::new("sh")
+    let out = crate::cli_env::isolate(&mut Command::new("sh"))
         .arg("-c")
         .arg("ulimit -f 1; exec sh \"$0\" \"$@\"")
         .arg(script_path())

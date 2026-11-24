@@ -7,6 +7,9 @@
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
+#[path = "support/cli_env.rs"]
+mod cli_env;
+
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -117,7 +120,7 @@ impl Server {
         extra: &[&str],
         env: &[(&str, &str)],
     ) -> Self {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"));
+        let mut cmd = crate::cli_env::fandhe_edge();
         cmd.args(["serve", "--package", package])
             .args(extra)
             .current_dir(ws)
@@ -204,7 +207,7 @@ struct Run {
 }
 
 fn infer(ws: &Path, dir: &Path, package: &str, no_serve: bool, text: &str) -> Run {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"));
+    let mut cmd = crate::cli_env::fandhe_edge();
     cmd.args(["infer", "--package", package, "--text", text])
         .current_dir(ws)
         .env("FANDHE_EDGE_SERVE_DIR", dir)
@@ -456,7 +459,7 @@ fn req39_startup_verification_failure_creates_no_socket() {
     let mut bytes = fs::read(&shard).expect("read");
     bytes.extend_from_slice(b"x");
     fs::write(&shard, bytes).expect("tamper");
-    let out = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+    let out = crate::cli_env::fandhe_edge()
         .args(["serve", "--package", "q"])
         .current_dir(&ws)
         .env("FANDHE_EDGE_SERVE_DIR", &dir)
@@ -531,7 +534,7 @@ fn req39_dir_and_socket_permissions() {
     }
     fs::create_dir_all(&dir).expect("mkdir");
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("chmod");
-    let out = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+    let out = crate::cli_env::fandhe_edge()
         .args(["serve", "--package", "c"])
         .current_dir(&ws)
         .env("FANDHE_EDGE_SERVE_DIR", &dir)
@@ -554,7 +557,7 @@ fn req39_dir_and_socket_permissions() {
 fn req39_second_start_fails_and_stale_socket_is_replaced() {
     let (ws, dir) = (workspace("dup"), serve_dir("dup"));
     let first = Server::start(&ws, &dir, "c", &[]);
-    let second = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+    let second = crate::cli_env::fandhe_edge()
         .args(["serve", "--package", "c"])
         .current_dir(&ws)
         .env("FANDHE_EDGE_SERVE_DIR", &dir)
@@ -650,7 +653,7 @@ fn input_file_is_not_delegated() {
     let (ws, dir) = (workspace("file"), serve_dir("file"));
     let _server = Server::start(&ws, &dir, "c", &[]);
     fs::write(ws.join("in.jsonl"), "{\"id\":\"a\",\"input\":\"zzz\"}\n").expect("write");
-    let out = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+    let out = crate::cli_env::fandhe_edge()
         .args(["infer", "--package", "c", "--input-file", "in.jsonl"])
         .current_dir(&ws)
         .env("FANDHE_EDGE_SERVE_DIR", &dir)
@@ -1019,7 +1022,7 @@ fn req39_worker_rss_over_limit_at_startup_exits_without_socket() {
     // worker をコマンドラインで見分けられるよう、パッケージ名を一意にする。
     let package = format!("pk-{}", unique("rss"));
     copy_dir(&ws.join("c"), &ws.join(&package));
-    let out = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+    let out = crate::cli_env::fandhe_edge()
         .args(["serve", "--package", &package])
         .current_dir(&ws)
         .env("FANDHE_EDGE_SERVE_DIR", &dir)
@@ -1268,7 +1271,7 @@ fn req39_startup_removes_legacy_socket() {
         .open(dir.join("serve.lock"))
         .expect("lock file");
     lock.try_lock().expect("lock");
-    let refused = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+    let refused = crate::cli_env::fandhe_edge()
         .args(["serve", "--package", "c"])
         .current_dir(&ws)
         .env("FANDHE_EDGE_SERVE_DIR", &dir)
@@ -1308,7 +1311,7 @@ fn req39_startup_stuck_before_worker_hits_the_startup_limit() {
         .expect("mkfifo");
     assert!(made.success());
     let started = Instant::now();
-    let out = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+    let out = crate::cli_env::fandhe_edge()
         .args(["serve", "--package", "c"])
         .current_dir(&ws)
         .env("FANDHE_EDGE_SERVE_DIR", &dir)
@@ -1340,7 +1343,7 @@ fn req39_startup_stuck_before_worker_hits_the_startup_limit() {
 /// `serve --stop` を実行する。
 fn serve_stop(dir: &Path) -> (Option<i32>, String, Duration) {
     let started = Instant::now();
-    let out = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+    let out = crate::cli_env::fandhe_edge()
         .args(["serve", "--stop"])
         .env("FANDHE_EDGE_SERVE_DIR", dir)
         .stdin(Stdio::null())
