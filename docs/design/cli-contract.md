@@ -1,8 +1,34 @@
-# CLI 契約の詳細（`evaluate`・`package`・`infer`）
+# CLI 契約の詳細
 
-REQ-21・REQ-33。CLI 7 工程のうち `evaluate`・`package`・`infer` の出力 JSON・照合・終了コードの詳細を置く。もとは `AGENTS.md`「sandbox 下の完走確認」節の 1 項目にあった文を、中身を変えずに移した。
+REQ-21・REQ-33。CLI 7 工程の出力 JSON・照合・終了コードの詳細と、`register` のデータの取り込み・`train --kind`・入力表現の宣言・`qwen2_lora` のパッケージの形式を置く。もとは `AGENTS.md`「sandbox 下の完走確認」節の項目にあった文を、中身を変えずに移した。
 
-`AGENTS.md` から参照され、PR 自動レビュー（codex）は base の版を根拠に読む。`evaluate`・`package`・`infer` の JSON 出力・終了コード・照合の規則を変える差分は、同じ PR で本書も直す。
+`AGENTS.md` から参照され、PR 自動レビュー（codex）は base の版を根拠に読む。`register`・`train`・`evaluate`・`package`・`infer` の引数・JSON 出力・終了コード・照合の規則、入力表現の宣言、配布パッケージの形式を変える差分は、同じ PR で本書も直す。
+
+## `register` のデータの取り込み（REQ-39・REQ-40・TASK-33.1-2・#136）
+
+データは定義ファイルと同じディレクトリの固定名 `train.jsonl`（必須）・`evaluation.jsonl`（任意）と、任意の来歴 `train.provenance.json`・`evaluation.provenance.json`（固定名は暫定。REQ-40。学習データの来歴の Jev 出力は `invalid_input`〔評価来歴は形式のみ検証。評価データ無しの評価来歴も `invalid_input`〕。来歴は凍結対象外で、`inspect` が再検証して `provenance_record.json` を書く。来歴は自己申告のメタデータでデータのハッシュとは紐付かず、置かなければ素通りで、取り込み後の差し替えも検出しない）から `register` が取り込み、学習ワーカーは環境変数 `FANDHE_EDGE_TRAINER_DIR`（絶対パス。未設定なら開発ツリーの `trainer/`）で指す。`--definition`・`--project-dir` は実行時のカレントディレクトリ配下に置く（経路の閉じ込め。REQ-39）。
+
+## `register --previous-project-dir`（作り直し判定。REQ-20・TASK-20.1〜20.3・#487）
+
+`register --previous-project-dir OLD`（cwd 配下の既存プロジェクト。読むだけ）は `OLD/definition.json` と新しい定義を共通コアの `decide_rebuild` で比べ、stdout の末尾の `rebuild`（`{"decision":"required|not_required|unchanged","previous_definition_sha256","reasons":[{"kind":"option_ids_changed","added","removed"}|{"kind":"judgment_type_changed","old","new"}|{"kind":"base_model_changed"}|{"kind":"instruction_changed"}],"display_name_changed","description_changed","training_data_changed","evaluation_data_changed"}`。`base_model_changed` は `base_model.sha256`〔重みの実体〕の差で、片側だけ宣言も含み name だけの差は含まない〔#667〕。`instruction_changed` は定義の `instruction` の追加・削除・内容変更〔#670〕。ID は辞書順、データ差は取り込み済みファイルとの sha256 比較で片側が無ければ `null`。無指定は `rebuild:null`）に載せる。判定に関係なく exit 0 でプロジェクトを作り、記録ファイルは作らない。`OLD` が無い・cwd 外・定義が読めない、`--project-dir` が `OLD` と同じかその配下は `invalid_input`（REQ-20・TASK-20.1〜20.3・#487）。
+
+## `train --kind`・`base_model`・`--batch-size`（REQ-41・REQ-39・TASK-41.10-1・#438・#628・#689）
+
+`train --kind K`・`select --kind K`（繰り返し可）は、kind 省略時の既定候補（c1・c3）に入れない追加学習の種類（現在は `qwen2_lora` のみ。`EXPLICIT_ONLY_KINDS`）を、明示したときだけ候補に足す。候補番号は既定候補の後ろ（`qwen2_lora` は 2）。`select` は選定記録に任意欄 `explicit_kinds` を残し（指定が無ければ省略）、`package`・`evaluate` はその欄で同じ候補集合を再構成して選定を照合する。Holm の族の大きさは候補集合の件数。`--smoke` との併用と `--status`・`--cancel` との併用は拒否する。
+
+`qwen2_lora` は定義ファイルの `base_model`（`name`・`sha256`〔`config.json`・`tokenizer.json`・`*.safetensors` → sha256〕・任意の `license`・`origin`）と `train --base-model-dir DIR`（cwd 配下）を要する。`train` は候補ディレクトリを作る前に場所を閉じ込め、定義の sha256 と実ファイルを照合する（不一致・欠落・cwd 外・欠けた指定は 64、上限超過は 20）。学習ワーカーには正準化した絶対パスを `config.base_model_dir` で渡し、後工程の照合（`request_matches_candidate`）は `base_model_dir` だけ保存値を写す。
+
+`train --batch-size N`（`1..=64`＝`fandhe_edge_train::limits::MAX_QWEN2_LORA_BATCH_SIZE`。学習ワーカーの `limits.MAX_LORA_BATCH_SIZE` と `fixtures/train_contract/limits.json` の `max_qwen2_lora_batch_size` で一致を機械照合）は `qwen2_lora` の候補だけが受理し（c1・c3 の単発指定、`--kind qwen2_lora` の無い `--all` は 64。`--all` では qwen2_lora の候補にだけ適用）、`config.batch_size` へ入れて候補ディレクトリの `train_batch_size.txt`（`--device` の `train_device.txt` と同じ扱い。指定なしなら作らず request も従来どおり）へ記録する。`select`・`evaluate`・`package` は記録を期待値へ反映して `request_matches_candidate` で厳密に照合する（`base_model_dir` のような写しの例外にしない）。記録が正準形の `1..=64` でなければ 64。`--status`・`--cancel` との併用は拒否（REQ-41・REQ-39・#689。`--batch-size` の確認はユニットテストまでで、実機の 7B 学習は手順書 4-L で人が実行する）。
+
+`--batch-size` を除く CLI 経由の `train` は偽ワーカーの e2e（`pipeline_e2e.rs`）と実 trainer の `#[ignore]` テスト（`pipeline_real_trainer_qwen2.rs`）で確認済み。`select`・`evaluate`・`package`・`infer` の tokenizer 入力表現は `qwen2_lora` だけが通る（`infer` は #626、`select`・`evaluate`・`package` は #662 で接続）。他の kind の tokenizer 宣言は 64（message `unsupported input representation`）。REQ-41・TASK-41.10-1・#438・#628
+
+## 入力表現の宣言（REQ-41・TASK-41.3-1・#402）
+
+入力表現の宣言（REQ-41・TASK-41.3-1・#402）: `artifact.json` の任意の欄 `input_representation`（`byte`｜`tokenizer`）。欄が無ければ `byte`（既存パッケージは変更なしで読める）。`null`・未知の値は `invalid_input`（64）。`tokenizer` は `qwen2_lora` だけが通る（`infer` は #626、`select`・`evaluate`・`package` は #662）。他の kind の `tokenizer` 宣言は 64（message `unsupported input representation`）で拒否する。解釈は共有 fixture `fixtures/input_representation/declaration_cases.json` で Rust（core）と学習側（`trainer`）が照合する（TASK-41.3-2・#403）
+
+## `qwen2_lora` の自己完結パッケージ（REQ-41・TASK-41.6-3・#432）
+
+`qwen2_lora` の自己完結パッケージ（REQ-41・TASK-41.6-3・#432）: 成果物は `artifact.json`・`model.onnx`・外部データ shard・`tokenizer.json`。`artifact.json` に `input_representation: tokenizer`・`tokenizer_file`・`tokenizer_sha256`・`external_data[]`・`scoring`・`base_model` を足し、`verify_output` が tokenizer と全 shard の sha256 を照合する。`Kind.export_onnx` は `open_member` を受け取り追加欄を返す。詳細は `docs/design/qwen2-scoring-onnx-ops.md` §9
 
 ## `evaluate` の評価と出力 JSON（REQ-24・#314・#477〜#480）
 
