@@ -51,7 +51,7 @@ make doctor      # 環境診断のみ（何も導入しない）
 ### 実機前提テスト
 
 - GPU（Metal / MLX）・実機での性能測定（p95 レイテンシ・容量）・sandbox 下の通信 0 件確認（REQ-38）・長時間学習を要するテストは、GitHub ホステッド runner で実行できないため既定のテスト集合から明示的に分離されているか確認する。分離したテストの実行コマンドと必要環境が本書に記されているか確認する（`.claude/rules/ci.md`）
-- 分離したテストに理由（必要な環境）と REQ-n が記され、実機での実行結果が **証拠の種別（テストハーネス / 模擬 / 推定 / 実機）付きで**、差分内の手順書の記録欄（`docs/design/` の記録簿など）かコミット本文（`git log <merge-base>..<head>`）に記録されているか確認する。実機で未実施の間は「未実施」と書く。PR 本文・PR のコメント・Issue はレビューに渡らないため、そこにだけある記録は確かめられない。下の各手順の記録も同じ記録先に残す。自動レビューが確かめるのは記録の有無と証拠の種別の明記までで、記録した測定物が当該差分から作られたこと（測定コミット・ビルドした CLI の一致）はレビューから確かめきれないため、マージの前に人が確かめる
+- 分離したテストに理由（必要な環境）と REQ-n が記され、実機での実行結果が **証拠の種別（テストハーネス / 模擬 / 推定 / 実機）付きで**、差分内の手順書の記録欄（`docs/design/` の記録簿など）かコミット本文（`git log <merge-base>..<head>`）に記録されているか確認する。記録には、測定に使ったコミット（`git rev-parse HEAD`）と作業ツリーの変更の有無、実行した CLI・計測バイナリの sha256 を添える（`real-machine-check` の `record.json` は `environment` の `commit`・`worktree_clean`・`cli_sha256` が該当する）。実機で未実施の間は「未実施」と書く。PR 本文・PR のコメント・Issue はレビューに渡らないため、そこにだけある記録は確かめられない。下の各手順の記録も同じ記録先に残す。自動レビューが確かめるのは記録の有無と証拠の種別の明記までで、記録した測定物が当該差分から作られたこと（測定コミット・ビルドした CLI の一致）はレビューから確かめきれないため、マージの前に人が確かめる
 - 既定のテスト集合で動くはずのテストを、CI 通過のために実機前提テストへ移す差分は「優先度定義」の回帰検出の後退（P0）に当たる
 - 実機での測定・判定が「人間」担当のタスクを、計測スクリプト準備を超えて Agent が単独で完了扱いにしていないか確認する
 
@@ -59,7 +59,7 @@ make doctor      # 環境診断のみ（何も導入しない）
 
 - Mac（Apple Silicon）で人が実行する。前提は、実データで学習した C1・C3 のプロジェクトを、評価データ（`evaluation.jsonl`）なしで `register → inspect → train → select → evaluate → package` まで完走させたもの（GPU を使う学習は人が実行する）。評価データがあるプロジェクトの `package` は、選定候補の評価完了記録（`select` の後の `evaluate`。#314）が無ければ（`--smoke` の候補・`--allow-smoke` でも）拒否する。評価データありの計測は、実データで `select → evaluate → package` を通したプロジェクトが対象になる（評価データなしのときの `evaluate` は `status:"skipped"`・exit 0）。Agent は単独で実行しない
 - 実行: 先にリポジトリで `cargo build -p fandhe-edge-cli --example package_capacity` を実行する。その後、プロジェクトの `package/` 配下で `<repo>/target/debug/examples/package_capacity weights=<onnx> label_table=definition.json metadata=artifact.json` を実行する（`package/` はリポジトリ外のため cargo は workspace を見つけられず、ビルド済みバイナリを直接呼ぶ。経路はカレントディレクトリ配下に閉じ込められる。REQ-39）
-- 記録: `total_bytes` と 5 要素の内訳・kind（C1 / C3）と `onnx_sha256`・機種とメモリ・実行日・証拠種別「実機」を、上の「実機前提テスト」の記録先（手順書の記録欄かコミット本文）に残す。Issue #121 へ写してもよいが、レビューはそちらを読まない
+- 記録: `total_bytes` と 5 要素の内訳・kind（C1 / C3）と `onnx_sha256`・機種とメモリ・実行日・測定に使ったコミットと作業ツリーの変更の有無・実行した `package_capacity` の sha256・証拠種別「実機」を、上の「実機前提テスト」の記録先（手順書の記録欄かコミット本文）に残す。Issue #121 へ写してもよいが、レビューはそちらを読まない
 - 40MB（REQ-30 の目安。`crates/runtime` の `REFERENCE_CAPACITY_BYTES`）は実機計測の参考値。`package` は既定の強制上限を持たず、定義の `limits.max_package_bytes` が無ければ容量を照合しない（目安超過は `capacity.over_guideline` で警告として報告するだけで、終了コードに影響しない。REQ-30・TASK-41.9・#406）。利用者が `limits.max_package_bytes` を設定したときだけ照合し、超過すると `limit_exceeded`(20) を返す。計測結果の評価では目安と利用者設定の上限を区別する。C1 の 2.57MB は語彙を ONNX 外に持つ旧方式の値で、比較の参考にとどめる
 - `crates/runtime/tests/capacity_generated_packages.rs` は `fixtures/onnx_parity/` の生成物で内訳を照合するテストハーネスで、既定の `make test` で実行される（実機の証拠にはならない）
 

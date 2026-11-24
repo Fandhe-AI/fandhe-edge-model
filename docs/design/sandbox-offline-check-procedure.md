@@ -98,6 +98,7 @@ cd <作業ディレクトリ>
 
 - 記録先: コミット本文（自動レビューは PR 本文・Issue を読めない。Issue へ写してもよい）
 - 証拠種別: 実機（機種・OS 版を併記）
+- 測定に使ったコミット（`git rev-parse HEAD`）と作業ツリーの変更の有無（`git status --porcelain` が空か）、実行した CLI の sha256
 - 記録の前に、`out/network_report.json` の `evidence_hint` が `requires_human_review` であること、
   `log_stream_override` が `false` であること、`out/run/run.meta.json` の `sandbox_exec_override` が `false` である
   ことを確認する。1 つでも異なれば実機の証拠として記録せず、環境変数を見直して再実行する
