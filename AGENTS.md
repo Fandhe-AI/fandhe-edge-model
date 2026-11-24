@@ -8,7 +8,7 @@
 - 本書は日本語で記述する。プログラムの出力文字列（エラーメッセージ・ログ・CLI 出力・JSON）や識別子・コマンドは原語（英語）のままでよい
 - `docs/spec`（`fandhe-edge-model-spec` submodule）は private であり、レビュー実行環境からは読めない前提とする。レビューでは spec 本文との一致を判定材料にせず、**REQ-n・TASK-n・M-n・PoC-n の併記があるか** という、diff だけで確認できる観点に限定する。ID が欠けた spec 由来の変更は「spec 参照規約」観点（P1）として指摘する
 - Rust の crate は `crates/<name>/` の 1 階層に置く。TASK-15.2（#28）で `crates/core`（`fandhe-edge-core`。共通コア）・`crates/cli`（`fandhe-edge-cli`。操作アダプターの CLI）を、TASK-17.1-1（#44）で `crates/data`（`fandhe-edge-data`。データ契約）を、TASK-24.1-1（#59）で `crates/eval`（`fandhe-edge-eval`。評価器）を作成した。#117 で `crates/runtime`（`fandhe-edge-runtime`。成果物・推論 SDK）、TASK-39.2-1（#153）で `crates/guard`、issue #177 で `crates/train` も作成済み。TUI・MCP の crate は後続 TASK で追加する。本書の層区分は spec の 6 層（共通コア・データ契約・学習ワーカー・評価器・成果物 / 推論 SDK・操作アダプター）に従う
-- 本書がレビュー基準（P0〜P2）の正本で、レビューの判断は本書だけで完結させる。`.claude/rules/` は Claude Code 向けの作業手順で、ai-review は作業ツリーから `.claude/`・`.agents/` を除いてからレビューするため読めない。両者が食い違う場合は本書を正とする
+- 本書の各観点の詳細な根拠は `.claude/rules/`（`security.md`・`evaluation-contract.md`・`coding-rust.md`・`coding-python.md`・`dependency-policy.md`・`licensing.md`・`ci.md` 等）にある。レビュー環境の作業ツリーには `.claude/` が無いため、`git show <base>:.claude/rules/<名前>.md` で base の版を読む（PR 側の版は根拠にしない。PR が書き換えた規約はマージ後の次の PR から効く）。本書に無い規約は base の `.claude/rules/`・`CLAUDE.md` を根拠にしてよい。本書と `.claude/rules/` が食い違う場合は、本書の優先度判定を正としつつ、食い違い自体を P2 として指摘する
 - レビューに渡るのは差分・変更ファイル一覧・本書（base 版）・人の未解決スレッドで、PR 本文は渡らない。PR 本文・Issue・AI の指摘スレッドへの返信は判断材料にしない。本書で「記録があるか」を確かめる項目は、差分・リポ内のファイル（`docs/design/`・台帳 `dependency-approvals.json`・`unsafe-allowlist.json` 等）・コミット本文（`git log <merge-base>..<head>`）で確かめる
 
 ## 優先度定義
@@ -40,7 +40,7 @@ make doctor      # 環境診断のみ（何も導入しない）
 - 上記コマンドの実行結果は CI の必須チェックが機械判定するため、PR 本文への記載は確認しない（レビューに PR 本文は渡らない）。CI 設定を変更する差分では、その diff が上記コマンドを含み続けているかを確認する。本節の未達は、個別に優先度を明記した項目を除き既定で P1 とする
 - clippy 警告は 0 件を維持する。理由コメントなしで `#[allow(...)]` により警告を握りつぶす差分は P1。crate・モジュール全体に及ぶ広範な `#![allow(...)]` や、`unsafe` 関連 lint・外部入力の検証を隠す lint（`clippy::unwrap_used`・`clippy::expect_used`・`clippy::indexing_slicing` 等）の外部入力経路での抑止は、理由コメントの有無を問わず P0
 - テストの skip・ignore・アサーション弱体化・浮動小数の許容差の拡大で CI を通す差分は P0（回帰検出の後退を招くため）
-- 学習ワーカーは `trainer/` の Python（uv プロジェクト）で実装する（オーナー判断 2026-09-27）。`trainer/` のコードは `make py-ci` と `python-ci.yml` で検証される。ruff の設定（特に `S` ルール）の緩和・`# noqa` による理由なしの抑止・`uv.lock` を更新しない依存変更は P1
+- 学習ワーカーは `trainer/` の Python（uv プロジェクト）で実装する（オーナー判断 2026-09-27）。`trainer/` のコードは `make py-ci` と `python-ci.yml` で検証される。ruff の設定（特に `S` ルール）の緩和・`# noqa` による理由なしの抑止・`uv.lock` を更新しない依存変更は P1（`.claude/rules/coding-python.md`）
 
 ### 実機前提テスト
 
@@ -148,7 +148,7 @@ make doctor      # 環境診断のみ（何も導入しない）
 
 ## レビュー観点
 
-### セキュリティ（P0 中心）
+### セキュリティ（P0 中心。`.claude/rules/security.md`・`.claude/rules/dependency-policy.md`・`.claude/rules/licensing.md`）
 
 | 観点 | 確認内容 | 優先度 |
 | ---- | ---- | ---- |
@@ -164,12 +164,12 @@ make doctor      # 環境診断のみ（何も導入しない）
 | ローカル完結 | 推論・学習・評価の実行時に本ツール起因の通信（テレメトリ・自動更新・重み / データの自動ダウンロード）を発生させていないか（REQ-38） | P0 |
 | MCP の公開範囲 | MCP サーバーをネットワークインターフェースへ公開していないか（ローカル〔stdio 等〕に限る）。学習・削除など副作用の大きい操作を推論・参照系と分けて公開しているか（REQ-36・REQ-37） | P0 |
 | 外部入力の検証 | 定義ファイル・学習 / 評価データ・モデルファイル・CLI 引数・MCP リクエスト・学習ワーカーの出力の経路で `unwrap`・`expect`・添字アクセス（`[]`）を使わず、`get()`・`try_into()`・checked 演算で処理しているか | P0 |
-| `unsafe`/FFI | `unsafe` の新規追加はユーザー承認済みか（コミット本文と `unsafe-allowlist.json` の `record` で確認。`record` が `.claude/rules/dependency-policy.md` を指す記録は `docs/design/approved-dependencies.md` の同名の節で確かめる）。`unsafe` ブロックに `// SAFETY:` コメント（理由・維持すべき不変条件）があるか。`allow(unsafe_code)` を増やす差分は `unsafe-allowlist.json` の記録が出現と一致し、`record` が実在の承認記録を指すか（機械照合は同じ PR での書き換えでは止まらないため、承認の実在はレビューで確認する） | P0 |
-| 依存の追加・更新 | Rust 依存が `=x.y.z`、Python 依存が `==x.y.z` の完全固定か（lock ファイルのコミットを含む）。Rust は `[workspace.dependencies]` に集約されているか。ユーザー承認（名前・バージョン・目的・配置する層、ライセンス、メンテナンス状況、推移的依存・ネイティブビルドの有無、配布サイズ・推論レイテンシへの影響）を経ているか（コミット本文か `docs/design/approved-dependencies.md` の承認の記録で確認）。git 依存・crates.io 以外のレジストリ・バージョン無指定の依存を追加していないか。`dependency-approvals.json` の記録が manifest・lock と一致し、`record` / `basis` が実在の承認記録（`docs/design/approved-dependencies.md`・`trainer/pyproject.toml` の冒頭コメント・コミット本文）を指しているか（台帳の記録にある `dependency-policy.md`・`coding-python.md「ツール」` の節は `docs/design/approved-dependencies.md` へ移設済み。`make check-dependency-approvals`。機械照合は台帳の同時編集を防げないため、承認の実在はレビューで確認する） | P0 |
+| `unsafe`/FFI | `unsafe` の新規追加はユーザー承認済みか（コミット本文と `unsafe-allowlist.json` の `record` で確認）。`unsafe` ブロックに `// SAFETY:` コメント（理由・維持すべき不変条件）があるか。`allow(unsafe_code)` を増やす差分は `unsafe-allowlist.json` の記録が出現と一致し、`record` が実在の承認記録を指すか（機械照合は同じ PR での書き換えでは止まらないため、承認の実在はレビューで確認する） | P0 |
+| 依存の追加・更新 | Rust 依存が `=x.y.z`、Python 依存が `==x.y.z` の完全固定か（lock ファイルのコミットを含む）。Rust は `[workspace.dependencies]` に集約されているか。ユーザー承認（名前・バージョン・目的・配置する層、ライセンス、メンテナンス状況、推移的依存・ネイティブビルドの有無、配布サイズ・推論レイテンシへの影響）を経ているか（コミット本文に承認の記録があるかで確認）。git 依存・crates.io 以外のレジストリ・バージョン無指定の依存を追加していないか。`dependency-approvals.json` の記録が manifest・lock と一致し、`record` / `basis` が実在の承認記録を指しているか（`make check-dependency-approvals`。機械照合は台帳の同時編集を防げないため、承認の実在はレビューで確認する） | P0 |
 | ライセンス | crate・パッケージのライセンス表記が `MIT OR Apache-2.0` になっているか。GPL / LGPL / AGPL・MPL-2.0 等のコピーレフト系の依存を導入していないか | P0 |
 | 重み・データのライセンス | 事前学習済み重み・語彙・データセットの取得・同梱・配布パッケージへの埋め込みについて、ライセンス・再配布可否をユーザーへ確認しているか（コミット本文か、リポ内の文書〔`docs/design/`・fixture の `PROVENANCE.md` 等〕の記録で確認） | P0 |
 
-### アーキテクチャ・設計整合（`CLAUDE.md`）
+### アーキテクチャ・設計整合（`.claude/rules/coding-rust.md`・`CLAUDE.md`）
 
 | 観点 | 確認内容 | 優先度 |
 | ---- | ---- | ---- |
@@ -183,7 +183,7 @@ make doctor      # 環境診断のみ（何も導入しない）
 | spec 参照規約 | spec の内容を引用・要約する箇所に REQ-n・TASK-n・M-n・PoC-n が併記されているか（spec ファイルの丸ごとコピーになっていないか）。`docs/spec` 配下自体を本リポ側で編集していないか | P1 |
 | エラーハンドリング | ライブラリコードが `Result` を返し panic させていないか | P0 |
 
-### 評価契約
+### 評価契約（`.claude/rules/evaluation-contract.md`）
 
 | 観点 | 確認内容 | 優先度 |
 | ---- | ---- | ---- |
@@ -204,9 +204,9 @@ make doctor      # 環境診断のみ（何も導入しない）
 | ---- | ---- | ---- |
 | 構造化された戻り値 | 公開 API の戻り値・判定結果・状態が、将来拡張できる構造を持つ型（enum 等）か（真偽値・フラットな文字列で済ませていないか） | P1 |
 | スタブの明示 | 未実装・簡易実装箇所が「実装済みを装って」いないか。ドキュメントコメントに将来仕様と対応する REQ-n が明記されているか | P0 |
-| コメント規約 | crate・モジュールの入口に `//!`、公開 API に `///`（Python は docstring）で役割要約があるか。呼び出し元・呼び出し先の文脈、他層との契約が書かれているか。逐語説明や spec 本文の長い引用になっていないか | P2 |
+| コメント規約 | crate・モジュールの入口に `//!`、公開 API に `///`（Python は docstring）で役割要約があるか。呼び出し元・呼び出し先の文脈、他層との契約が書かれているか。逐語説明や spec 本文の長い引用になっていないか（`.claude/rules/code-comment-style.md`） | P2 |
 | テストと REQ-n の対応 | 挙動が REQ-n に対応づけてテストされ、テスト名またはドキュメントコメントに ID が記されているか。期待値が具体値で書かれているか（真偽値のみの assert に頼っていないか）。統計計算に既知の数値例による具体値の assert があるか | P1 |
-| スコープ外事項の混入 | 差分に、その PR の関心事と無関係な変更（スコープ外の修正・ついでの整理等）が混ざっていないか。混ざっていれば別 PR へ分けるよう指摘する（Issue への切り出しの有無はレビューから見えないため確かめない） | P1 |
+| スコープ外事項の混入 | 差分に、その PR の関心事と無関係な変更（スコープ外の修正・ついでの整理等）が混ざっていないか。混ざっていれば別 PR へ分けるよう指摘する（Issue への切り出しの有無はレビューから見えないため確かめない。`.claude/rules/out-of-scope-tracking.md`） | P1 |
 
 ### 再利用・アセット化
 
@@ -226,8 +226,8 @@ make doctor      # 環境診断のみ（何も導入しない）
 
 | 観点 | 確認内容 | 優先度 |
 | ---- | ---- | ---- |
-| 日本語規約 | コード内コメント・ドキュメントが日本語で書かれているか。エラーメッセージ・ログ・CLI 出力・JSON・MCP レスポンス等プログラムの出力文字列が英語になっているか | P2 |
-| Conventional Commits | コミットメッセージ（`git log <merge-base>..<head>`）が Conventional Commits 形式か。type は `commitlint.config.mjs` の 9 種で、type/scope が英語、説明文が日本語、各行 100 文字以内か | P2 |
+| 日本語規約 | コード内コメント・ドキュメントが日本語で書かれているか。エラーメッセージ・ログ・CLI 出力・JSON・MCP レスポンス等プログラムの出力文字列が英語になっているか（`.claude/rules/japanese-style.md`） | P2 |
+| Conventional Commits | コミットメッセージ（`git log <merge-base>..<head>`）が Conventional Commits 形式か。type/scope が英語、説明文が日本語になっているか（`.claude/rules/conventional-commits.md`） | P2 |
 
 ### CI・ワークフロー
 
