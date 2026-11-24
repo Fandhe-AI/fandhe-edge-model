@@ -135,7 +135,7 @@ lora_poc compare-probe <work>/probe_ours.json <work>/probe_ref.json --atol 1e-3
 
 `--device cpu --seed 0` で `train` を同じ引数で 2 回（iters 300・validation 数十件で可）実行し、`pred.jsonl`・`adapters.safetensors` の sha256 が一致することを確認する。bf16 が CPU で動かなければ `--dtype float32` で行い、記録する。予算での打ち切り（`budget_reached`）が起きないよう `--max-wall-seconds` を延ばす。
 
-### 6.5 記録欄（結果は証拠の種別付きで #390 のコメントにも書く）
+### 6.5 記録欄（結果は証拠の種別付きで本欄に書く。#390 のコメントへ写してもよい）
 
 iters 600 の実行（GPU 本番の前に 1 回。#391）の所要時間と最大 RSS を `run.json` から転記し、1 時間予算・RSS 8 GiB に収まるかを確認する。
 

@@ -94,8 +94,9 @@ cd <作業ディレクトリ>
 同じ規則で帰属・件数に反映する。上記 2 種の接頭辞以外で `(<pid>) deny(<n>)` の構造を欠く
 拒否行は、従来どおり判定不能（70）とする。
 
-## 5. PR・Issue へ記録する項目
+## 5. 記録する項目
 
+- 記録先: コミット本文（自動レビューは PR 本文・Issue を読めない。Issue へ写してもよい）
 - 証拠種別: 実機（機種・OS 版を併記）
 - 記録の前に、`out/network_report.json` の `evidence_hint` が `requires_human_review` であること、
   `log_stream_override` が `false` であること、`out/run/run.meta.json` の `sandbox_exec_override` が `false` である

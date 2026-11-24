@@ -95,7 +95,7 @@ spec の内容は要約であり、詳細は spec の各 REQ を参照する。
 
 ### 記録テンプレート
 
-本文を転記しない（[security](../../.claude/rules/security.md)）。入力テキスト・stdout 本文は貼らず、終了コードと件数だけにする。記録は #726 へコメントする。
+本文を転記しない（[security](../../.claude/rules/security.md)）。入力テキスト・stdout 本文は貼らず、終了コードと件数だけにする。記録先はコミット本文（AGENTS.md「実機前提テスト」。自動レビューは PR 本文・Issue を読めない。#726 へ写してもよい）。
 
 ```text
 証拠種別: 実機
