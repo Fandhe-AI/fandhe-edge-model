@@ -396,9 +396,8 @@ MAX_AR_ATTENTION_ELEMENTS = 200_000_000
 #: 参照）の要素数上限（`K × M × VOCAB_SIZE`）。書き出し前（グラフ構築前）に
 #: この上限で fail-closed に拒否する（`limit_exceeded`・exit 20）。
 #:
-#: バッチ件数 N 分の上限は、書き出し時に `MAX_AR_INFER_BATCH_N` との
-#: 組み合わせで `n_max = min(MAX_AR_INFER_BATCH_N, 本定数 // (本定数の
-#: N=1 相当値))` として算出し、ONNX グラフ内へ埋め込んだ固定長テーブルの
+#: バッチ件数 N 分の上限は、書き出し時にモデル固有の `n_max`（算出は下の
+#: `MAX_AR_INFER_BATCH_N` の説明を参照）として算出し、ONNX グラフ内へ埋め込んだ固定長テーブルの
 #: `Gather`（`_export_ar_onnx` の `n_guard_table` 参照）で fail-closed に
 #: 検査する（推論時の実際の N がこの `n_max` を超えると Gather が範囲外
 #: 参照で失敗する。オーナー判断 2026-09-28。PR #222 レビュー指摘を受けて
@@ -407,8 +406,7 @@ MAX_AR_ATTENTION_ELEMENTS = 200_000_000
 #: ガード層（REQ-39・`crates/guard`）でも、同じ条件を `invalid_input`
 #: として拒否すべき（グラフ内の失敗は `runtime_error`/exit 70 にしかならず、
 #: 機械可読な入力エラーにはならないため）。現状、1 回の ONNX グラフ実行に渡す N の上限
-#: （`n_max`。実際の算出は下の `MAX_AR_INFER_BATCH_N` の説明を参照）はグラフ内でだけ
-#: 強制し、ガード層でこの N を検査して
+#: （`n_max`）はグラフ内でだけ強制し、ガード層でこの N を検査して
 #: `invalid_input` を返す処理は未実装。Rust のバッチ推論 API が受け付ける入力件数の上限
 #: （`MAX_INFER_BATCH_LEN`）とは別の上限である。
 MAX_AR_EXPORT_CHOICE_LOGPROB_ELEMENTS = 200_000_000
