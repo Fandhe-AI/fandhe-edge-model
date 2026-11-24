@@ -47,6 +47,6 @@ REQ-38・TASK-38.3（#165）。依存の追加・更新・削除は通信を伴�
 - 通信なしの契約: 照合は `uv run --no-project --offline`（プロジェクトの同期・解決をしない。Python 本体が未導入ならダウンロードせず失敗）で実行する。`uv run --locked` は環境未構築時に同期（通信）しうるため使わない
 - lefthook の pre-commit は index（staged）の内容を一時ディレクトリへ書き出して照合する。作業ツリーだけを直して通すことはできない。最終の強制は CI（python-ci）。Python 側も `pyproject.toml` の直接依存が `uv.lock` に同じ版で現れることを照合する
 
-- 台帳を同じ PR で書き換えれば照合は通る。承認の実在は PR レビュー（AGENTS.md「依存の追加・更新」）で確認する
+- 台帳を同じ PR で書き換えれば照合は通る。承認の実在は、承認の台帳の行のリンク先をマージする担当が確かめる（AGENTS.md「承認の台帳」節）
 - Makefile の lint ツール（markdownlint・yamllint・cargo-deny・uv 等）の固定版は照合の対象外
 - `.claude/settings.json` の permissions・PreToolUse hook で `cargo add` や `uv add` を実行前に確認させる案、CODEOWNERS による台帳のレビュー必須化は、権限・リポジトリ設定の変更にあたるため本 Issue の範囲外（ユーザー判断）
