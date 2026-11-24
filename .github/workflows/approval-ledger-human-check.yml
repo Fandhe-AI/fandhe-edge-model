@@ -1,0 +1,37 @@
+name: Approval ledger human check
+
+# 承認の台帳（docs/design/approval-ledger.md）が変わった PR にだけ付く目印の検査。
+# 中身は検査せず、成功で終わるだけ。
+#
+# 目的: 台帳の行が本物か（リンク先で承認者が承認したか・範囲が差分と合うか）は、
+# 自動レビューでは判定できず、マージする担当がマージ前に確かめる（AGENTS.md「承認の台帳」節・#772）。
+# implement-issue-tree の自動マージは、PR HEAD に必須でない check が 1 件でもあるとマージを辞退する
+# （merge-gate.sh の client-only 判定）。本 workflow の check はこの性質を使い、台帳が変わった PR を
+# 自動マージから外して人の確認へ回す。
+#
+# 必須チェックにしない: ruleset に登録すると、台帳を変えない PR で発火せず pending のままマージ不能になる。
+# 必須でないことがこの検査の役割そのもの（.claude/rules/ci.md の例外）。
+# 別 workflow にしている理由: workflow 単位の paths で、台帳が変わった PR にだけ check を付けるため。
+# 本ファイル自体の変更も paths に含め、目印を外す変更も自動マージさせない。
+
+on:
+  pull_request:
+    paths:
+      - docs/design/approval-ledger.md
+      - .github/workflows/approval-ledger-human-check.yml
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  approval-ledger-human-check:
+    name: approval ledger changed (merger verifies rows, no auto-merge)
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    permissions: {}
+    steps:
+      - name: Mark for human verification
+        run: echo "docs/design/approval-ledger.md changed. The merger verifies every added row before merging."
