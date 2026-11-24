@@ -7,16 +7,23 @@
 - Codex の既定 prompt は **PR の base コミットの本書** を読む。そのため本書への変更は、当該 PR のレビューには反映されず、**マージ後の次の PR から実効** になる
 - 本書は日本語で記述する。プログラムの出力文字列（エラーメッセージ・ログ・CLI 出力・JSON）や識別子・コマンドは原語（英語）のままでよい
 - `docs/spec`（`fandhe-edge-model-spec` submodule）は private であり、レビュー実行環境からは読めない前提とする。レビューでは spec 本文との一致を判定材料にせず、**REQ-n・TASK-n・M-n・PoC-n の併記があるか** という、diff だけで確認できる観点に限定する。ID が欠けた spec 由来の変更は「spec 参照規約」観点（P1）として指摘する
-- Rust の crate は `crates/<name>/` の 1 階層に置く。TASK-15.2（#28）で `crates/core`（`fandhe-edge-core`。共通コア）・`crates/cli`（`fandhe-edge-cli`。操作アダプターの CLI）を、TASK-17.1-1（#44）で `crates/data`（`fandhe-edge-data`。データ契約）を、TASK-24.1-1（#59）で `crates/eval`（`fandhe-edge-eval`。評価器）を作成した。#117 で `crates/runtime`（`fandhe-edge-runtime`。成果物・推論 SDK）、TASK-39.2-1（#153）で `crates/guard`、issue #177 で `crates/train` も作成済み。TUI・MCP の crate は後続 TASK で追加する。本書の層区分は spec の 6 層（共通コア・データ契約・学習ワーカー・評価器・成果物 / 推論 SDK・操作アダプター）に従う
+- Rust の crate は `crates/<name>/` の 1 階層に置く（パッケージ名は `fandhe-edge-<name>`）。現在は `core`（共通コア）・`data`（データ契約）・`train`（学習ワーカーの Rust 側）・`eval`（評価器）・`runtime`（成果物・推論 SDK）・`cli`・`guard`（操作アダプター）の 7 つ。TUI・MCP の crate は後続 TASK で追加する。本書の層区分は spec の 6 層（共通コア・データ契約・学習ワーカー・評価器・成果物 / 推論 SDK・操作アダプター）に従う
 - 本書の各観点の詳細な根拠は `.claude/rules/`（`security.md`・`evaluation-contract.md`・`coding-rust.md`・`coding-python.md`・`dependency-policy.md`・`licensing.md`・`ci.md` 等）にある。レビュー環境の作業ツリーには `.claude/` が無いため、`git show <base>:.claude/rules/<名前>.md` で base の版を読む（PR 側の版は根拠にしない。PR が書き換えた規約はマージ後の次の PR から効く）。本書に無い規約は base の `.claude/rules/`・`CLAUDE.md` を根拠にしてよい。本書と `.claude/rules/` が食い違う場合は、本書の優先度判定を正としつつ、食い違い自体を P2 として指摘する
 
 ## 優先度定義
 
 | 優先度 | 意味 | 判断基準 | 扱い |
 | ---- | ---- | ---- | ---- |
-| P0 | マージブロック | セキュリティ・ライセンス・評価契約・アーキテクチャ根幹の違反、または回帰検出の後退（テストの skip・ignore・許容差の拡大等）・実装済みを装う偽装など品質ゲートの破壊 | 修正するまでマージしない |
+| P0 | マージブロック | セキュリティ・ライセンス・評価契約・アーキテクチャ根幹の違反、または回帰検出の後退（下の「回帰検出の後退」）・実装済みを装う偽装など品質ゲートの破壊 | 修正するまでマージしない |
 | P1 | 強く推奨 | 規約違反・入出力契約の無承認変更・保守性の重大な低下 | 未対応のままマージ不可（ai-review の codex ジョブが fail する）。対応不要の場合はスレッドで理由を明示して resolve する |
 | P2 | 提案 | 改善提案 | CI を fail させない。次回以降の改善提案として記録すればよい |
+
+回帰検出の後退（P0）: 次の差分は回帰検出を後退させるため P0 とする。本書の他の節はこの項を指す。
+
+- テストの skip・ignore・アサーション弱体化・浮動小数の許容差の拡大で CI を通す差分
+- 既定のテスト集合で動くはずのテストを、CI 通過のために実機前提テスト・`#[ignore]` へ移す差分
+- `crates/runtime/tests/env_isolation.rs`（`env -i` 下の推論。REQ-32）を実機前提へ移す差分（理由を問わない）
+- CI で実行している分離テスト（`make test-trainer-integration`。下の「実行環境（uv venv）を要するテスト」）を CI で実行されない形にする差分
 
 ## ビルド・テスト・回帰確認コマンド
 
@@ -31,21 +38,21 @@ make py-ci       # 学習ワーカー（trainer/）: ruff format --check・ruff 
 make test-trainer-integration  # 実 trainer（MLX CPU）を Rust から起動する結合テスト（#[ignore] 分離分。issue #258）
 make check-runtime-linkage  # 推論ランタイムの動的リンク確認（Mac 実機前提。make ci には含まれない。#115）
 make real-machine-check  # Mac 実機での動作確認 A〜K（人が実行。make ci には含まれない。#354）
-make ci          # lint-docs + check-workspace-manifest + 上記 6 つを一括実行
+make ci          # lint-docs・check-workspace-manifest・check-dependency-approvals・check-unsafe-allowlist と、上の fmt-check・lint・test・deny・py-ci・test-trainer-integration を一括実行（check-runtime-linkage・real-machine-check は含まない）
 make doctor      # 環境診断のみ（何も導入しない）
 ```
 
 - Makefile の `fmt`/`lint`/`test` は `Cargo.toml`（workspace）と `crates/*/Cargo.toml`（メンバー crate）の両方が揃っている場合に実行され、欠けると `skip:` を表示してスキップする（`deny` は加えて `deny.toml` を要する）。TASK-15.2 以降は両方が揃っているため、これらは実行される。`skip:` を「検証済み」として扱う記述・変更は P1
 - workspace 作成後の PR では、これらのコマンドの実行結果の PR 本文への記載は確認しない（レビューに PR 本文は渡らない）。CI 設定を変更する差分では、その diff が各検査の既存の担当ジョブと実行条件（`scripts/ci-docs-only.sh` による省略の範囲を含む）を後退させていないかを確認する。本節の未達は、個別に優先度を明記した項目を除き既定で P1 とする
 - clippy 警告は 0 件を維持する。理由コメントなしで `#[allow(...)]` により警告を握りつぶす差分は P1。crate・モジュール全体に及ぶ広範な `#![allow(...)]` や、`unsafe` 関連 lint・外部入力の検証を隠す lint（`clippy::unwrap_used`・`clippy::expect_used`・`clippy::indexing_slicing` 等）の外部入力経路での抑止は、理由コメントの有無を問わず P0
-- テストの skip・ignore・アサーション弱体化・浮動小数の許容差の拡大で CI を通す差分は P0（回帰検出の後退を招くため）
+- テストの skip・ignore・アサーション弱体化・浮動小数の許容差の拡大で CI を通す差分は「優先度定義」の回帰検出の後退（P0）に当たる
 - 学習ワーカーは `trainer/` の Python（uv プロジェクト）で実装する（オーナー判断 2026-09-27）。`trainer/` のコードは `make py-ci` と `python-ci.yml` で検証される。ruff の設定（特に `S` ルール）の緩和・`# noqa` による理由なしの抑止・`uv.lock` を更新しない依存変更は P1（`.claude/rules/coding-python.md`）
 
 ### 実機前提テスト
 
-- GPU（Metal / MLX）・実機での性能測定（p95 レイテンシ・容量）・sandbox 下の通信 0 件確認（REQ-38）・長時間学習を要するテストは、GitHub ホステッド runner で実行できないため既定のテスト集合から明示的に分離されているか確認する。分離の仕組み・実行コマンドは該当タスクで決め、本書に追記する
+- GPU（Metal / MLX）・実機での性能測定（p95 レイテンシ・容量）・sandbox 下の通信 0 件確認（REQ-38）・長時間学習を要するテストは、GitHub ホステッド runner で実行できないため既定のテスト集合から明示的に分離されているか確認する。分離したテストの実行コマンドと必要環境が本書に記されているか確認する（`.claude/rules/ci.md`）
 - 分離したテストに理由（必要な環境）と REQ-n が記され、実機での実行結果が **証拠の種別（テストハーネス / 模擬 / 推定 / 実機）付きで** PR に記録されているか確認する
-- 既定のテスト集合で動くはずのテストを、CI 通過のために実機前提テストへ移す差分は P0
+- 既定のテスト集合で動くはずのテストを、CI 通過のために実機前提テストへ移す差分は「優先度定義」の回帰検出の後退（P0）に当たる
 - 実機での測定・判定が「人間」担当のタスクを、計測スクリプト準備を超えて Agent が単独で完了扱いにしていないか確認する
 
 #### 容量の実機計測（REQ-30・TASK-30.1・#121）
@@ -115,7 +122,7 @@ make doctor      # 環境診断のみ（何も導入しない）
 
 ### `env -i` 環境での推論（TASK-32.3・#115・REQ-32）
 
-- `crates/runtime/tests/env_isolation.rs` は、環境変数を空にした子プロセスで C1・C3 の fixture 推論が exit 0 になることを確かめ、既定の `make test` で実行される（unix 限定。rust-ci の Linux・macOS runner で実行。証拠種別: テストハーネス）。実機前提へ移す差分は P0
+- `crates/runtime/tests/env_isolation.rs` は、環境変数を空にした子プロセスで C1・C3 の fixture 推論が exit 0 になることを確かめ、既定の `make test` で実行される（unix 限定。rust-ci の Linux・macOS runner で実行。証拠種別: テストハーネス）。実機前提へ移す差分は「優先度定義」の回帰検出の後退（P0）に当たる
 - CLI `fandhe-edge infer` の `env -i` 下での起動確認は、`scripts/check-runtime-linkage.sh` が `infer --help` だけを `env -i PATH=/usr/bin:/bin` で起動して行う（help のみの smoke。失敗すれば D は `unexpected_exit_code`）。未追加なのは、配布パッケージを読んで推論そのものを `env -i` 下で実行する確認（別課題）。`env -i` 下の推論の確認は推論ランタイム層（`env_isolation`）に限る
 - `make check-runtime-linkage`（`scripts/check-runtime-linkage.sh`。cargo は `--locked` で起動し、CLI の場所は cargo の報告から取って `cli_bin:` の行で出す）は Mac 実機で人間が実行し、`otool -L` で Python・MLX への動的リンクが無いことと `env -i` 実行の結果を「実機」として PR に記録する（`real-machine-check` の D は stdout の後ろから見て最初の `OK: tool=` の行と `cli_bin:` の行を使う）。Linux の `ldd` の結果は補助で、Mac 実機の証拠にはならない。未実施の間は「未実施」と書く
 
@@ -127,7 +134,7 @@ make doctor      # 環境診断のみ（何も導入しない）
 ### 実行環境（uv venv）を要するテスト（issue #258）
 
 - `crates/train/tests/real_trainer.rs` は実 `trainer/`（MLX・C1/C3・ONNX 書き出し）を Rust の `run_train` から起動して学習ジョブを完走させる（REQ-18/19/34/39。証拠種別: テストハーネス・合成データ・CPU）。`make py-sync` 済みの `trainer/.venv` と MLX CPU が必要で、`rust-ci` の 3 OS runner には無いため `#[ignore]` で既定の `make test` から分離している
-- 実行コマンドは `make test-trainer-integration`（`--ignored --exact` で 4 件のテストを個別に起動し、各起動の出力で `1 passed` を検査する）。`python-ci`（macos-15 arm64）とローカルの `make ci` で実際に実行される。GPU・実機測定を伴わないため上の実機前提テストとは別扱いで、CI で実行されない分離は P0
+- 実行コマンドは `make test-trainer-integration`（`scripts/test-trainer-integration.sh` の `specs` に並べたテスト〔本節の `real_trainer.rs` のほか、`sandbox_pipeline_real_trainer.rs`・`pipeline_real_trainer_qwen2.rs`・`pipeline_real_trainer_autoregressive.rs`〕を `--ignored --exact` で 1 件ずつ起動し、各起動の出力で `1 passed` を検査する）。`python-ci`（macos-15 arm64）とローカルの `make ci` で実際に実行される。GPU・実機測定を伴わないため上の実機前提テストとは別扱いで、CI で実行されない形にする差分は「優先度定義」の回帰検出の後退（P0）に当たる
 - `rust-ci` では `ignored` と報告され、Windows は `#![cfg(unix)]` で対象外（`run_train` が `UnsupportedPlatform`）
 
 ### PoC-26 の実機前提テスト（REQ-41・TASK-41.1-5・#390）
@@ -143,7 +150,7 @@ make doctor      # 環境診断のみ（何も導入しない）
 
 - 学習ワーカー（`trainer/`）は `package = false`（配布パッケージを持たないスタブ）のため、外部プロセスからの起動は唯一の起動口 `trainer/launch.py` を経由する契約とする: `<venv の python> -I trainer/launch.py train --request <path>`（`-I` 隔離モード必須。`trainer/launch.py`・`trainer/src/fandhe_edge_trainer/cli.py`・`trainer/src/fandhe_edge_trainer/supervisor.py::worker_argv` のモジュール docstring 参照）
 - `PYTHONPATH` の手動設定を前提にした呼び出し（`python -m fandhe_edge_trainer ...`）への回帰・新規追加は P1
-- Rust 側ジョブ管理（TASK-34.x）からの実際の呼び出しは本 Issue のスコープ外（将来 Rust 側が本契約を採用するかはオーナー確認事項）
+- Rust 側（`crates/train`）は `WorkerLauncher`（`crates/train/src/process.rs`）がこの起動口を `-I` 付きで起動する
 
 ## レビュー観点
 
