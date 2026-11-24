@@ -427,7 +427,7 @@ B の `project`（`package` 済み。版 v1）を旧プロジェクトとして�
 
 | 終了コード | 意味 | 行動 |
 | -------- | ---- | ---- |
-| 0 | 要求したすべての項目が `ok` | 実機確認成功。`record.json`・`record.md` を PR に記録 |
+| 0 | 要求したすべての項目が `ok` | 実機確認成功。`record.json`・`record.md` の内容を §9 の記録簿かコミット本文に記録 |
 | 10 | 1 つ以上の要求項目が `failed` または `not_run`（E が B の失敗で `not_run` の場合を含む）。または、実行全体の上限時間（`--overall-timeout-sec`）を超えた（stdout の `message` は `overall time limit exceeded`。実行中の項目は `failed`・残りは `not_run`〔`reason` は `overall_timeout`〕。子のグループは止めて回収する。終了時の再採取と記録の書き出しは上限の外で行うため、全体の所要は上限 ＋ 再採取〔最大 60 秒〕＋ 回収待ち〔10 秒〕で頭打ちになる。#364）。または、開始時と終了時で `commit`・`worktree_clean`・CLI の sha256 のいずれかが一致しない（`environment.stable` が `false`。stdout の `message` は `environment changed during the run`。項目の `status` は書き換えず、全項目が `ok` でも 10 にする。#360） | 失敗した項目の記録を確認し、原因を特定する。原因不明のまま再実行しない |
 | 64 | 引数エラー（前処理で検出） | `--items A` 指定時に `--with-ci` が無い、`--items E`・`J` で B が無い、`--g-budget-seconds`・`--i-device` が範囲外、`--work-dir` がリポジトリ内、`FANDHE_EDGE_BIN` が無い・実行できない、など。エラーメッセージ（JSON）から原因を確認して引数を修正。`record.json` は出力されない |
 | 70 | 実行環境エラー・中断 | 最終 JSON を stdout へ書けなかった（読み手が先に閉じたパイプ・書き込めないファイル・閉じた stdout）場合は、本来が 0・10・64 でも 70（記録作成後の最終出力に失敗した 0・10 では `record.json`・`record.md` を書き終えているので work-dir で確認する。引数エラー〔64〕は記録作成前に終了するため両ファイルは存在しない）。python3 が無い・3.9 未満、作業ディレクトリを作成できない、fixture が読めない、`record.json` を書き込めない、`FANDHE_EDGE_BIN` 未設定で CLI をビルドできない、実行中に SIGINT・SIGTERM・SIGHUP で中断、項目に想定外の例外が出た（`reason` が `internal_error`。1 件でもあれば stdout の `code` は `runtime_error`）、子が残りうる状態で（全体の上限時間を超えた、または全項目が `ok`）終わった（stdout の `message` は `a child process may remain`。上限超過の 10 には隠さない）、など。環境を確認またはスクリプトを再実行。**中断時・`internal_error` 時は `record.json` が書かれる**（その時点までの項目の結果を記録。中断した項目の `reason` は `interrupted`）。その時点までの `record.md` も出力される。項目の開始前（入力の採取・CLI のビルド・環境の採取の途中）に中断された場合も `record.json`・`record.md` を書く（選んだ項目はすべて `not_run` / `interrupted`、選んでいない項目は `not_run` / `not_selected`、未採取の `environment`・`inputs` は `null`。CLI のビルド中の中断では `inputs` は値あり・`environment` は `null`）。この中断では stdout が `{"code":"runtime_error","message":"interrupted","record":"record.json"}`・終了コードが 70 になる。同じシグナルを 2 回受けた強制終了では `record.json` を書かず、stdout は `{"code":"runtime_error","message":"interrupted (forced exit)"}` になる（「中断の方式」）。中断以外の失敗（fixture が読めない・CLI のビルド失敗）は `record.json` なしで終了コード 70 になる |
@@ -538,7 +538,7 @@ B の `project`（`package` 済み。版 v1）を旧プロジェクトとして�
 
 **B・C のプロジェクト**: 複数項目で同じ評価データを使う場合は、project ごとに 1 回だけ適用します。B・C-1・C-2 は各々異なる project を使い、各 project へ 1 回ずつ評価データを適用します（REQ-27）。
 
-## 7. `record.json` / `record.md` の保存と PR・Issue への転記
+## 7. `record.json` / `record.md` の保存と記録簿への転記
 
 ### 保存先と形式
 
@@ -568,7 +568,7 @@ B の `project`（`package` 済み。版 v1）を旧プロジェクトとして�
 
 ### 作業ディレクトリのクリーンアップ
 
-`record.json`・`record.md` を PR へ転記した後は、作業ディレクトリ全体（`<work-dir>/`）は削除してかまいません。`record.json`・`record.md` のバックアップが必要な場合は、PR・Issue・wiki など別の場所に保存してください。
+`record.json`・`record.md` の内容を §9 の記録簿かコミット本文へ転記した後は、作業ディレクトリ全体（`<work-dir>/`）は削除してかまいません。`record.json`・`record.md` のバックアップが必要な場合は、PR・Issue・wiki など別の場所に保存してください。
 
 ## 8. `record.json` と `record.md` の構造
 

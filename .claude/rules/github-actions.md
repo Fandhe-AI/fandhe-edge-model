@@ -55,13 +55,13 @@ description: >
 ## 新規ジョブ・ワークフローを追加するときのチェックリスト
 
 1. 既存ワークフローへのジョブ追加を優先し、ワークフロー数を増やさない
-2. `ci-complete` の `needs` へ追加し、必須チェック名の ruleset 更新が要るかを PR 本文に書く
+2. `ci-complete` の `needs` へ追加し、必須チェック名の ruleset 更新が要るかをコミット本文に書く（AGENTS.md「必須チェック名の変更」。PR 本文はレビューに渡らない）
 3. 不要な `needs` を作らない（独立なジョブは並列に走らせる）。セットアップ（checkout・toolchain・キャッシュ復元）が
    支配的な小さなジョブは分割せず統合する
 4. `actions/checkout` は `fetch-depth: 1`・`persist-credentials: false`（履歴が要るときだけ深くする）。submodule は取得しない
    （`docs/spec` は private）
 5. キャッシュ: Rust は reusable workflow の `cache` か `Swatinem/rust-cache`（SHA 固定）。`python-ci.yml` は意図的に
-   キャッシュ無効（汚染回避）なので変えない。キーの設計・保存条件は下の「キャッシュ方針」に従い、確認結果を PR 本文に書く
+   キャッシュ無効（汚染回避）なので変えない。キーの設計・保存条件は下の「キャッシュ方針」に従い、確認結果をコミット本文に書く
 6. サードパーティ action はコミット SHA で固定する（`Fandhe-AI/actions` のみ `@latest`）。`permissions` は最小権限・
    `timeout-minutes` を設定し、`${{ }}` は `run` に直接埋め込まず `env` 経由（[ci](./ci.md)）
 7. 処理は Makefile / `scripts/` の共通コマンドを呼ぶ。CI 独自のロジックを `run:` に長く書かない（[makefile](./makefile.md)）
@@ -123,7 +123,7 @@ description: >
   `Cache restored from key:` が primary key と一致すれば exact、それ以外は partial。`gh cache delete` は全 PR・main で共有する
   状態を消すため、一覧で対象（key・ref・最終アクセス）を確認してから行う
 - PR チェックリスト: キャッシュを追加・変更する PR では、上記（効果測定・保存は main のみ・キー設計・サイズ見積もり）を
-  確認したことを PR 本文に書く
+  確認したことをコミット本文に書く
 
 ### 実測（2026-10-11）
 

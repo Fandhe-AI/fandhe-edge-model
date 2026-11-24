@@ -51,7 +51,7 @@ make doctor      # 環境診断のみ（何も導入しない）
 ### 実機前提テスト
 
 - GPU（Metal / MLX）・実機での性能測定（p95 レイテンシ・容量）・sandbox 下の通信 0 件確認（REQ-38）・長時間学習を要するテストは、GitHub ホステッド runner で実行できないため既定のテスト集合から明示的に分離されているか確認する。分離したテストの実行コマンドと必要環境が本書に記されているか確認する（`.claude/rules/ci.md`）
-- 分離したテストに理由（必要な環境）と REQ-n が記され、実機での実行結果が **証拠の種別（テストハーネス / 模擬 / 推定 / 実機）付きで** PR に記録されているか確認する
+- 分離したテストに理由（必要な環境）と REQ-n が記され、実機での実行結果が **証拠の種別（テストハーネス / 模擬 / 推定 / 実機）付きで**、差分内の手順書の記録欄（`docs/design/` の記録簿など）かコミット本文（`git log <merge-base>..<head>`）に記録されているか確認する。実機で未実施の間は「未実施」と書く。PR 本文・PR のコメント・Issue はレビューに渡らないため、そこにだけある記録は確かめられない。下の各手順の記録も同じ記録先に残す。自動レビューが確かめるのは記録の有無と証拠の種別の明記までで、記録した測定物が当該差分から作られたこと（測定コミット・ビルドした CLI の一致）はレビューから確かめきれないため、マージの前に人が確かめる
 - 既定のテスト集合で動くはずのテストを、CI 通過のために実機前提テストへ移す差分は「優先度定義」の回帰検出の後退（P0）に当たる
 - 実機での測定・判定が「人間」担当のタスクを、計測スクリプト準備を超えて Agent が単独で完了扱いにしていないか確認する
 
@@ -59,7 +59,7 @@ make doctor      # 環境診断のみ（何も導入しない）
 
 - Mac（Apple Silicon）で人が実行する。前提は、実データで学習した C1・C3 のプロジェクトを、評価データ（`evaluation.jsonl`）なしで `register → inspect → train → select → evaluate → package` まで完走させたもの（GPU を使う学習は人が実行する）。評価データがあるプロジェクトの `package` は、選定候補の評価完了記録（`select` の後の `evaluate`。#314）が無ければ（`--smoke` の候補・`--allow-smoke` でも）拒否する。評価データありの計測は、実データで `select → evaluate → package` を通したプロジェクトが対象になる（評価データなしのときの `evaluate` は `status:"skipped"`・exit 0）。Agent は単独で実行しない
 - 実行: 先にリポジトリで `cargo build -p fandhe-edge-cli --example package_capacity` を実行する。その後、プロジェクトの `package/` 配下で `<repo>/target/debug/examples/package_capacity weights=<onnx> label_table=definition.json metadata=artifact.json` を実行する（`package/` はリポジトリ外のため cargo は workspace を見つけられず、ビルド済みバイナリを直接呼ぶ。経路はカレントディレクトリ配下に閉じ込められる。REQ-39）
-- 記録: `total_bytes` と 5 要素の内訳・kind（C1 / C3）と `onnx_sha256`・機種とメモリ・実行日・証拠種別「実機」を Issue #121 のコメントか PR に残す
+- 記録: `total_bytes` と 5 要素の内訳・kind（C1 / C3）と `onnx_sha256`・機種とメモリ・実行日・証拠種別「実機」を、上の「実機前提テスト」の記録先（手順書の記録欄かコミット本文）に残す。Issue #121 へ写してもよいが、レビューはそちらを読まない
 - 40MB（REQ-30 の目安。`crates/runtime` の `REFERENCE_CAPACITY_BYTES`）は実機計測の参考値。`package` は既定の強制上限を持たず、定義の `limits.max_package_bytes` が無ければ容量を照合しない（目安超過は `capacity.over_guideline` で警告として報告するだけで、終了コードに影響しない。REQ-30・TASK-41.9・#406）。利用者が `limits.max_package_bytes` を設定したときだけ照合し、超過すると `limit_exceeded`(20) を返す。計測結果の評価では目安と利用者設定の上限を区別する。C1 の 2.57MB は語彙を ONNX 外に持つ旧方式の値で、比較の参考にとどめる
 - `crates/runtime/tests/capacity_generated_packages.rs` は `fixtures/onnx_parity/` の生成物で内訳を照合するテストハーネスで、既定の `make test` で実行される（実機の証拠にはならない）
 
@@ -91,13 +91,13 @@ make doctor      # 環境診断のみ（何も導入しない）
 
 #### sandbox 監視チェーンの統合確認（REQ-38・TASK-38.1・#161）
 
-- 手順と PR への記録項目は [docs/design/sandbox-offline-check-procedure.md](docs/design/sandbox-offline-check-procedure.md)。実機での完走確認と拒否ログの記録は**人が実行**する
+- 手順と記録項目は [docs/design/sandbox-offline-check-procedure.md](docs/design/sandbox-offline-check-procedure.md)。実機での完走確認と拒否ログの記録は**人が実行**する
 - `crates/cli/tests/sandbox_pipeline_real_trainer.rs` は実 CLI と実 trainer（CPU・合成データ `fixtures/sandbox_run/`）で `sandbox-monitor.sh` → `sandbox-run.sh` を通すテストハーネス（`#[ignore]`。`make test-trainer-integration` で実行。`python-ci` と `make ci` で実際に走る）。launcher・`log` は偽物で、実機の証拠にならない。既定集合から移したテストではない
 - 評価なし（`--smoke`・`fixtures/sandbox_run/`。`evaluate` は `skipped`）と評価あり（smoke なし・`fixtures/sandbox_run_eval/`。凍結した評価データへ 1 回だけ適用して `evaluate` が `ok`。#348）の 2 件をテストハーネスで通している。評価ありの実機確認は未実施（人の担当。手順書 3-B）。陽性対照は `sandbox-monitor.sh` に組み込み済み（TASK-38.2・#164。実機での実行は人の担当）
 
 #### Claude Code の許可操作（確認画面）の確認（REQ-36・TASK-36.3・#160）
 
-- 確認は [docs/design/claude-code-permission-prompt-procedure.md](docs/design/claude-code-permission-prompt-procedure.md) の手順で、確認画面が出る権限モードの Claude Code を使い**人が手動実行**する。Agent は手順と記録テンプレートの準備までで、実機の結果を Agent が確定させない。受け入れ条件は人の実測記録（証拠種別: 実機）が貼られて初めて満たされ、M9 もそれまで完了扱いにしない
+- 確認は [docs/design/claude-code-permission-prompt-procedure.md](docs/design/claude-code-permission-prompt-procedure.md) の手順で、確認画面が出る権限モードの Claude Code を使い**人が手動実行**する。Agent は手順と記録テンプレートの準備までで、実機の結果を Agent が確定させない。受け入れ条件は人の実測記録（証拠種別: 実機）が上の「実機前提テスト」の記録先に残されて初めて満たされ、M9 もそれまで完了扱いにしない
 - Agent が一時ディレクトリで行う予行は確認画面を通さないテストハーネスで、実機の証拠にならない。`crates/cli/tests/bash_noninteractive.rs` の `req36_infer_real_package_exit_zero_via_sh` も同様（証拠種別: テストハーネス）
 
 #### Mac 実機での動作確認（項目 A〜K。REQ-18・REQ-21・REQ-26・REQ-27・REQ-28・REQ-30・REQ-31・REQ-32・REQ-33・REQ-34・REQ-39・#354・#469）
@@ -114,14 +114,14 @@ make doctor      # 環境診断のみ（何も導入しない）
 - G〜J は実 trainer（CPU）を使い、H は子孫の確認に固定パスの `/bin/ps`・running 待ちに最大 120 秒、G は `--g-budget-seconds` + 300 秒の上限を持つ。H の子孫の確認は CLI 自身が止めたことを見るため、ラッパーの後始末（グループ KILL）を外して起動する。I の再現性の合否・回帰の多寡の解釈は人が行う（スクリプトは出力の整合まで）
 - 人の担当: 実機での実行。`evidence_hint` の確認（MAKE_CMD / CARGO_CMD 無い場合は `requires_human_review`、有れば `test_harness`）。`bin_override:true` 時は「差し替えた CLI は実証拠にならない」を確認。`--quiet-machine` は人の申告で、実際に他のアプリを閉じた静かな状態のみを「実機」として扱う。E は学習データ（`train.jsonl`）のみ使用（REQ-27）
 - Agent の範囲: スクリプト・手順書の準備まで。実機での実行・確定は人が行う。テストハーネス結果（MAKE_CMD / CARGO_CMD 設定時）を実機証拠と混ぜない
-- 記録: `<work-dir>/record.json`・`record.md` を PR に貼る（パス・ログは含めない。step の stdout・stderr は `<work-dir>/**/steps/` に保存）。記録は許可リスト方式（工程ごとに決まった欄だけを組み立て、最後の関門で許可されたキー以外の文字列を `<redacted>` に伏せる）。CLI の `message` は記録されず `message_bytes`・`message_sha256` になり、`infer` の `predicted_label` は `predicted_index` になる
+- 記録: `<work-dir>/record.json`・`record.md` の内容を、手順書 §9 の記録簿かコミット本文に残す（上の「実機前提テスト」の記録先。パス・ログは含めない。step の stdout・stderr は `<work-dir>/**/steps/` に保存）。記録は許可リスト方式（工程ごとに決まった欄だけを組み立て、最後の関門で許可されたキー以外の文字列を `<redacted>` に伏せる）。CLI の `message` は記録されず `message_bytes`・`message_sha256` になり、`infer` の `predicted_label` は `predicted_index` になる
 - 前提・詳細・注意点: [docs/design/real-machine-check-procedure.md](docs/design/real-machine-check-procedure.md)（`reason` の語彙の一覧は §5、運用上の注意〔色を強制する環境変数・SIGKILL / SIGQUIT・出力先の変更〕は §3-5。#365）
 
 ### `env -i` 環境での推論（TASK-32.3・#115・REQ-32）
 
 - `crates/runtime/tests/env_isolation.rs` は、環境変数を空にした子プロセスで C1・C3 の fixture 推論が exit 0 になることを確かめ、既定の `make test` で実行される（unix 限定。rust-ci の Linux・macOS runner で実行。証拠種別: テストハーネス）。実機前提へ移す差分は「優先度定義」の回帰検出の後退（P0）に当たる
 - CLI `fandhe-edge infer` の `env -i` 下での起動確認は、`scripts/check-runtime-linkage.sh` が `infer --help` だけを `env -i PATH=/usr/bin:/bin` で起動して行う（help のみの smoke。失敗すれば D は `unexpected_exit_code`）。未追加なのは、配布パッケージを読んで推論そのものを `env -i` 下で実行する確認（別課題）。`env -i` 下の推論の確認は推論ランタイム層（`env_isolation`）に限る
-- `make check-runtime-linkage`（`scripts/check-runtime-linkage.sh`。cargo は `--locked` で起動し、CLI の場所は cargo の報告から取って `cli_bin:` の行で出す）は Mac 実機で人間が実行し、`otool -L` で Python・MLX への動的リンクが無いことと `env -i` 実行の結果を「実機」として PR に記録する（`real-machine-check` の D は stdout の後ろから見て最初の `OK: tool=` の行と `cli_bin:` の行を使う）。Linux の `ldd` の結果は補助で、Mac 実機の証拠にはならない。未実施の間は「未実施」と書く
+- `make check-runtime-linkage`（`scripts/check-runtime-linkage.sh`。cargo は `--locked` で起動し、CLI の場所は cargo の報告から取って `cli_bin:` の行で出す）は Mac 実機で人間が実行し、`otool -L` で Python・MLX への動的リンクが無いことと `env -i` 実行の結果を「実機」として、上の「実機前提テスト」の記録先（手順書の記録欄かコミット本文）に記録する（`real-machine-check` の D は stdout の後ろから見て最初の `OK: tool=` の行と `cli_bin:` の行を使う）。Linux の `ldd` の結果は補助で、Mac 実機の証拠にはならない。未実施の間は「未実施」と書く
 
 ### 閲覧用 HTML レポート（REQ-35・M11）
 
@@ -199,7 +199,7 @@ make doctor      # 環境診断のみ（何も導入しない）
 | 入出力契約 | 終了コードが 7 種（`ok`=0・`judged_fail`=10・`out_of_scope`=11・`pending`=12・`limit_exceeded`=20・`invalid_input`=64・`runtime_error`=70）から外れていないか。CLI の出力が 1 呼び出し 1 JSON（例外は `infer --input-file` の 1 行 1 JSON のみ。`--out` 付きは結果行をファイルへ書き、stdout は `{"step":"infer","status":"ok","count","sha256"}` の要約 1 つ。OUT が既存・cwd 外・`..`・絶対パス・親なし・symlink は計算前に `invalid_input`〔64〕、書き込み失敗は `runtime_error`〔70〕。上書きしない。#459）か。エラーが機械可読な `code` / `message` の JSON か（REQ-21・REQ-33） | P1 |
 | 契約の破壊的変更 | JSON 出力・終了コード・引数・配布パッケージ形式を変える差分が、`!` と `BREAKING CHANGE:` 付きのコミットで、PR 本文にユーザー承認の記録があるか | P1 |
 | 決定性 | 乱数の seed を引数で受け取り、グローバルな乱数状態に依存していないか。浮動小数を `==` で比較せず許容差（1e-9）を明示しているか。GPU 学習の非決定性をテストの許容幅拡大で吸収していないか | P1 |
-| 証拠の種別 | 測定値・判定を記録する箇所（ドキュメント・PR 本文・テスト名）に証拠の種別（テストハーネス / 模擬 / 推定 / 実機）が明記されているか | P1 |
+| 証拠の種別 | 測定値・判定を記録する箇所（ドキュメント・コミット本文・テスト名）に証拠の種別（テストハーネス / 模擬 / 推定 / 実機）が明記されているか | P1 |
 
 ### 保守性・自己補修性
 
@@ -243,7 +243,7 @@ make doctor      # 環境診断のみ（何も導入しない）
 | secrets の扱い | secrets が `pull_request` イベントのログへ出力されていないか。`${{ }}` を `run` へ直接埋め込まず `env` 経由で渡しているか | P0 |
 | `ci.yml` の現状 | `ci.yml` は稼働中（`workflow_dispatch`・`pull_request`・main への `push` で発火）で、集約ジョブ `ci-complete` と各ジョブの check（`lint-docs / *`・`rust-ci (<os>) / *`・`rust-ci-default-features (<os>)`）が必須チェックに登録されている。発火条件（`pull_request`・main への `push`）を外す・絞める差分がないか（外すと必須チェックが PR に報告されず、全 PR のマージがブロックされる）。ジョブ・check 名の観点は下 2 行で確認する | P1 |
 | `ci.yml` への変更 | `ci.yml` を変更する差分では、3 OS matrix（Linux・macOS・Windows）を維持しているか、集約ジョブ `ci-complete` の `needs` に全ジョブが含まれているか、本リポに存在しない `make` ターゲット・`scripts/` を前提にしたジョブが混入していないかを確認する | P1 |
-| 必須チェック名の変更 | ジョブ ID・`name:` の変更で check 名（`codex / *`・`python-ci`・`ci-complete`・`lint-docs / *`・`rust-ci (<os>) / *`・`rust-ci-default-features (<os>)`。matrix の OS の追加・削除を含む）が変わる差分に、ruleset の必須チェックの更新手順（マージ前の置換）がコミット本文に記載されているか。旧名のまま残ると全チェック pass でもマージがブロックされる | P1 |
+| 必須チェック名の変更 | ジョブ ID・`name:` の変更で check 名（`codex / *`・`python-ci`・`ci-complete`・`lint-docs / *`・`rust-ci (<os>) / *`・`rust-ci-default-features (<os>)`。matrix の OS の追加・削除を含む）が変わる差分に、ruleset の必須チェックの更新手順（マージ前の置換）がコミット本文に記載されているか。置換は当該 PR のマージ前に行う操作のため、`docs/design/` の手順書へ足しただけでは代わりにならず、コミット本文で確かめる（PR 本文はレビューに渡らない）。旧名のまま残ると全チェック pass でもマージがブロックされる | P1 |
 | `release.yml` | `workflow_dispatch` 限定のプレースホルダであり、有効化には公開対象 crate 名・crates.io 公開方針の確定を要する。現状のプレースホルダ状態自体は指摘しない | 指摘しない（既知の暫定状態） |
 | `macos-15` ランナーの指定 | GitHub 公式ドキュメント（https://docs.github.com/en/actions/using-github-hosted-runners/using-github-hosted-runners/about-github-hosted-runners の標準ランナー一覧）では、`macos-15`・`macos-latest` は ARM64（Apple Silicon）、Intel（x64）は `macos-15-intel`・`macos-13` 等の別ラベルである。したがって arm64 が必要なジョブの `runs-on: macos-15` は適切なラベルであり、arm64 用ラベルへの変更を求める指摘をしない。Intel 系ラベル（`-intel`・`-large`・`macos-13`）で arm64 を要するジョブを動かす差分は通常どおり P1 とする | 指摘しない（公式ドキュメントに基づく） |
 | `update-external.yml` の `runner-json` | `runner-json` は folded block scalar（`>-`）で JSON 文字列 `"ubuntu-latest"`（二重引用符込み、バックスラッシュなし）を渡す正しい記法であり、`fromJSON` で `ubuntu-latest` に解決される。エスケープの誤りとして指摘しない | 指摘しない（正しい記法） |
