@@ -100,11 +100,12 @@ FANDHE_EDGE_QWEN_DIR=<dir> uv run --locked --directory trainer pytest tests/test
 
 ## 記録
 
-issue #390 のコメントに次を書く。
+コミット本文（golden をコミットするコミット）に次を書く（自動レビューは Issue を読めない。#390 へ写してもよい）。
 
 - 件数（合格した case 数）と `tokenizer_json_sha256`
 - `tokenizers` の版・実行日時・実行した環境（OS・Python の版）
 - 証拠の種別: 実機
+- 来歴の 3 項目: 測定コミット・作業ツリーがきれいか・実行バイナリの sha256（参照側の生成スクリプト）
 - `fixtures/poc26/tokenizer_golden.json` をコミットした commit
 
 probe 文自体は中立な文なので fixture に載ってよい。データ本文・id・資格情報は記録に載せない。

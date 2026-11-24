@@ -95,7 +95,7 @@ spec の内容は要約であり、詳細は spec の各 REQ を参照する。
 
 ### 記録テンプレート
 
-本文を転記しない（[security](../../.claude/rules/security.md)）。入力テキスト・stdout 本文は貼らず、終了コードと件数だけにする。記録は #726 へコメントする。
+本文を転記しない（[security](../../.claude/rules/security.md)）。入力テキスト・stdout 本文は貼らず、終了コードと件数だけにする。記録先はコミット本文（AGENTS.md「実機前提テスト」。自動レビューは PR 本文・Issue を読めない。#726 へ写してもよい）。
 
 ```text
 証拠種別: 実機
@@ -103,6 +103,9 @@ spec の内容は要約であり、詳細は spec の各 REQ を参照する。
 機種・OS:
 Claude Code の版:
 fandhe-edge の版（タグまたは commit）:
+測定コミット（git rev-parse HEAD）:
+作業ツリーがきれいか（git status --porcelain が空か）:
+実行バイナリの sha256（PATH の fandhe-edge と bin/fandhe-edge-judge の shasum -a 256）:
 低電力モード:
 項目 0（許可ルールの書式・導入コマンド・PATH）:
 項目 1（exit・JSON 1 つか）:

@@ -135,12 +135,13 @@ lora_poc compare-probe <work>/probe_ours.json <work>/probe_ref.json --atol 1e-3
 
 `--device cpu --seed 0` で `train` を同じ引数で 2 回（iters 300・validation 数十件で可）実行し、`pred.jsonl`・`adapters.safetensors` の sha256 が一致することを確認する。bf16 が CPU で動かなければ `--dtype float32` で行い、記録する。予算での打ち切り（`budget_reached`）が起きないよう `--max-wall-seconds` を延ばす。
 
-### 6.5 記録欄（結果は証拠の種別付きで #390 のコメントにも書く）
+### 6.5 記録欄（結果は証拠の種別付きで本欄に書く。#390 のコメントへ写してもよい）
 
 iters 600 の実行（GPU 本番の前に 1 回。#391）の所要時間と最大 RSS を `run.json` から転記し、1 時間予算・RSS 8 GiB に収まるかを確認する。
 
 | 項目 | 記入 |
 | ---- | ---- |
+| 来歴の 3 項目（測定コミット・作業ツリーがきれいか・実行バイナリの sha256〔`lora_poc.py`〕） | 未記録（2026-10-07 の実行は欄を設ける前の記録） |
 | 6.1 往復・貪欲生成（実機） | 合格（2026-10-07・実機）。20 case すべて `roundtrip_ok`。貪欲生成 3 件は日本語・英語として読める文。mlx 0.32.2・GPU・float32 |
 | 6.2 参照との突き合わせ（実機。件数・最大絶対差・argmax 一致・mlx-lm／tokenizers の版・日時） | **CPU は合格、GPU は不一致（オーナー判断で不一致のまま受け入れ。2026-10-07）**（2026-10-07・実機）。20 case で token id・argmax は CPU・GPU とも全件一致。CPU（自作 mlx 0.32.2／参照 mlx-lm 0.31.3・mlx 0.32.3・tokenizers 0.23.2）は最大絶対差 3.5e-5 で `status: match`。GPU（両側 mlx 0.32.2）は最大絶対差 0.012 で `status: mismatch`（許容差 1e-3 を超える）。原因の切り分け: 同一プロセスで比べると、自作モデルの全位置 forward と mlx-lm の logits は CPU・GPU とも差 0.0 だった。差は probe が使う最終位置だけの射影（`hidden_states` → `project`）と全位置の射影の間で GPU のときだけ生じ（最大 0.012。CPU では 3.5e-5）、forward の実装の差ではなく GPU の行列積の計算経路の違いによる数値差とみられる（推定）。許容差は広げていない。mlx-lm は計画の 0.32.0 ではなく、公開から 7 日を過ぎた 0.31.3 を使った（利用者の uv 設定 `exclude-newer = "7 days"` に従ったため）。オーナー判断（2026-10-07）: GPU の不一致は記録のまま受け入れ、probe の計算方法は変えない。forward の実装の正しさは CPU の合格で確認済みとし、GPU でも argmax が全件一致したため。許容差も広げない |
 | 6.3 chat_template の sha256（実測・既知値・一致） | 一致（2026-10-07・実機）。`run.json` の `chat_template_sha256` と、HF 公式配布（revision `7ae557604adf67be50417f59c2c2f167def9a775`）の `tokenizer_config.json` の `chat_template` の sha256 がともに `cd8e9439f0570856fd70470bf8889ebd8b5d1107207f67a5efb46e342330527f`。golden fixture（23 case）を生成し、照合テストが PASS |

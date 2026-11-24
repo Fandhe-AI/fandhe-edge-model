@@ -69,7 +69,10 @@ uv run --locked --directory trainer python -m tools.poc26.measure \
 
 | 項目 | gpu/bf16（主） | cpu/bf16 | 基準 |
 | ---- | -------------- | ----------- | ---- |
-| 実施日・機種・macOS・commit | | | — |
+| 実施日・機種・macOS | | | — |
+| 測定コミット | | | — |
+| 作業ツリーがきれいか | | | — |
+| 実行バイナリの sha256（`measure.py`・`lora_poc.py`） | | | — |
 | 証拠の種別（`classification`） | | | real_machine のみ確定 |
 | load average（実行前 1 分平均） | | | 低いこと |
 | 容量 合計 MB（10 進）／ 40 MB との差 | | | 目安 40 MB |
