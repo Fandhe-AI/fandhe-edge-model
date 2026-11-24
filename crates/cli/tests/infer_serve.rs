@@ -276,6 +276,48 @@ fn infer_without_serve_runs_standalone() {
     let _ = fs::remove_dir_all(&ws);
 }
 
+/// #787・REQ-33: `cli_env::isolate` の後の `infer --text` は、既定の置き場所（`$HOME` 配下）で動く常駐にも
+/// 委ねず単独で判定する。対照として、断たなければ同じ常駐へ委ねる（空の `FANDHE_EDGE_SERVE_DIR` を無視して
+/// 既定の置き場所へつなぐ退行を拾う）。`HOME` は一時ディレクトリへ向け、利用者の置き場所に触れない。
+#[test]
+fn issue787_isolate_does_not_delegate_to_default_serve() {
+    let ws = workspace("iso");
+    let home = PathBuf::from(format!("/tmp/fe-h-{}", unique("iso")));
+    let default_dir = home.join("Library/Application Support/fandhe-edge");
+    fs::create_dir_all(default_dir.parent().expect("parent")).expect("home");
+    let _server = Server::start(&ws, &default_dir, "c", &[]);
+    let run = |isolated: bool| {
+        let mut cmd = if isolated {
+            crate::cli_env::fandhe_edge()
+        } else {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"));
+            cmd.env_remove("FANDHE_EDGE_SERVE_DIR")
+                .env_remove("FANDHE_EDGE_HISTORY");
+            cmd
+        };
+        let out = cmd
+            .args(["infer", "--package", "c", "--text", "hello world"])
+            .current_dir(&ws)
+            .env("HOME", &home)
+            .env_remove("FANDHE_EDGE_NO_SERVE")
+            .stdin(Stdio::null())
+            .output()
+            .expect("run");
+        assert_eq!(out.status.code(), Some(0));
+        (
+            out.stdout,
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (served, served_err) = run(false);
+    assert_eq!(served_err.trim_end(), "serve: delegated");
+    let (alone, alone_err) = run(true);
+    assert_eq!(alone_err, "");
+    assert_eq!(alone, served);
+    let _ = fs::remove_dir_all(&home);
+    let _ = fs::remove_dir_all(&ws);
+}
+
 /// 別のパッケージで動く常駐には委ねず、単独で判定する。
 #[test]
 fn infer_with_other_package_runs_standalone() {

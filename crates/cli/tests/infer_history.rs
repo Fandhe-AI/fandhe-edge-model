@@ -196,58 +196,46 @@ fn issue787_isolate_drops_inherited_history_settings() {
     let _ = fs::remove_dir_all(&ws);
 }
 
-/// #787: cli の結合テストは `fandhe-edge` を `cli_env::fandhe_edge()` で作る。`Command::new` で直に作ると
-/// 利用者の履歴・常駐の設定を引き継ぐ（`GuardedCommand` 等の別の型は対象外）。`//` の行と空白は除いて探す。
-/// 変数に入れたパスからの `Command::new(bin)` は拾わない（上の対照のテストがそれを使う）。
+/// #787: cli の結合テストは `fandhe-edge` を `cli_env::fandhe_edge()`（スクリプト経由は `cli_env::isolate`）で
+/// 作る。バイナリのパスの出現を数え、下の許可したファイル・件数より多ければ失敗する（コメント・改行・変数の
+/// 束縛に関係なく数える。許可していない出現はコメントの中でも失敗する）。
 #[test]
 fn issue787_tests_build_cli_command_through_cli_env() {
-    let pat = concat!("Command::new(env!(\"CARGO_BIN_", "EXE_fandhe-edge\")");
+    // 各出現が利用者の履歴・常駐の設定を引き継がない理由。
+    let allowed: &[(&str, usize)] = &[
+        // 上の対照のテストと umask のテスト。`FANDHE_EDGE_SERVE_DIR` を自前の一時ディレクトリへ向ける。
+        ("infer_history.rs", 2),
+        // umask のテストと、既定の置き場所の常駐の対照。置き場所・`HOME` を自前の一時ディレクトリへ向ける。
+        ("infer_serve.rs", 2),
+        // `GuardedCommand` の worker（`WORKER_ENV`）。worker は履歴を書かず、常駐へも委ねない。
+        ("infer_qwen2_load_limits.rs", 1),
+        // スクリプトへ渡すパス。スクリプトを起動する `sh` を `cli_env::isolate` で包む。
+        ("bash_noninteractive.rs", 1),
+        ("sandbox_pipeline_real_trainer.rs", 1),
+        ("sandbox_run_script.rs", 1),
+    ];
+    let needle = concat!("\"CARGO_BIN_", "EXE_fandhe-edge\"");
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let mut direct = Vec::new();
+    let mut extra = Vec::new();
     for entry in fs::read_dir(&dir).expect("tests dir") {
         let path = entry.expect("entry").path();
         if path.extension().is_none_or(|e| e != "rs") {
             continue;
         }
-        let src = squeeze(&fs::read_to_string(&path).expect("read test source"));
-        let hit = src
-            .match_indices(pat)
-            .any(|(i, _)| !src[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_'));
-        if hit {
-            direct.push(path);
+        let name = path.file_name().and_then(|n| n.to_str()).expect("name");
+        let found = fs::read_to_string(&path)
+            .expect("read test source")
+            .matches(needle)
+            .count();
+        let limit = allowed
+            .iter()
+            .find(|(f, _)| *f == name)
+            .map_or(0, |(_, n)| *n);
+        if found != limit {
+            extra.push((name.to_owned(), found, limit));
         }
     }
-    assert_eq!(direct, Vec::<PathBuf>::new());
-}
-
-/// `//` の行を除き、識別子どうしの間以外の空白を詰める（`Command :: new (\n env!(..))` も 1 つの形にする）。
-fn squeeze(src: &str) -> String {
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
-    let mut out = String::new();
-    let mut gap = false;
-    for c in src
-        .lines()
-        .filter(|l| !l.trim_start().starts_with("//"))
-        .flat_map(|l| l.chars().chain(['\n']))
-    {
-        if c.is_whitespace() {
-            gap = true;
-            continue;
-        }
-        if gap && out.ends_with(ident) && ident(c) {
-            out.push(' ');
-        }
-        gap = false;
-        out.push(c);
-    }
-    out
-}
-
-/// #787: [`squeeze`] は改行・空白を挟んだ呼び出しも同じ形にし、`//` の行と語の区切りは残さない。
-#[test]
-fn issue787_squeeze_normalizes_layout() {
-    let src = "// Command::new(env!(x))\nreturn Command\n    ::new(\n env!(x) )";
-    assert_eq!(squeeze(src), "return Command::new(env!(x))");
+    assert_eq!(extra, Vec::<(String, usize, usize)>::new());
 }
 
 /// REQ-33・#711: 環境変数なし・`"1"` 以外では置き場所に何も作られない。
