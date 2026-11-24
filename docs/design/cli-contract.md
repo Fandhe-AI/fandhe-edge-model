@@ -1,8 +1,8 @@
 # CLI 契約の詳細
 
-REQ-21・REQ-33。CLI 契約のうち、`register` のデータの取り込みと作り直し判定・`train --kind`・入力表現の宣言・`qwen2_lora` のパッケージの形式と、`evaluate`・`package`・`infer` の出力 JSON・照合・終了コードの詳細を置く（`inspect`・`select` の出力 JSON・終了コードの詳細は載せていない）。もとは `AGENTS.md`「sandbox 下の完走確認」節の項目にあった文を、中身を変えずに移した。
+REQ-21・REQ-33。CLI 契約のうち、`register` のデータの取り込みと作り直し判定・`train --kind`・入力表現の宣言・`qwen2_lora` のパッケージの形式と、`evaluate`・`package`・`infer` の出力 JSON・照合・終了コードの詳細を置く（`inspect` と、`select --kind`・選定記録の `explicit_kinds` を除く `select` の出力 JSON・終了コードの詳細は載せていない）。もとは `AGENTS.md`「sandbox 下の完走確認」節の項目にあった文を、中身を変えずに移した。
 
-`AGENTS.md` から参照され、PR 自動レビュー（codex）は base の版を根拠に読む。`register`・`train`・`evaluate`・`package`・`infer` の引数・JSON 出力・終了コード・照合の規則、入力表現の宣言、配布パッケージの形式を変える差分は、同じ PR で本書も直す。
+`AGENTS.md` から参照され、PR 自動レビュー（codex）は base の版を根拠に読む。`register`・`train`・`select`・`evaluate`・`package`・`infer` の引数・JSON 出力・終了コード・照合の規則、入力表現の宣言、配布パッケージの形式を変える差分は、同じ PR で本書も直す。
 
 ## `register` のデータの取り込み（REQ-39・REQ-40・TASK-33.1-2・#136）
 
