@@ -7,27 +7,21 @@
 //! （`serve`）のソケットがあれば判定もそちらへ委ねていた。履歴・常駐を確かめるテストは、[`isolate`] の後で
 //! 値を上書きする（`Command` の環境は後に与えた値が勝つ）。
 
-// ファイルごとに使う関数が違う（スクリプト経由のテストは `isolate` だけを使う）。
-#![allow(dead_code)]
-
-use std::path::PathBuf;
 use std::process::Command;
 
 /// 利用者の履歴・常駐の設定を断った `fandhe-edge` のコマンド。テストは `Command::new` で直に作らない。
+// スクリプト経由だけのテスト（`bash_noninteractive.rs` 等）は `isolate` だけを使い、これを使わない。
+#[allow(dead_code)]
 pub fn fandhe_edge() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"));
     isolate(&mut cmd);
     cmd
 }
 
-/// `FANDHE_EDGE_HISTORY` を外し、`FANDHE_EDGE_SERVE_DIR` をこのテストプロセス専用の作られない場所へ向ける。
-/// `fandhe-edge` を起動するスクリプト（`sh` 等）のコマンドにも使う。
+/// `FANDHE_EDGE_HISTORY` を外し、`FANDHE_EDGE_SERVE_DIR` を空にする。空は絶対パスでないので
+/// `serve::serve_dir()` が `None` を返し、履歴も常駐への委譲も置き場所を持たない（ファイルシステム上の
+/// 空きパスを仮定しない）。`fandhe-edge` を起動するスクリプト（`sh` 等）のコマンドにも使う。
 pub fn isolate(cmd: &mut Command) -> &mut Command {
     cmd.env_remove("FANDHE_EDGE_HISTORY")
-        .env("FANDHE_EDGE_SERVE_DIR", unused_serve_dir())
-}
-
-/// テストプロセスごとの、どのテストも作らない置き場所（履歴も常駐のソケットも無い）。
-pub fn unused_serve_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("fe-test-no-serve-{}", std::process::id()))
+        .env("FANDHE_EDGE_SERVE_DIR", "")
 }

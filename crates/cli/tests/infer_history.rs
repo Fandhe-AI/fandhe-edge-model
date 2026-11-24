@@ -8,6 +8,7 @@
 #[path = "support/cli_env.rs"]
 mod cli_env;
 
+use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
@@ -159,8 +160,9 @@ fn field<'a>(line: &'a str, key: &str) -> &'a str {
 }
 
 /// REQ-33・REQ-38・#787: テストが起動する `fandhe-edge` は、利用者の履歴・常駐の設定を引き継がない。
-/// 親が `FANDHE_EDGE_HISTORY=1` と置き場所を持っていても、[`cli_env::isolate`] の後の `infer --text` は
-/// 親の置き場所にも差し替え先にも何も作らない。対照として、断たなければ親の置き場所へ 1 行書く。
+/// 親が `FANDHE_EDGE_HISTORY=1` と置き場所を持っていても、[`cli_env::isolate`] は `FANDHE_EDGE_HISTORY` を
+/// 外して置き場所を空にし、その後の `infer --text` は親の置き場所に何も作らない。対照として、断たなければ
+/// 親の置き場所へ 1 行書く。
 #[test]
 fn issue787_isolate_drops_inherited_history_settings() {
     let ws = workspace("iso");
@@ -172,6 +174,9 @@ fn issue787_isolate_drops_inherited_history_settings() {
             .env("FANDHE_EDGE_NO_SERVE", "1");
         if isolated {
             cli_env::isolate(&mut cmd);
+            let envs: Vec<_> = cmd.get_envs().collect();
+            assert!(envs.contains(&(OsStr::new("FANDHE_EDGE_HISTORY"), None)));
+            assert!(envs.contains(&(OsStr::new("FANDHE_EDGE_SERVE_DIR"), Some(OsStr::new("")))));
         }
         let out = cmd
             .args(["infer", "--package", "c", "--text", "hello"])
@@ -184,7 +189,6 @@ fn issue787_isolate_drops_inherited_history_settings() {
     let user_dir = dir_for("iso-user");
     run(&user_dir, true);
     assert!(!user_dir.exists());
-    assert!(!cli_env::unused_serve_dir().exists());
     let control = dir_for("iso-control");
     run(&control, false);
     assert_eq!(lines(&control, "history.jsonl").len(), 1);
@@ -193,10 +197,11 @@ fn issue787_isolate_drops_inherited_history_settings() {
 }
 
 /// #787: cli の結合テストは `fandhe-edge` を `cli_env::fandhe_edge()` で作る。`Command::new` で直に作ると
-/// 利用者の履歴・常駐の設定を引き継ぐ（`GuardedCommand` 等の別の型は対象外）。
+/// 利用者の履歴・常駐の設定を引き継ぐ（`GuardedCommand` 等の別の型は対象外）。`//` の行と空白は除いて探す。
+/// 変数に入れたパスからの `Command::new(bin)` は拾わない（上の対照のテストがそれを使う）。
 #[test]
 fn issue787_tests_build_cli_command_through_cli_env() {
-    let pat = concat!("Command::new(env!(\"CARGO_BIN_", "EXE_fandhe-edge\"))");
+    let pat = concat!("Command::new(env!(\"CARGO_BIN_", "EXE_fandhe-edge\")");
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     let mut direct = Vec::new();
     for entry in fs::read_dir(&dir).expect("tests dir") {
@@ -204,7 +209,7 @@ fn issue787_tests_build_cli_command_through_cli_env() {
         if path.extension().is_none_or(|e| e != "rs") {
             continue;
         }
-        let src = fs::read_to_string(&path).expect("read test source");
+        let src = squeeze(&fs::read_to_string(&path).expect("read test source"));
         let hit = src
             .match_indices(pat)
             .any(|(i, _)| !src[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_'));
@@ -213,6 +218,36 @@ fn issue787_tests_build_cli_command_through_cli_env() {
         }
     }
     assert_eq!(direct, Vec::<PathBuf>::new());
+}
+
+/// `//` の行を除き、識別子どうしの間以外の空白を詰める（`Command :: new (\n env!(..))` も 1 つの形にする）。
+fn squeeze(src: &str) -> String {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::new();
+    let mut gap = false;
+    for c in src
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .flat_map(|l| l.chars().chain(['\n']))
+    {
+        if c.is_whitespace() {
+            gap = true;
+            continue;
+        }
+        if gap && out.ends_with(ident) && ident(c) {
+            out.push(' ');
+        }
+        gap = false;
+        out.push(c);
+    }
+    out
+}
+
+/// #787: [`squeeze`] は改行・空白を挟んだ呼び出しも同じ形にし、`//` の行と語の区切りは残さない。
+#[test]
+fn issue787_squeeze_normalizes_layout() {
+    let src = "// Command::new(env!(x))\nreturn Command\n    ::new(\n env!(x) )";
+    assert_eq!(squeeze(src), "return Command::new(env!(x))");
 }
 
 /// REQ-33・#711: 環境変数なし・`"1"` 以外では置き場所に何も作られない。
