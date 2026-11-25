@@ -16,8 +16,8 @@
   追加の守りか、後の PR まで使えない経路の守りに限る
 - 評価契約の不変条件（[evaluation-contract](./evaluation-contract.md)）は、その経路を使える状態にする PR に入れる。
   後へ回す「追加の守り」として扱わない
-- ルール（`AGENTS.md`・`.claude/rules/`）の変更を伴う PR は、ルールの変更だけを先の PR に分けて先にマージする。
-  CI 上の自動レビュー（Codex）は base ブランチ側の `AGENTS.md`・`.claude/rules/` を正として判定するため、
-  同じ PR でルールを変えても本体への指摘は消えない
+- 本体の変更が新しいルール（`AGENTS.md`・`.claude/rules/`）に依存する場合は、ルールの変更だけを先の PR に分けて
+  先にマージする。CI 上の自動レビュー（Codex）は base ブランチ側の `AGENTS.md`・`.claude/rules/` を正として判定するため、
+  同じ PR でルールを変えても本体への指摘は消えない。ルールだけの PR（索引の更新・誤記の修正を含む）は分けなくてよい
 - 後の PR へ回した守りは [out-of-scope-tracking](./out-of-scope-tracking.md) に従って追う。本リポで追う事項は
   切り出し先の Issue 番号を、spec 側の変更が要る事項は spec 側の課題として利用者へ報告した旨を、差分かコミット本文に書く
