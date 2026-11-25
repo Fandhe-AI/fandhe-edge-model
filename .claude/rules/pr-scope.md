@@ -19,5 +19,5 @@
 - ルール（`AGENTS.md`・`.claude/rules/`）の変更を伴う PR は、ルールの変更だけを先の PR に分けて先にマージする。
   CI 上の自動レビュー（Codex）は base ブランチ側の `AGENTS.md`・`.claude/rules/` を正として判定するため、
   同じ PR でルールを変えても本体への指摘は消えない
-- 後の PR へ回した守りは [out-of-scope-tracking](./out-of-scope-tracking.md) に従って Issue で追い、
-  切り出し先の Issue 番号を差分かコミット本文に書く
+- 後の PR へ回した守りは [out-of-scope-tracking](./out-of-scope-tracking.md) に従って追う。本リポで追う事項は
+  切り出し先の Issue 番号を、spec 側の変更が要る事項は spec 側の課題として利用者へ報告した旨を、差分かコミット本文に書く
