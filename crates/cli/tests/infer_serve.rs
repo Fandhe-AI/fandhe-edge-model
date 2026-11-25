@@ -12,7 +12,7 @@ mod cli_env;
 
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -282,10 +282,17 @@ fn infer_without_serve_runs_standalone() {
 #[test]
 fn issue787_isolate_does_not_delegate_to_default_serve() {
     let ws = workspace("iso");
-    let home = PathBuf::from(format!("/tmp/fe-h-{}", unique("iso")));
+    // 名前は実行ごとに推測できない値（`RandomState` の鍵）から作り、作成時から 0700 で排他的に作る
+    // （`create` は既にあれば失敗し、残った同名のディレクトリを使い回さない。AGENTS.md「テストの一時ディレクトリ」・#794）。
+    // ソケットを置くため `sun_path` の上限に収まる `/tmp` 直下に置く。
+    let key =
+        std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 0u8);
+    let home = PathBuf::from(format!("/tmp/fe-h-{key:016x}"));
     let default_dir = home.join("Library/Application Support/fandhe-edge");
-    // 残った同名のディレクトリを HOME として使い回さない（`create_dir` は既にあれば失敗する）。
-    fs::create_dir(&home).expect("fresh home");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&home)
+        .expect("fresh home");
     fs::create_dir_all(default_dir.parent().expect("parent")).expect("home");
     let server = Server::start(&ws, &default_dir, "c", &[]);
     let run = |isolated: bool| {
