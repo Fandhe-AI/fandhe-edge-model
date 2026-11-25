@@ -597,7 +597,9 @@ fn req39_dir_and_socket_permissions() {
         assert_eq!(mode(&dir), 0o700);
         assert_eq!(mode(&dir.join(SOCKET_FILE)), 0o600);
     }
-    fs::create_dir_all(&dir).expect("mkdir");
+    // Drop で消えた root を使い回さず、新しく排他的に作った root の下に 0755 の置き場所を作る。
+    let dir = serve_dir("perm-755");
+    fs::create_dir(&dir).expect("mkdir");
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("chmod");
     let out = crate::cli_env::fandhe_edge()
         .args(["serve", "--package", "c"])
