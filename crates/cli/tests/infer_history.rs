@@ -209,14 +209,17 @@ fn issue787_isolate_drops_inherited_history_settings() {
 }
 
 /// #787: cli の結合テストは `fandhe-edge` を `cli_env::fandhe_edge()`（スクリプト経由は `cli_env::isolate`）で
-/// 作る。バイナリのパスの出現を数え、下の許可したファイル・件数より多ければ失敗する（コメント・改行・変数の
-/// 束縛に関係なく数える。許可していない出現はコメントの中でも失敗する）。
+/// 作る。`tests` 配下の Rust ソースを再帰的にたどってバイナリのパスの出現を数え、下の許可したファイル（`tests`
+/// からの相対パス）・件数と違えば失敗する（コメント・改行・変数の束縛に関係なく数える。許可していない出現は
+/// コメントの中でも失敗する）。
 /// 確かめるのは出現数だけで、許可したファイルの起動に `isolate` が付いているかは確かめない（スクリプト経由の
 /// 起動が受け取る環境を挙動で確かめるテストは #789）。
 #[test]
 fn issue787_tests_build_cli_command_through_cli_env() {
     // 各出現が利用者の履歴・常駐の設定を引き継がない理由。
     let allowed: &[(&str, usize)] = &[
+        // 共通ヘルパー自身。履歴・常駐の設定を外したコマンドを返す。
+        ("support/cli_env.rs", 1),
         // 上の対照のテストと umask のテスト。`FANDHE_EDGE_SERVE_DIR` を自前の一時ディレクトリへ向ける。
         ("infer_history.rs", 2),
         // umask のテストと、既定の置き場所の常駐の対照。置き場所・`HOME` を自前の一時ディレクトリへ向ける。
@@ -229,26 +232,34 @@ fn issue787_tests_build_cli_command_through_cli_env() {
         ("sandbox_run_script.rs", 1),
     ];
     let needle = concat!("\"CARGO_BIN_", "EXE_fandhe-edge\"");
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let mut extra = Vec::new();
-    for entry in fs::read_dir(&dir).expect("tests dir") {
-        let path = entry.expect("entry").path();
-        if path.extension().is_none_or(|e| e != "rs") {
-            continue;
-        }
-        let name = path.file_name().and_then(|n| n.to_str()).expect("name");
-        let found = fs::read_to_string(&path)
-            .expect("read test source")
-            .matches(needle)
-            .count();
-        let limit = allowed
-            .iter()
-            .find(|(f, _)| *f == name)
-            .map_or(0, |(_, n)| *n);
-        if found != limit {
-            extra.push((name.to_owned(), found, limit));
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let (mut stack, mut extra) = (vec![root.clone()], Vec::new());
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).expect("tests dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let rel = path.strip_prefix(&root).expect("under tests");
+            let name = rel.to_str().expect("utf-8 name").replace('\\', "/");
+            let found = fs::read_to_string(&path)
+                .expect("read test source")
+                .matches(needle)
+                .count();
+            let limit = allowed
+                .iter()
+                .find(|(f, _)| *f == name)
+                .map_or(0, |(_, n)| *n);
+            if found != limit {
+                extra.push((name, found, limit));
+            }
         }
     }
+    extra.sort();
     assert_eq!(extra, Vec::<(String, usize, usize)>::new());
 }
 
