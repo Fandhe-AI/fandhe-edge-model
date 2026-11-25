@@ -10,7 +10,9 @@
 #[path = "support/cli_env.rs"]
 mod cli_env;
 
+use std::collections::hash_map::RandomState;
 use std::fs;
+use std::hash::BuildHasher;
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -51,8 +53,7 @@ fn unique(tag: &str) -> String {
 
 /// cwd 相当の作業ディレクトリ。`c`（C1）と `q`（`qwen2_lora`）のパッケージを置く。
 fn workspace(tag: &str) -> PathBuf {
-    let ws = std::env::temp_dir().join(format!("fe-serve-ws-{}", unique(tag)));
-    let _ = fs::remove_dir_all(&ws);
+    let ws = fresh_root(&std::env::temp_dir(), &format!("fe-serve-ws-{tag}"));
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
 
     let c = ws.join("c");
@@ -95,10 +96,28 @@ fn workspace(tag: &str) -> PathBuf {
 }
 
 /// `/tmp` 直下の短い置き場所（ディレクトリ自体は作らない。`serve` が 0700 で作る）。
+/// 実行ごとに推測できない名前の root を、作成時から 0700 で排他的に作る（既にあれば失敗し、残った同名の
+/// ディレクトリを使い回さない。AGENTS.md「テストの一時ディレクトリ」・#794）。消すのはこの root だけ。
+fn fresh_root(parent: &Path, prefix: &str) -> PathBuf {
+    let key = RandomState::new().hash_one(SEQ.fetch_add(1, Ordering::SeqCst));
+    let root = parent.join(format!("{prefix}-{key:016x}"));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .expect("fresh root");
+    root
+}
+
+/// [`dir_for`] などが返す置き場所の root（このテストが作った親）を消す。
+fn remove_root(dir: &Path) {
+    if let Some(root) = dir.parent() {
+        let _ = fs::remove_dir_all(root);
+    }
+}
+
 fn serve_dir(tag: &str) -> PathBuf {
-    let dir = PathBuf::from(format!("/tmp/fe-sv-{}", unique(tag)));
-    let _ = fs::remove_dir_all(&dir);
-    dir
+    // 置き場所そのものは作らず、排他的に作った root の下の未作成の経路を返す（CLI が 0700 で作る）。
+    fresh_root(Path::new("/tmp"), &format!("fe-sv-{tag}")).join("d")
 }
 
 /// 起動した常駐。Drop で kill して置き場所を消す。
@@ -196,7 +215,7 @@ impl Drop for Server {
             let _ = child.kill();
             let _ = child.wait();
         }
-        let _ = fs::remove_dir_all(&self.dir);
+        remove_root(&self.dir);
     }
 }
 
@@ -273,6 +292,7 @@ fn infer_without_serve_runs_standalone() {
     assert!(run.stdout.starts_with(b"{"), "stdout is a JSON line");
     // 常駐を使っていない環境では stderr も従来のまま（無言）。
     assert_eq!(run.stderr, "");
+    remove_root(&dir);
     let _ = fs::remove_dir_all(&ws);
 }
 
@@ -282,17 +302,9 @@ fn infer_without_serve_runs_standalone() {
 #[test]
 fn issue787_isolate_does_not_delegate_to_default_serve() {
     let ws = workspace("iso");
-    // 名前は実行ごとに推測できない値（`RandomState` の鍵）から作り、作成時から 0700 で排他的に作る
-    // （`create` は既にあれば失敗し、残った同名のディレクトリを使い回さない。AGENTS.md「テストの一時ディレクトリ」・#794）。
     // ソケットを置くため `sun_path` の上限に収まる `/tmp` 直下に置く。
-    let key =
-        std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 0u8);
-    let home = PathBuf::from(format!("/tmp/fe-h-{key:016x}"));
+    let home = fresh_root(Path::new("/tmp"), "fe-h");
     let default_dir = home.join("Library/Application Support/fandhe-edge");
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&home)
-        .expect("fresh home");
     fs::create_dir_all(default_dir.parent().expect("parent")).expect("home");
     let server = Server::start(&ws, &default_dir, "c", &[]);
     let run = |isolated: bool| {
@@ -524,7 +536,7 @@ fn req39_startup_verification_failure_creates_no_socket() {
     assert_eq!(out.status.code(), alone.code);
     assert_eq!(out.stdout, alone.stdout);
     assert!(!dir.join(SOCKET_FILE).exists());
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
     let _ = fs::remove_dir_all(&ws);
 }
 
@@ -571,7 +583,7 @@ fn req39_created_dir_is_not_chmoded() {
     assert_eq!(mode, 0o500);
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod");
     assert_eq!(fs::read_dir(&dir).expect("ls").count(), 0);
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
     let _ = fs::remove_dir_all(&ws);
 }
 
@@ -601,7 +613,7 @@ fn req39_dir_and_socket_permissions() {
         String::from_utf8_lossy(&out.stdout)
     );
     assert!(!dir.join(SOCKET_FILE).exists());
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
     let _ = fs::remove_dir_all(&ws);
 }
 
@@ -1063,7 +1075,7 @@ fn req33_version_mismatch_response_falls_back_to_standalone() {
         assert_eq!(run.code, alone.code);
         assert_eq!(run.stdout, alone.stdout);
     }
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
     let _ = fs::remove_dir_all(&ws);
 }
 
@@ -1095,7 +1107,7 @@ fn req39_worker_rss_over_limit_at_startup_exits_without_socket() {
         thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(count_processes(&package), 0, "no worker may remain");
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
     let _ = fs::remove_dir_all(&ws);
 }
 
@@ -1300,7 +1312,7 @@ fn req33_legacy_socket_is_ignored() {
         0,
         "the legacy socket must not be used"
     );
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
     let _ = fs::remove_dir_all(&ws);
 }
 
@@ -1389,7 +1401,7 @@ fn req39_startup_stuck_before_worker_hits_the_startup_limit() {
         started.elapsed()
     );
     assert!(!dir.join(SOCKET_FILE).exists());
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
     let _ = fs::remove_dir_all(&ws);
 }
 
@@ -1460,7 +1472,7 @@ fn req33_serve_stop_without_serve_reports_not_running() {
     // (d) 0755 の置き場所は接続しない。
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("chmod");
     assert_eq!(serve_stop(&dir).1, NOT_RUNNING);
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
 }
 
 /// REQ-33・REQ-21・#728: 止めた瞬間に判定中だった要求は `runtime_error` を返さず、単独の判定へ戻る。
@@ -1547,7 +1559,7 @@ fn req21_serve_stop_failures_map_to_exit_codes() {
     assert_eq!(code, Some(20), "{stdout}");
     assert!(stdout.contains("limit_exceeded"), "{stdout}");
     assert!(took >= Duration::from_millis(900) && took < Duration::from_secs(4));
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
 
     for (tag, reply) in [
         ("old", Some("{\"status\":\"version_mismatch\"}\n")),
@@ -1558,7 +1570,7 @@ fn req21_serve_stop_failures_map_to_exit_codes() {
         let (code, stdout, _) = serve_stop(&dir);
         assert_eq!(code, Some(70), "{tag}: {stdout}");
         assert!(stdout.contains("runtime_error"), "{tag}: {stdout}");
-        let _ = fs::remove_dir_all(&dir);
+        remove_root(&dir);
     }
 }
 
