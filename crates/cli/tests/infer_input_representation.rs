@@ -6,8 +6,11 @@
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
+#[path = "support/cli_env.rs"]
+mod cli_env;
+
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 const DEFINITION: &str = r#"{"schema":"fandhe-edge-model-definition/v1","name":"ir","version":1,"judgment_type":"single_select","options":[{"id":"alpha","display_name":"a","description":"d"},{"id":"beta","display_name":"b","description":"d"},{"id":"gamma","display_name":"g","description":"d"}],"io":{"input":"bytes"}}"#;
 
@@ -33,7 +36,7 @@ fn run(tag: &str, kind: &str, extra: &str) -> (Option<i32>, String) {
     )
     .expect("write meta");
     std::fs::write(ws.join("p/definition.json"), DEFINITION).expect("write definition");
-    let out = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+    let out = crate::cli_env::fandhe_edge()
         .args(["infer", "--package", "p", "--text", "hello world"])
         .current_dir(&ws)
         .stdin(Stdio::null())

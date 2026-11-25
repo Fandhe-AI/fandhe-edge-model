@@ -31,6 +31,9 @@
 //! `Makefile` の `test-trainer-integration` は `--exact` でテスト名を指定し `1 passed` を検査する。
 //! テスト名を変えるときは Makefile も更新すること。
 
+#[path = "support/cli_env.rs"]
+mod cli_env;
+
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
@@ -169,6 +172,7 @@ fn run_chain(case: &str, fixture: &str, files: &[&str], smoke: bool) -> Chain {
     );
 
     let mut cmd = Command::new("sh");
+    crate::cli_env::isolate(&mut cmd);
     cmd.current_dir(&dir)
         .arg(root.join("scripts/sandbox-monitor.sh"))
         .args(["--definition", "definition.json"])

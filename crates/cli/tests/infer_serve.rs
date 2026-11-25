@@ -7,9 +7,14 @@
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
+#[path = "support/cli_env.rs"]
+mod cli_env;
+
+use std::collections::hash_map::RandomState;
 use std::fs;
+use std::hash::BuildHasher;
 use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -48,8 +53,7 @@ fn unique(tag: &str) -> String {
 
 /// cwd 相当の作業ディレクトリ。`c`（C1）と `q`（`qwen2_lora`）のパッケージを置く。
 fn workspace(tag: &str) -> PathBuf {
-    let ws = std::env::temp_dir().join(format!("fe-serve-ws-{}", unique(tag)));
-    let _ = fs::remove_dir_all(&ws);
+    let ws = fresh_root(&std::env::temp_dir(), &format!("fe-serve-ws-{tag}"));
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
 
     let c = ws.join("c");
@@ -92,10 +96,28 @@ fn workspace(tag: &str) -> PathBuf {
 }
 
 /// `/tmp` 直下の短い置き場所（ディレクトリ自体は作らない。`serve` が 0700 で作る）。
+/// 実行ごとに推測できない名前の root を、作成時から 0700 で排他的に作る（既にあれば失敗し、残った同名の
+/// ディレクトリを使い回さない。AGENTS.md「テストの一時ディレクトリ」・#794）。消すのはこの root だけ。
+fn fresh_root(parent: &Path, prefix: &str) -> PathBuf {
+    let key = RandomState::new().hash_one(SEQ.fetch_add(1, Ordering::SeqCst));
+    let root = parent.join(format!("{prefix}-{key:016x}"));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .expect("fresh root");
+    root
+}
+
+/// [`dir_for`] などが返す置き場所の root（このテストが作った親）を消す。
+fn remove_root(dir: &Path) {
+    if let Some(root) = dir.parent() {
+        let _ = fs::remove_dir_all(root);
+    }
+}
+
 fn serve_dir(tag: &str) -> PathBuf {
-    let dir = PathBuf::from(format!("/tmp/fe-sv-{}", unique(tag)));
-    let _ = fs::remove_dir_all(&dir);
-    dir
+    // 置き場所そのものは作らず、排他的に作った root の下の未作成の経路を返す（CLI が 0700 で作る）。
+    fresh_root(Path::new("/tmp"), &format!("fe-sv-{tag}")).join("d")
 }
 
 /// 起動した常駐。Drop で kill して置き場所を消す。
@@ -117,7 +139,7 @@ impl Server {
         extra: &[&str],
         env: &[(&str, &str)],
     ) -> Self {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"));
+        let mut cmd = crate::cli_env::fandhe_edge();
         cmd.args(["serve", "--package", package])
             .args(extra)
             .current_dir(ws)
@@ -193,7 +215,7 @@ impl Drop for Server {
             let _ = child.kill();
             let _ = child.wait();
         }
-        let _ = fs::remove_dir_all(&self.dir);
+        remove_root(&self.dir);
     }
 }
 
@@ -204,7 +226,7 @@ struct Run {
 }
 
 fn infer(ws: &Path, dir: &Path, package: &str, no_serve: bool, text: &str) -> Run {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"));
+    let mut cmd = crate::cli_env::fandhe_edge();
     cmd.args(["infer", "--package", package, "--text", text])
         .current_dir(ws)
         .env("FANDHE_EDGE_SERVE_DIR", dir)
@@ -270,6 +292,52 @@ fn infer_without_serve_runs_standalone() {
     assert!(run.stdout.starts_with(b"{"), "stdout is a JSON line");
     // 常駐を使っていない環境では stderr も従来のまま（無言）。
     assert_eq!(run.stderr, "");
+    remove_root(&dir);
+    let _ = fs::remove_dir_all(&ws);
+}
+
+/// #787・REQ-33: `cli_env::isolate` の後の `infer --text` は、既定の置き場所（`$HOME` 配下）で動く常駐にも
+/// 委ねず単独で判定する。対照として、断たなければ同じ常駐へ委ねる（空の `FANDHE_EDGE_SERVE_DIR` を無視して
+/// 既定の置き場所へつなぐ退行を拾う）。`HOME` は一時ディレクトリへ向け、利用者の置き場所に触れない。
+#[test]
+fn issue787_isolate_does_not_delegate_to_default_serve() {
+    let ws = workspace("iso");
+    // ソケットを置くため `sun_path` の上限に収まる `/tmp` 直下に置く。
+    let home = fresh_root(Path::new("/tmp"), "fe-h");
+    let default_dir = home.join("Library/Application Support/fandhe-edge");
+    fs::create_dir_all(default_dir.parent().expect("parent")).expect("home");
+    let server = Server::start(&ws, &default_dir, "c", &[]);
+    let run = |isolated: bool| {
+        let mut cmd = if isolated {
+            crate::cli_env::fandhe_edge()
+        } else {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"));
+            cmd.env_remove("FANDHE_EDGE_SERVE_DIR")
+                .env_remove("FANDHE_EDGE_HISTORY");
+            cmd
+        };
+        let out = cmd
+            .args(["infer", "--package", "c", "--text", "hello world"])
+            .current_dir(&ws)
+            .env("HOME", &home)
+            .env_remove("FANDHE_EDGE_NO_SERVE")
+            .stdin(Stdio::null())
+            .output()
+            .expect("run");
+        assert_eq!(out.status.code(), Some(0));
+        (
+            out.stdout,
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (served, served_err) = run(false);
+    assert_eq!(served_err.trim_end(), "serve: delegated");
+    let (alone, alone_err) = run(true);
+    assert_eq!(alone_err, "");
+    assert_eq!(alone, served);
+    // 常駐を止めてから、このテストが作った HOME だけを消す。
+    drop(server);
+    let _ = fs::remove_dir_all(&home);
     let _ = fs::remove_dir_all(&ws);
 }
 
@@ -456,7 +524,7 @@ fn req39_startup_verification_failure_creates_no_socket() {
     let mut bytes = fs::read(&shard).expect("read");
     bytes.extend_from_slice(b"x");
     fs::write(&shard, bytes).expect("tamper");
-    let out = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+    let out = crate::cli_env::fandhe_edge()
         .args(["serve", "--package", "q"])
         .current_dir(&ws)
         .env("FANDHE_EDGE_SERVE_DIR", &dir)
@@ -468,7 +536,7 @@ fn req39_startup_verification_failure_creates_no_socket() {
     assert_eq!(out.status.code(), alone.code);
     assert_eq!(out.stdout, alone.stdout);
     assert!(!dir.join(SOCKET_FILE).exists());
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
     let _ = fs::remove_dir_all(&ws);
 }
 
@@ -515,7 +583,7 @@ fn req39_created_dir_is_not_chmoded() {
     assert_eq!(mode, 0o500);
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod");
     assert_eq!(fs::read_dir(&dir).expect("ls").count(), 0);
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
     let _ = fs::remove_dir_all(&ws);
 }
 
@@ -529,9 +597,11 @@ fn req39_dir_and_socket_permissions() {
         assert_eq!(mode(&dir), 0o700);
         assert_eq!(mode(&dir.join(SOCKET_FILE)), 0o600);
     }
-    fs::create_dir_all(&dir).expect("mkdir");
+    // Drop で消えた root を使い回さず、新しく排他的に作った root の下に 0755 の置き場所を作る。
+    let dir = serve_dir("perm-755");
+    fs::create_dir(&dir).expect("mkdir");
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("chmod");
-    let out = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+    let out = crate::cli_env::fandhe_edge()
         .args(["serve", "--package", "c"])
         .current_dir(&ws)
         .env("FANDHE_EDGE_SERVE_DIR", &dir)
@@ -545,7 +615,7 @@ fn req39_dir_and_socket_permissions() {
         String::from_utf8_lossy(&out.stdout)
     );
     assert!(!dir.join(SOCKET_FILE).exists());
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
     let _ = fs::remove_dir_all(&ws);
 }
 
@@ -554,7 +624,7 @@ fn req39_dir_and_socket_permissions() {
 fn req39_second_start_fails_and_stale_socket_is_replaced() {
     let (ws, dir) = (workspace("dup"), serve_dir("dup"));
     let first = Server::start(&ws, &dir, "c", &[]);
-    let second = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+    let second = crate::cli_env::fandhe_edge()
         .args(["serve", "--package", "c"])
         .current_dir(&ws)
         .env("FANDHE_EDGE_SERVE_DIR", &dir)
@@ -650,7 +720,7 @@ fn input_file_is_not_delegated() {
     let (ws, dir) = (workspace("file"), serve_dir("file"));
     let _server = Server::start(&ws, &dir, "c", &[]);
     fs::write(ws.join("in.jsonl"), "{\"id\":\"a\",\"input\":\"zzz\"}\n").expect("write");
-    let out = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+    let out = crate::cli_env::fandhe_edge()
         .args(["infer", "--package", "c", "--input-file", "in.jsonl"])
         .current_dir(&ws)
         .env("FANDHE_EDGE_SERVE_DIR", &dir)
@@ -1007,7 +1077,7 @@ fn req33_version_mismatch_response_falls_back_to_standalone() {
         assert_eq!(run.code, alone.code);
         assert_eq!(run.stdout, alone.stdout);
     }
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
     let _ = fs::remove_dir_all(&ws);
 }
 
@@ -1019,7 +1089,7 @@ fn req39_worker_rss_over_limit_at_startup_exits_without_socket() {
     // worker をコマンドラインで見分けられるよう、パッケージ名を一意にする。
     let package = format!("pk-{}", unique("rss"));
     copy_dir(&ws.join("c"), &ws.join(&package));
-    let out = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+    let out = crate::cli_env::fandhe_edge()
         .args(["serve", "--package", &package])
         .current_dir(&ws)
         .env("FANDHE_EDGE_SERVE_DIR", &dir)
@@ -1039,7 +1109,7 @@ fn req39_worker_rss_over_limit_at_startup_exits_without_socket() {
         thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(count_processes(&package), 0, "no worker may remain");
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
     let _ = fs::remove_dir_all(&ws);
 }
 
@@ -1244,7 +1314,7 @@ fn req33_legacy_socket_is_ignored() {
         0,
         "the legacy socket must not be used"
     );
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
     let _ = fs::remove_dir_all(&ws);
 }
 
@@ -1268,7 +1338,7 @@ fn req39_startup_removes_legacy_socket() {
         .open(dir.join("serve.lock"))
         .expect("lock file");
     lock.try_lock().expect("lock");
-    let refused = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+    let refused = crate::cli_env::fandhe_edge()
         .args(["serve", "--package", "c"])
         .current_dir(&ws)
         .env("FANDHE_EDGE_SERVE_DIR", &dir)
@@ -1308,7 +1378,7 @@ fn req39_startup_stuck_before_worker_hits_the_startup_limit() {
         .expect("mkfifo");
     assert!(made.success());
     let started = Instant::now();
-    let out = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+    let out = crate::cli_env::fandhe_edge()
         .args(["serve", "--package", "c"])
         .current_dir(&ws)
         .env("FANDHE_EDGE_SERVE_DIR", &dir)
@@ -1333,14 +1403,14 @@ fn req39_startup_stuck_before_worker_hits_the_startup_limit() {
         started.elapsed()
     );
     assert!(!dir.join(SOCKET_FILE).exists());
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
     let _ = fs::remove_dir_all(&ws);
 }
 
 /// `serve --stop` を実行する。
 fn serve_stop(dir: &Path) -> (Option<i32>, String, Duration) {
     let started = Instant::now();
-    let out = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+    let out = crate::cli_env::fandhe_edge()
         .args(["serve", "--stop"])
         .env("FANDHE_EDGE_SERVE_DIR", dir)
         .stdin(Stdio::null())
@@ -1404,7 +1474,7 @@ fn req33_serve_stop_without_serve_reports_not_running() {
     // (d) 0755 の置き場所は接続しない。
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("chmod");
     assert_eq!(serve_stop(&dir).1, NOT_RUNNING);
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
 }
 
 /// REQ-33・REQ-21・#728: 止めた瞬間に判定中だった要求は `runtime_error` を返さず、単独の判定へ戻る。
@@ -1491,7 +1561,7 @@ fn req21_serve_stop_failures_map_to_exit_codes() {
     assert_eq!(code, Some(20), "{stdout}");
     assert!(stdout.contains("limit_exceeded"), "{stdout}");
     assert!(took >= Duration::from_millis(900) && took < Duration::from_secs(4));
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
 
     for (tag, reply) in [
         ("old", Some("{\"status\":\"version_mismatch\"}\n")),
@@ -1502,7 +1572,7 @@ fn req21_serve_stop_failures_map_to_exit_codes() {
         let (code, stdout, _) = serve_stop(&dir);
         assert_eq!(code, Some(70), "{tag}: {stdout}");
         assert!(stdout.contains("runtime_error"), "{tag}: {stdout}");
-        let _ = fs::remove_dir_all(&dir);
+        remove_root(&dir);
     }
 }
 

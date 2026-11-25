@@ -23,6 +23,9 @@
 //! を置き、結果 JSON を 1 行出す。validation 予測は c1 が常に `alpha`、c3 が入力の先頭の語
 //! （合成データの正解ラベルと一致）とする（正解率に差を付けて選定を確認するため）。
 
+#[path = "support/cli_env.rs"]
+mod cli_env;
+
 /// `fixtures/qwen2_parity/cases.json` の読み取り（`infer_qwen2_parity.rs` と共有。REQ-41・REQ-28・#662）。
 #[cfg(unix)]
 #[path = "support/qwen2_cases.rs"]
@@ -127,7 +130,7 @@ mod suite {
 
         /// CLI を cwd = `work/` で実行する（学習ワーカーは偽の trainer ディレクトリを指す）。
         pub fn cli(&self, args: &[&str]) -> Output {
-            Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+            crate::cli_env::fandhe_edge()
                 .args(args)
                 .current_dir(&self.work)
                 .env("FANDHE_EDGE_TRAINER_DIR", &self.trainer)
@@ -138,7 +141,7 @@ mod suite {
         /// CLI を cwd = `work/` で起動したまま返す（stdout は回収用に pipe。キャンセルの確認用。#484）。
         fn spawn(&self, args: &[&str]) -> Running {
             Running(Some(
-                Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+                crate::cli_env::fandhe_edge()
                     .args(args)
                     .current_dir(&self.work)
                     .env("FANDHE_EDGE_TRAINER_DIR", &self.trainer)

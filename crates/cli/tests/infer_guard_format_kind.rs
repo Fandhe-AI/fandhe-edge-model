@@ -6,11 +6,14 @@
 //! 正常対照として有効なパッケージはガードを通過し、スタブ（`runtime_error`・70。#136 で置換予定）へ到達する。
 //! 内容検査は Linux・macOS のみ対応のため、本ファイルのテストは両 OS に限定する。
 
+#[path = "support/cli_env.rs"]
+mod cli_env;
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix_only {
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     const MIN_ONNX: [u8; 9] = [0x08, 0x07, 0x3a, 0x05, 0x62, 0x03, 0x0a, 0x01, 0x78];
     const CANARY: &str = "CANARY_SECRET";
@@ -64,7 +67,7 @@ mod unix_only {
 
         /// `fandhe-edge infer --package pkg --text a` を起動し、終了コードと stdout を検証する。
         fn assert_infer(&self, expected_code: i32, expected_stdout: &str) {
-            let out = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+            let out = crate::cli_env::fandhe_edge()
                 .current_dir(&self.base)
                 .args(["infer", "--package", "pkg", "--text", "a"])
                 .stdin(Stdio::null())

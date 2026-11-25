@@ -3,11 +3,14 @@
 //! 工程の実行は TASK-33.1-2（#136）で接続済み。ここでは存在しないパスを渡した解析成功コマンドが
 //! `invalid_input`（64）の JSON 1 行で終わることだけを確認する（7 工程の完走は `pipeline_e2e.rs`）。
 
+#[path = "support/cli_env.rs"]
+mod cli_env;
+
 use fandhe_edge_cli::args::{Subcommand, options};
-use std::process::{Command, Output};
+use std::process::Output;
 
 fn run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+    crate::cli_env::fandhe_edge()
         .args(args)
         .output()
         .expect("spawn fandhe-edge")
@@ -88,7 +91,7 @@ fn req33_parsed_command_with_missing_input_is_invalid_input() {
 fn req33_non_utf8_argument_does_not_panic() {
     use std::os::unix::ffi::OsStrExt;
     let bad = std::ffi::OsStr::from_bytes(&[0xff]);
-    let o = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+    let o = crate::cli_env::fandhe_edge()
         .arg(bad)
         .output()
         .expect("spawn");

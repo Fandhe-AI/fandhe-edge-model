@@ -7,9 +7,12 @@
 //! （TASK-33.1-2・#136 で接続した推論準備。ここでは最小のメタデータのため `artifact.json` の
 //! 必須項目の不足で `invalid_input`）に到達すること。実推論の完走は `pipeline_e2e.rs`。
 
+#[path = "support/cli_env.rs"]
+mod cli_env;
+
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// 最小の ONNX 形（形式検査を通る）。
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -62,7 +65,7 @@ impl Sandbox {
     }
     /// `fandhe-edge infer --package <package> --text a` を workspace で起動する。
     fn infer(&self, package: &Path) -> (Option<i32>, String) {
-        let out = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+        let out = crate::cli_env::fandhe_edge()
             .current_dir(self.workspace())
             .args(["infer", "--package"])
             .arg(package)

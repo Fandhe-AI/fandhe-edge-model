@@ -9,9 +9,12 @@
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
+#[path = "support/cli_env.rs"]
+mod cli_env;
+
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 #[path = "support/qwen2_cases.rs"]
 mod qwen2_cases;
@@ -57,7 +60,7 @@ fn workspace(tag: &str) -> (PathBuf, Vec<String>) {
 }
 
 fn infer(ws: &Path, args: &[&str]) -> (Option<i32>, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+    let out = crate::cli_env::fandhe_edge()
         .arg("infer")
         .args(["--package", "p"])
         .args(args)

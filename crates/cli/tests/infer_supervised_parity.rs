@@ -7,8 +7,11 @@
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
+#[path = "support/cli_env.rs"]
+mod cli_env;
+
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 const DEFINITION: &str = r#"{"schema":"fandhe-edge-model-definition/v1","name":"kv","version":1,"judgment_type":"single_select","options":[{"id":"alpha","display_name":"a","description":"d"},{"id":"beta","display_name":"b","description":"d"},{"id":"gamma","display_name":"g","description":"d"}],"io":{"input":"bytes"}}"#;
 const INPUTS: [&str; 3] = ["hello world", "foo bar", "zzz"];
@@ -42,7 +45,7 @@ fn workspace(tag: &str) -> PathBuf {
 
 /// `worker` が真なら監督を外して実行する（`FANDHE_EDGE_INFER_WORKER=1`）。
 fn run(ws: &Path, worker: bool, args: &[&str]) -> (Option<i32>, Vec<u8>) {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"));
+    let mut cmd = crate::cli_env::fandhe_edge();
     cmd.arg("infer")
         .args(["--package", "p"])
         .args(args)
@@ -114,7 +117,7 @@ fn req39_batch_out_identical_with_and_without_supervisor() {
 fn req39_invalid_input_identical_with_and_without_supervisor() {
     let ws = workspace("bad");
     let run_bad = |worker: bool| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"));
+        let mut cmd = crate::cli_env::fandhe_edge();
         cmd.args(["infer", "--package", "nope", "--text", "x"])
             .current_dir(&ws)
             .stdin(Stdio::null());

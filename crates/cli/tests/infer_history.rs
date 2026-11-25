@@ -5,8 +5,14 @@
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
+#[path = "support/cli_env.rs"]
+mod cli_env;
+
+use std::collections::hash_map::RandomState;
+use std::ffi::OsStr;
 use std::fs;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
+use std::hash::BuildHasher;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -18,17 +24,8 @@ const C1_DEFINITION: &str = r#"{"schema":"fandhe-edge-model-definition/v1","name
 
 static SEQ: AtomicUsize = AtomicUsize::new(0);
 
-fn unique(tag: &str) -> String {
-    format!(
-        "{}-{}-{tag}",
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::SeqCst)
-    )
-}
-
 fn workspace(tag: &str) -> PathBuf {
-    let ws = std::env::temp_dir().join(format!("fe-hist-ws-{}", unique(tag)));
-    let _ = fs::remove_dir_all(&ws);
+    let ws = fresh_root(&std::env::temp_dir(), &format!("fe-hist-ws-{tag}"));
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
     let c = ws.join("c");
     fs::create_dir_all(&c).expect("mkdir");
@@ -47,10 +44,28 @@ fn workspace(tag: &str) -> PathBuf {
 }
 
 /// `/tmp` 直下の短い置き場所（ディレクトリ自体は作らない）。
+/// 実行ごとに推測できない名前の root を、作成時から 0700 で排他的に作る（既にあれば失敗し、残った同名の
+/// ディレクトリを使い回さない。AGENTS.md「テストの一時ディレクトリ」・#794）。消すのはこの root だけ。
+fn fresh_root(parent: &Path, prefix: &str) -> PathBuf {
+    let key = RandomState::new().hash_one(SEQ.fetch_add(1, Ordering::SeqCst));
+    let root = parent.join(format!("{prefix}-{key:016x}"));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .expect("fresh root");
+    root
+}
+
+/// [`dir_for`] などが返す置き場所の root（このテストが作った親）を消す。
+fn remove_root(dir: &Path) {
+    if let Some(root) = dir.parent() {
+        let _ = fs::remove_dir_all(root);
+    }
+}
+
 fn dir_for(tag: &str) -> PathBuf {
-    let dir = PathBuf::from(format!("/tmp/fe-hs-{}", unique(tag)));
-    let _ = fs::remove_dir_all(&dir);
-    dir
+    // 置き場所そのものは作らず、排他的に作った root の下の未作成の経路を返す（CLI が 0700 で作る）。
+    fresh_root(Path::new("/tmp"), &format!("fe-hs-{tag}")).join("d")
 }
 
 struct Server {
@@ -60,7 +75,7 @@ struct Server {
 
 impl Server {
     fn start(ws: &Path, dir: &Path) -> Self {
-        let child = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+        let child = crate::cli_env::fandhe_edge()
             .args(["serve", "--package", "c"])
             .current_dir(ws)
             .env("FANDHE_EDGE_SERVE_DIR", dir)
@@ -94,7 +109,7 @@ impl Drop for Server {
             let _ = child.kill();
             let _ = child.wait();
         }
-        let _ = fs::remove_dir_all(&self.dir);
+        remove_root(&self.dir);
     }
 }
 
@@ -105,7 +120,7 @@ struct Run {
 }
 
 fn infer_args(ws: &Path, dir: &Path, history: Option<&str>, no_serve: bool, args: &[&str]) -> Run {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"));
+    let mut cmd = crate::cli_env::fandhe_edge();
     cmd.arg("infer")
         .args(args)
         .current_dir(ws)
@@ -155,6 +170,99 @@ fn field<'a>(line: &'a str, key: &str) -> &'a str {
     &rest[..end]
 }
 
+/// REQ-33・REQ-38・#787: テストが起動する `fandhe-edge` は、利用者の履歴・常駐の設定を引き継がない。
+/// 親が `FANDHE_EDGE_HISTORY=1` と置き場所を持っていても、[`cli_env::isolate`] は `FANDHE_EDGE_HISTORY` を
+/// 外して置き場所を空にし、その後の `infer --text` は親の置き場所に何も作らない。対照として、断たなければ
+/// 親の置き場所へ 1 行書く。
+#[test]
+fn issue787_isolate_drops_inherited_history_settings() {
+    let ws = workspace("iso");
+    let bin = env!("CARGO_BIN_EXE_fandhe-edge");
+    let run = |user_dir: &Path, isolated: bool| {
+        let mut cmd = Command::new(bin);
+        cmd.env("FANDHE_EDGE_HISTORY", "1")
+            .env("FANDHE_EDGE_SERVE_DIR", user_dir)
+            .env("FANDHE_EDGE_NO_SERVE", "1");
+        if isolated {
+            cli_env::isolate(&mut cmd);
+            let envs: Vec<_> = cmd.get_envs().collect();
+            assert!(envs.contains(&(OsStr::new("FANDHE_EDGE_HISTORY"), None)));
+            assert!(envs.contains(&(OsStr::new("FANDHE_EDGE_SERVE_DIR"), Some(OsStr::new("")))));
+        }
+        let out = cmd
+            .args(["infer", "--package", "c", "--text", "hello"])
+            .current_dir(&ws)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run");
+        assert_eq!(out.status.code(), Some(0));
+    };
+    let user_dir = dir_for("iso-user");
+    run(&user_dir, true);
+    assert!(!user_dir.exists());
+    remove_root(&user_dir);
+    let control = dir_for("iso-control");
+    run(&control, false);
+    assert_eq!(lines(&control, "history.jsonl").len(), 1);
+    remove_root(&control);
+    let _ = fs::remove_dir_all(&ws);
+}
+
+/// #787: cli の結合テストは `fandhe-edge` を `cli_env::fandhe_edge()`（スクリプト経由は `cli_env::isolate`）で
+/// 作る。`tests` 配下の Rust ソースを再帰的にたどってバイナリのパスの出現を数え、下の許可したファイル（`tests`
+/// からの相対パス）・件数と違えば失敗する（コメント・改行・変数の束縛に関係なく数える。許可していない出現は
+/// コメントの中でも失敗する）。
+/// 確かめるのは出現数だけで、許可したファイルの起動に `isolate` が付いているかは確かめない（スクリプト経由の
+/// 起動が受け取る環境を挙動で確かめるテストは #789）。
+#[test]
+fn issue787_tests_build_cli_command_through_cli_env() {
+    // 各出現が利用者の履歴・常駐の設定を引き継がない理由。
+    let allowed: &[(&str, usize)] = &[
+        // 共通ヘルパー自身。履歴・常駐の設定を外したコマンドを返す。
+        ("support/cli_env.rs", 1),
+        // 上の対照のテストと umask のテスト。`FANDHE_EDGE_SERVE_DIR` を自前の一時ディレクトリへ向ける。
+        ("infer_history.rs", 2),
+        // umask のテストと、既定の置き場所の常駐の対照。置き場所・`HOME` を自前の一時ディレクトリへ向ける。
+        ("infer_serve.rs", 2),
+        // `GuardedCommand` の worker（`WORKER_ENV`）。worker は履歴を書かず、常駐へも委ねない。
+        ("infer_qwen2_load_limits.rs", 1),
+        // スクリプトへ渡すパス。スクリプトを起動する `sh` を `cli_env::isolate` で包む。
+        ("bash_noninteractive.rs", 1),
+        ("sandbox_pipeline_real_trainer.rs", 1),
+        ("sandbox_run_script.rs", 1),
+    ];
+    let needle = concat!("\"CARGO_BIN_", "EXE_fandhe-edge\"");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let (mut stack, mut extra) = (vec![root.clone()], Vec::new());
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).expect("tests dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let rel = path.strip_prefix(&root).expect("under tests");
+            let name = rel.to_str().expect("utf-8 name").replace('\\', "/");
+            let found = fs::read_to_string(&path)
+                .expect("read test source")
+                .matches(needle)
+                .count();
+            let limit = allowed
+                .iter()
+                .find(|(f, _)| *f == name)
+                .map_or(0, |(_, n)| *n);
+            if found != limit {
+                extra.push((name, found, limit));
+            }
+        }
+    }
+    extra.sort();
+    assert_eq!(extra, Vec::<(String, usize, usize)>::new());
+}
+
 /// REQ-33・#711: 環境変数なし・`"1"` 以外では置き場所に何も作られない。
 #[test]
 fn history_disabled_creates_nothing() {
@@ -164,6 +272,7 @@ fn history_disabled_creates_nothing() {
         assert_eq!(run.code, Some(0));
         assert!(!dir.exists(), "{h:?}");
     }
+    remove_root(&dir);
     let _ = fs::remove_dir_all(&ws);
 }
 
@@ -202,7 +311,7 @@ fn history_standalone_one_line_and_output_unchanged() {
     assert_eq!(mode(dir.clone()), 0o700);
     assert_eq!(mode(dir.join("history.jsonl")), 0o600);
     let _ = fs::remove_dir_all(&ws);
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
 }
 
 /// REQ-33・#711: 常駐経由（stderr が `serve: delegated`）でも 1 行。
@@ -231,7 +340,9 @@ fn history_via_serve_one_line() {
 fn history_records_error_exit() {
     let (ws, dir) = (workspace("err"), dir_for("err"));
     let on = infer(&ws, &dir, Some("1"), true, "nope");
-    let off = infer(&ws, &dir_for("err2"), None, true, "nope");
+    let off_dir = dir_for("err2");
+    let off = infer(&ws, &off_dir, None, true, "nope");
+    remove_root(&off_dir);
     assert_eq!(on.code, Some(64));
     assert_eq!(on.stdout, off.stdout);
     let l = lines(&dir, "history.jsonl");
@@ -243,7 +354,7 @@ fn history_records_error_exit() {
         l[0]
     );
     let _ = fs::remove_dir_all(&ws);
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
 }
 
 /// REQ-39・#711: 置き場所が 0755・history.jsonl が symlink なら書かれず、stdout・終了コードは変わらない。
@@ -265,7 +376,7 @@ fn history_refuses_unsafe_locations() {
     assert_eq!((on.code, &on.stdout), (off.code, &off.stdout));
     assert_eq!(fs::read_to_string(&target).expect("read"), "keep");
     let _ = fs::remove_dir_all(&ws);
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
 }
 
 /// REQ-39・#711: 置き場所を作った後にパス指定で権限を直さない。umask で 0700 にならなかった置き場所（0500）は
@@ -291,12 +402,15 @@ fn history_does_not_chmod_created_dir() {
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod");
     assert_eq!(fs::read_dir(&dir).expect("ls").count(), 0);
     let _ = fs::remove_dir_all(&ws);
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
 }
 
 /// 無効のときの結果（stdout・終了コード）。
 fn baseline(ws: &Path) -> Run {
-    infer(ws, &dir_for("base"), None, true, "c")
+    let dir = dir_for("base");
+    let run = infer(ws, &dir, None, true, "c");
+    remove_root(&dir);
+    run
 }
 
 fn make_private_dir(dir: &Path) {
@@ -350,7 +464,7 @@ fn history_concurrent_appends_keep_every_line() {
         assert!(x.contains(r#""output":{"id":"input""#), "{x}");
     }
     let _ = fs::remove_dir_all(&ws);
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
 }
 
 /// REQ-33・REQ-39・#711・#748: `history.lock` が取られたままでも、保存は `SAVE_LIMIT` まで待って諦め infer は戻る。
@@ -374,7 +488,7 @@ fn history_lock_held_skips_without_changing_output() {
     assert!(!dir.join("history.jsonl").exists());
     drop(lock);
     let _ = fs::remove_dir_all(&ws);
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
 }
 
 /// REQ-39・#711: `history.jsonl` が FIFO でも止まらず、出力・終了コードは同じ。
@@ -394,7 +508,7 @@ fn history_fifo_does_not_block() {
     assert!(started.elapsed() < Duration::from_secs(30));
     assert_eq!((on.code, &on.stdout), (off.code, &off.stdout));
     let _ = fs::remove_dir_all(&ws);
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
 }
 
 /// REQ-39・#711: 権限の緩い（0644）既存の `history.jsonl` には書かれない。
@@ -413,7 +527,7 @@ fn history_refuses_loose_existing_file() {
         "old\n"
     );
     let _ = fs::remove_dir_all(&ws);
-    let _ = fs::remove_dir_all(&dir);
+    remove_root(&dir);
 }
 
 /// REQ-33・#711: `--input-file` では書かれない。
@@ -430,5 +544,6 @@ fn history_skips_input_file() {
     );
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert!(!dir.exists());
+    remove_root(&dir);
     let _ = fs::remove_dir_all(&ws);
 }

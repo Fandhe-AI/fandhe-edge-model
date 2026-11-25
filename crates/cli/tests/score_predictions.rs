@@ -7,6 +7,9 @@
 
 #![cfg(unix)]
 
+#[path = "support/cli_env.rs"]
+mod cli_env;
+
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -148,7 +151,7 @@ impl Env {
             ][..],
             &["inspect", "--project-dir", "proj"][..],
         ] {
-            let out = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+            let out = crate::cli_env::fandhe_edge()
                 .args(args)
                 .current_dir(&env.work)
                 .output()
@@ -170,7 +173,7 @@ impl Env {
             ][..],
             &["inspect", "--project-dir", proj][..],
         ] {
-            let out = Command::new(env!("CARGO_BIN_EXE_fandhe-edge"))
+            let out = crate::cli_env::fandhe_edge()
                 .args(args)
                 .current_dir(&self.work)
                 .output()
