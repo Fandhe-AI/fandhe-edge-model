@@ -170,16 +170,32 @@ fn field<'a>(line: &'a str, key: &str) -> &'a str {
     &rest[..end]
 }
 
-/// REQ-33・REQ-38・#787: テストが起動する `fandhe-edge` は、利用者の履歴・常駐の設定を引き継がない。
+/// REQ-33・REQ-38・#787・#789: テストが起動する `fandhe-edge` は、利用者の履歴・常駐の設定を引き継がない。
 /// 親が `FANDHE_EDGE_HISTORY=1` と置き場所を持っていても、[`cli_env::isolate`] は `FANDHE_EDGE_HISTORY` を
 /// 外して置き場所を空にし、その後の `infer --text` は親の置き場所に何も作らない。対照として、断たなければ
-/// 親の置き場所へ 1 行書く。
+/// 親の置き場所へ 1 行書く。直接の起動と、`scripts/cli-infer-noninteractive.sh` を `sh` で起動する経路
+/// （`isolate` で包むのはスクリプトを起動する `sh`）の両方で確かめる。スクリプト経由では利用者の実行記録の
+/// 置き場所（`FANDHE_EDGE_RECORD_DIR`）と期限（`FANDHE_EDGE_TIMEOUT_SECS`）も外す（記録を利用者の置き場所に
+/// 作らない・置き場所が無いと終了コード 64 で落ちる・期限で落ちる、を避ける）。
 #[test]
 fn issue787_isolate_drops_inherited_history_settings() {
     let ws = workspace("iso");
     let bin = env!("CARGO_BIN_EXE_fandhe-edge");
-    let run = |user_dir: &Path, isolated: bool| {
-        let mut cmd = Command::new(bin);
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/cli-infer-noninteractive.sh");
+    let run = |user_dir: &Path, isolated: bool, via_script: bool| {
+        let mut cmd = if via_script {
+            let mut c = Command::new("sh");
+            c.arg(&script)
+                .env("FANDHE_EDGE_BIN", bin)
+                .env_remove("FANDHE_EDGE_RECORD_DIR")
+                .env_remove("FANDHE_EDGE_TIMEOUT_SECS");
+            c
+        } else {
+            let mut c = Command::new(bin);
+            c.arg("infer");
+            c
+        };
         cmd.env("FANDHE_EDGE_HISTORY", "1")
             .env("FANDHE_EDGE_SERVE_DIR", user_dir)
             .env("FANDHE_EDGE_NO_SERVE", "1");
@@ -190,30 +206,43 @@ fn issue787_isolate_drops_inherited_history_settings() {
             assert!(envs.contains(&(OsStr::new("FANDHE_EDGE_SERVE_DIR"), Some(OsStr::new("")))));
         }
         let out = cmd
-            .args(["infer", "--package", "c", "--text", "hello"])
+            .args(["--package", "c", "--text", "hello"])
             .current_dir(&ws)
             .stdin(Stdio::null())
             .output()
             .expect("run");
-        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     };
-    let user_dir = dir_for("iso-user");
-    run(&user_dir, true);
-    assert!(!user_dir.exists());
-    remove_root(&user_dir);
-    let control = dir_for("iso-control");
-    run(&control, false);
-    assert_eq!(lines(&control, "history.jsonl").len(), 1);
-    remove_root(&control);
+    for via_script in [false, true] {
+        let user_dir = dir_for("iso-user");
+        run(&user_dir, true, via_script);
+        assert!(!user_dir.exists(), "via_script={via_script}");
+        remove_root(&user_dir);
+        let control = dir_for("iso-control");
+        run(&control, false, via_script);
+        assert_eq!(
+            lines(&control, "history.jsonl").len(),
+            1,
+            "via_script={via_script}"
+        );
+        remove_root(&control);
+    }
     let _ = fs::remove_dir_all(&ws);
 }
 
-/// #787: cli の結合テストは `fandhe-edge` を `cli_env::fandhe_edge()`（スクリプト経由は `cli_env::isolate`）で
-/// 作る。`tests` 配下の Rust ソースを再帰的にたどってバイナリのパスの出現を数え、下の許可したファイル（`tests`
-/// からの相対パス）・件数と違えば失敗する（コメント・改行・変数の束縛に関係なく数える。許可していない出現は
-/// コメントの中でも失敗する）。
-/// 確かめるのは出現数だけで、許可したファイルの起動に `isolate` が付いているかは確かめない（スクリプト経由の
-/// 起動が受け取る環境を挙動で確かめるテストは #789）。
+/// #787・#796: cli の結合テストは `fandhe-edge` を `cli_env::fandhe_edge()`（スクリプト経由は `cli_env::isolate`）で
+/// 作る。`tests` 配下の Rust ソースを再帰的にたどってバイナリのパスの出現をファイルごとに数え、下の許可した
+/// ファイル（`tests` からの相対パス）・件数と違えば失敗する（コメント・改行・変数の束縛に関係なく数える。許可して
+/// いない出現はコメントの中でも失敗する）。許可したファイルは見つからなければ 0 件として照合し、消す・`.rs` 以外へ
+/// 改名するのも差異にする。走査はシンボリックリンクをたどらず、見つけたら失敗する（リンク先の `.rs` も Cargo が
+/// 読みうるので、黙って外さない）。集計は `tests` からの相対パス（`PathBuf`）で行い、文字列へ置き換えない。
+/// 確かめるのは出現数だけで、許可したファイルの起動に `isolate` が付いているかは確かめない（直接とスクリプト経由の
+/// 起動が受け取る環境は上の `issue787_isolate_drops_inherited_history_settings` が挙動で確かめる）。
 #[test]
 fn issue787_tests_build_cli_command_through_cli_env() {
     // 各出現が利用者の履歴・常駐の設定を引き継がない理由。
@@ -233,34 +262,41 @@ fn issue787_tests_build_cli_command_through_cli_env() {
     ];
     let needle = concat!("\"CARGO_BIN_", "EXE_fandhe-edge\"");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let (mut stack, mut extra) = (vec![root.clone()], Vec::new());
+    let mut found = std::collections::BTreeMap::new();
+    let mut stack = vec![root.clone()];
     while let Some(dir) = stack.pop() {
         for entry in fs::read_dir(&dir).expect("tests dir") {
-            let path = entry.expect("entry").path();
-            if path.is_dir() {
+            let entry = entry.expect("entry");
+            // `DirEntry::file_type` はリンク先をたどらない。リンクは数えずに失敗させる。
+            let ty = entry.file_type().expect("file type");
+            let path = entry.path();
+            assert!(!ty.is_symlink(), "symlink under tests: {}", path.display());
+            if ty.is_dir() {
                 stack.push(path);
-                continue;
-            }
-            if path.extension().is_none_or(|e| e != "rs") {
-                continue;
-            }
-            let rel = path.strip_prefix(&root).expect("under tests");
-            let name = rel.to_str().expect("utf-8 name").replace('\\', "/");
-            let found = fs::read_to_string(&path)
-                .expect("read test source")
-                .matches(needle)
-                .count();
-            let limit = allowed
-                .iter()
-                .find(|(f, _)| *f == name)
-                .map_or(0, |(_, n)| *n);
-            if found != limit {
-                extra.push((name, found, limit));
+            } else if ty.is_file() && path.extension().is_some_and(|e| e == "rs") {
+                let rel = path.strip_prefix(&root).expect("under tests").to_path_buf();
+                let n = fs::read_to_string(&path)
+                    .expect("read test source")
+                    .matches(needle)
+                    .count();
+                found.insert(rel, n);
             }
         }
     }
-    extra.sort();
-    assert_eq!(extra, Vec::<(String, usize, usize)>::new());
+    for (name, _) in allowed {
+        found.entry(PathBuf::from(name)).or_insert(0);
+    }
+    let extra: Vec<_> = found
+        .into_iter()
+        .filter_map(|(name, n)| {
+            let limit = allowed
+                .iter()
+                .find(|(f, _)| Path::new(f) == name)
+                .map_or(0, |(_, l)| *l);
+            (n != limit).then_some((name, n, limit))
+        })
+        .collect();
+    assert_eq!(extra, Vec::<(PathBuf, usize, usize)>::new());
 }
 
 /// REQ-33・#711: 環境変数なし・`"1"` 以外では置き場所に何も作られない。
