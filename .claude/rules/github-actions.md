@@ -55,7 +55,7 @@ description: >
 ## 新規ジョブ・ワークフローを追加するときのチェックリスト
 
 1. 既存ワークフローへのジョブ追加を優先し、ワークフロー数を増やさない
-2. `ci-complete` の `needs` へ追加し、必須チェック名の ruleset 更新が要るかをコミット本文に書く（AGENTS.md「必須チェック名の変更」。PR 本文はレビューに渡らない）
+2. `ci-complete` の `needs` へ追加し、必須チェック名の ruleset 更新が要るかをコミット本文に書く。要る場合は、対象のチェック名（旧名と新名）と、マージ前に ruleset の必須チェックを置き換える手順も同じコミット本文に書く（AGENTS.md「必須チェック名の変更」。PR 本文はレビューに渡らない）
 3. 不要な `needs` を作らない（独立なジョブは並列に走らせる）。セットアップ（checkout・toolchain・キャッシュ復元）が
    支配的な小さなジョブは分割せず統合する
 4. `actions/checkout` は `fetch-depth: 1`・`persist-credentials: false`（履歴が要るときだけ深くする）。submodule は取得しない

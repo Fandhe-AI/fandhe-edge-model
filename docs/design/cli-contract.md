@@ -12,15 +12,15 @@ REQ-21・REQ-33。CLI 契約のうち、`register` のデータの取り込み�
 
 `register --previous-project-dir OLD`（cwd 配下の既存プロジェクト。読むだけ）は `OLD/definition.json` と新しい定義を共通コアの `decide_rebuild` で比べ、stdout の末尾の `rebuild`（`{"decision":"required|not_required|unchanged","previous_definition_sha256","reasons":[{"kind":"option_ids_changed","added","removed"}|{"kind":"judgment_type_changed","old","new"}|{"kind":"base_model_changed"}|{"kind":"instruction_changed"}],"display_name_changed","description_changed","training_data_changed","evaluation_data_changed"}`。`base_model_changed` は `base_model.sha256`〔重みの実体〕の差で、片側だけ宣言も含み name だけの差は含まない〔#667〕。`instruction_changed` は定義の `instruction` の追加・削除・内容変更〔#670〕。ID は辞書順、データ差は取り込み済みファイルとの sha256 比較で片側が無ければ `null`。無指定は `rebuild:null`）に載せる。判定に関係なく exit 0 でプロジェクトを作り、記録ファイルは作らない。`OLD` が無い・cwd 外・定義が読めない、`--project-dir` が `OLD` と同じかその配下は `invalid_input`（REQ-20・TASK-20.1〜20.3・#487）。
 
-## `train --kind`・`base_model`・`--batch-size`（REQ-41・REQ-39・TASK-41.10-1・#438・#628・#689）
+## `train --kind`・`base_model`・`--batch-size`（REQ-41・REQ-19b・REQ-39・TASK-41.10-1・#438・#628・#689・#697）
 
-`train --kind K`・`select --kind K`（繰り返し可）は、kind 省略時の既定候補（c1・c3）に入れない追加学習の種類（現在は `qwen2_lora` のみ。`EXPLICIT_ONLY_KINDS`）を、明示したときだけ候補に足す。候補番号は既定候補の後ろ（`qwen2_lora` は 2）。`select` は選定記録に任意欄 `explicit_kinds` を残し（指定が無ければ省略）、`package`・`evaluate` はその欄で同じ候補集合を再構成して選定を照合する。Holm の族の大きさは候補集合の件数。`--smoke` との併用と `--status`・`--cancel` との併用は拒否する。
+`train --kind K`・`select --kind K`（繰り返し可）は、kind 省略時の既定候補（c1・c3）に入れない種類（現在は `qwen2_lora`・`autoregressive`。`crates/train` の `EXPLICIT_ONLY_KINDS`）を、明示したときだけ候補に足す。候補番号は既定候補の後ろで種類ごとに固定（`qwen2_lora` は 2、`autoregressive` は 3。REQ-19b・#697）。一部だけ指定すると欠番ができる（`autoregressive` だけなら 0・1・3 で、2 は欠番）。`select` は選定記録に任意欄 `explicit_kinds` を残し（指定が無ければ省略）、`package`・`evaluate` はその欄で同じ候補集合を再構成して選定を照合する。Holm の族の大きさは候補集合の件数。`--smoke` は選んだ候補の種類で拒否する。単発の `train --candidate N --smoke` は明示指定専用の候補（2・3）を選んだときだけ、`train --all --smoke` は候補集合に明示指定専用の候補を含むと拒否する（`--kind autoregressive` があっても候補 0 を単発で選べば通る）。`--kind` と `--status`・`--cancel` の併用は拒否する。
 
 `qwen2_lora` は定義ファイルの `base_model`（`name`・`sha256`〔`config.json`・`tokenizer.json`・`*.safetensors` → sha256〕・任意の `license`・`origin`）と `train --base-model-dir DIR`（cwd 配下）を要する。`train` は候補ディレクトリを作る前に場所を閉じ込め、定義の sha256 と実ファイルを照合する（不一致・欠落・cwd 外・欠けた指定は 64、上限超過は 20）。学習ワーカーには正準化した絶対パスを `config.base_model_dir` で渡し、後工程の照合（`request_matches_candidate`）は `base_model_dir` だけ保存値を写す。
 
 `train --batch-size N`（`1..=64`＝`fandhe_edge_train::limits::MAX_QWEN2_LORA_BATCH_SIZE`。学習ワーカーの `limits.MAX_LORA_BATCH_SIZE` と `fixtures/train_contract/limits.json` の `max_qwen2_lora_batch_size` で一致を機械照合）は `qwen2_lora` の候補だけが受理し（c1・c3 の単発指定、`--kind qwen2_lora` の無い `--all` は 64。`--all` では qwen2_lora の候補にだけ適用）、`config.batch_size` へ入れて候補ディレクトリの `train_batch_size.txt`（`--device` の `train_device.txt` と同じ扱い。指定なしなら作らず request も従来どおり）へ記録する。`select`・`evaluate`・`package` は記録を期待値へ反映して `request_matches_candidate` で厳密に照合する（`base_model_dir` のような写しの例外にしない）。記録が正準形の `1..=64` でなければ 64。`--status`・`--cancel` との併用は拒否（REQ-41・REQ-39・#689。`--batch-size` の確認はユニットテストまでで、実機の 7B 学習は手順書 4-L で人が実行する）。
 
-`--batch-size` を除く CLI 経由の `train` は偽ワーカーの e2e（`pipeline_e2e.rs`）と実 trainer の `#[ignore]` テスト（`pipeline_real_trainer_qwen2.rs`）で確認済み。`select`・`evaluate`・`package`・`infer` の tokenizer 入力表現は `qwen2_lora` だけが通る（`infer` は #626、`select`・`evaluate`・`package` は #662 で接続）。他の kind の tokenizer 宣言は 64（message `unsupported input representation`）。REQ-41・TASK-41.10-1・#438・#628
+`--batch-size` を除く CLI 経由の `train` は偽ワーカーの e2e（`pipeline_e2e.rs`）と実 trainer の `#[ignore]` テスト（`pipeline_real_trainer_qwen2.rs`）で確認済み。tokenizer 入力表現を通す kind と拒否時の扱いは「入力表現の宣言」節に置く。REQ-41・TASK-41.10-1・#438・#628
 
 ## 入力表現の宣言（REQ-41・TASK-41.3-1・#402）
 
