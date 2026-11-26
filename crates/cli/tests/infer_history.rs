@@ -174,7 +174,9 @@ fn field<'a>(line: &'a str, key: &str) -> &'a str {
 /// 親が `FANDHE_EDGE_HISTORY=1` と置き場所を持っていても、[`cli_env::isolate`] は `FANDHE_EDGE_HISTORY` を
 /// 外して置き場所を空にし、その後の `infer --text` は親の置き場所に何も作らない。対照として、断たなければ
 /// 親の置き場所へ 1 行書く。直接の起動と、`scripts/cli-infer-noninteractive.sh` を `sh` で起動する経路
-/// （`isolate` で包むのはスクリプトを起動する `sh`）の両方で確かめる。
+/// （`isolate` で包むのはスクリプトを起動する `sh`）の両方で確かめる。スクリプト経由では利用者の実行記録の
+/// 置き場所（`FANDHE_EDGE_RECORD_DIR`）と期限（`FANDHE_EDGE_TIMEOUT_SECS`）も外す（記録を利用者の置き場所に
+/// 作らない・置き場所が無いと終了コード 64 で落ちる・期限で落ちる、を避ける）。
 #[test]
 fn issue787_isolate_drops_inherited_history_settings() {
     let ws = workspace("iso");
@@ -184,7 +186,10 @@ fn issue787_isolate_drops_inherited_history_settings() {
     let run = |user_dir: &Path, isolated: bool, via_script: bool| {
         let mut cmd = if via_script {
             let mut c = Command::new("sh");
-            c.arg(&script).env("FANDHE_EDGE_BIN", bin);
+            c.arg(&script)
+                .env("FANDHE_EDGE_BIN", bin)
+                .env_remove("FANDHE_EDGE_RECORD_DIR")
+                .env_remove("FANDHE_EDGE_TIMEOUT_SECS");
             c
         } else {
             let mut c = Command::new(bin);
@@ -234,7 +239,8 @@ fn issue787_isolate_drops_inherited_history_settings() {
 /// 作る。`tests` 配下の Rust ソースを再帰的にたどってバイナリのパスの出現をファイルごとに数え、下の許可した
 /// ファイル（`tests` からの相対パス）・件数と違えば失敗する（コメント・改行・変数の束縛に関係なく数える。許可して
 /// いない出現はコメントの中でも失敗する）。許可したファイルは見つからなければ 0 件として照合し、消す・`.rs` 以外へ
-/// 改名するのも差異にする。走査はシンボリックリンクをたどらない（`tests` の外のソースや同じ所を数えない）。
+/// 改名するのも差異にする。走査はシンボリックリンクをたどらず、見つけたら失敗する（リンク先の `.rs` も Cargo が
+/// 読みうるので、黙って外さない）。集計は `tests` からの相対パス（`PathBuf`）で行い、文字列へ置き換えない。
 /// 確かめるのは出現数だけで、許可したファイルの起動に `isolate` が付いているかは確かめない（直接とスクリプト経由の
 /// 起動が受け取る環境は上の `issue787_isolate_drops_inherited_history_settings` が挙動で確かめる）。
 #[test]
@@ -261,36 +267,36 @@ fn issue787_tests_build_cli_command_through_cli_env() {
     while let Some(dir) = stack.pop() {
         for entry in fs::read_dir(&dir).expect("tests dir") {
             let entry = entry.expect("entry");
-            // `DirEntry::file_type` はリンク先をたどらない。リンクは実ディレクトリ・通常ファイルのどちらにもならない。
+            // `DirEntry::file_type` はリンク先をたどらない。リンクは数えずに失敗させる。
             let ty = entry.file_type().expect("file type");
             let path = entry.path();
+            assert!(!ty.is_symlink(), "symlink under tests: {}", path.display());
             if ty.is_dir() {
                 stack.push(path);
             } else if ty.is_file() && path.extension().is_some_and(|e| e == "rs") {
-                let rel = path.strip_prefix(&root).expect("under tests");
-                let name = rel.to_str().expect("utf-8 name").replace('\\', "/");
+                let rel = path.strip_prefix(&root).expect("under tests").to_path_buf();
                 let n = fs::read_to_string(&path)
                     .expect("read test source")
                     .matches(needle)
                     .count();
-                found.insert(name, n);
+                found.insert(rel, n);
             }
         }
     }
     for (name, _) in allowed {
-        found.entry((*name).to_string()).or_insert(0);
+        found.entry(PathBuf::from(name)).or_insert(0);
     }
     let extra: Vec<_> = found
         .into_iter()
         .filter_map(|(name, n)| {
             let limit = allowed
                 .iter()
-                .find(|(f, _)| *f == name)
+                .find(|(f, _)| Path::new(f) == name)
                 .map_or(0, |(_, l)| *l);
             (n != limit).then_some((name, n, limit))
         })
         .collect();
-    assert_eq!(extra, Vec::<(String, usize, usize)>::new());
+    assert_eq!(extra, Vec::<(PathBuf, usize, usize)>::new());
 }
 
 /// REQ-33・#711: 環境変数なし・`"1"` 以外では置き場所に何も作られない。
