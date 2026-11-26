@@ -170,13 +170,17 @@ fn field<'a>(line: &'a str, key: &str) -> &'a str {
     &rest[..end]
 }
 
-/// REQ-33・REQ-38・#787・#789: テストが起動する `fandhe-edge` は、利用者の履歴・常駐の設定を引き継がない。
+/// REQ-33・REQ-38・#787・#789・#803: テストが起動する `fandhe-edge` は、利用者の履歴の設定を引き継がない。
 /// 親が `FANDHE_EDGE_HISTORY=1` と置き場所を持っていても、[`cli_env::isolate`] は `FANDHE_EDGE_HISTORY` を
 /// 外して置き場所を空にし、その後の `infer --text` は親の置き場所に何も作らない。対照として、断たなければ
 /// 親の置き場所へ 1 行書く。直接の起動と、`scripts/cli-infer-noninteractive.sh` を `sh` で起動する経路
-/// （`isolate` で包むのはスクリプトを起動する `sh`）の両方で確かめる。スクリプト経由では利用者の実行記録の
-/// 置き場所（`FANDHE_EDGE_RECORD_DIR`）と期限（`FANDHE_EDGE_TIMEOUT_SECS`）も外す（記録を利用者の置き場所に
-/// 作らない・置き場所が無いと終了コード 64 で落ちる・期限で落ちる、を避ける）。
+/// （`isolate` で包むのはスクリプトを起動する `sh`）の両方で確かめる。確かめるのは履歴の分離だけで、両経路とも
+/// `FANDHE_EDGE_NO_SERVE=1` で常駐へ接続しないため、常駐の分離はここでは確かめない
+/// （自前のソケットが要るため #806 で扱う）。スクリプト経由では利用者の
+/// 実行記録の置き場所（`FANDHE_EDGE_RECORD_DIR`）と期限（`FANDHE_EDGE_TIMEOUT_SECS`）も外す（記録を利用者の
+/// 置き場所に作らない・置き場所が無いと終了コード 64 で落ちる・期限で落ちる、を避ける）。親の
+/// `FANDHE_EDGE_REEXEC`・`POSIXLY_CORRECT` も外す（あるとスクリプトが bash で起動し直せず、CLI の前に
+/// 終了コード 70 で終わる）。
 #[test]
 fn issue787_isolate_drops_inherited_history_settings() {
     let ws = workspace("iso");
@@ -189,7 +193,9 @@ fn issue787_isolate_drops_inherited_history_settings() {
             c.arg(&script)
                 .env("FANDHE_EDGE_BIN", bin)
                 .env_remove("FANDHE_EDGE_RECORD_DIR")
-                .env_remove("FANDHE_EDGE_TIMEOUT_SECS");
+                .env_remove("FANDHE_EDGE_TIMEOUT_SECS")
+                .env_remove("FANDHE_EDGE_REEXEC")
+                .env_remove("POSIXLY_CORRECT");
             c
         } else {
             let mut c = Command::new(bin);
