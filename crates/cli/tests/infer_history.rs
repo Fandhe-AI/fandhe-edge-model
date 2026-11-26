@@ -13,7 +13,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::hash::BuildHasher;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -176,32 +176,12 @@ fn field<'a>(line: &'a str, key: &str) -> &'a str {
 /// 親の置き場所へ 1 行書く。直接の起動と、`scripts/cli-infer-noninteractive.sh` を `sh` で起動する経路
 /// （`isolate` で包むのはスクリプトを起動する `sh`）の両方で確かめる。確かめるのは履歴の分離だけで、両経路とも
 /// `FANDHE_EDGE_NO_SERVE=1` で常駐へ接続しないため、常駐の分離はここでは確かめない
-/// （自前のソケットが要るため #806 で扱う）。スクリプト経由では利用者の
-/// 実行記録の置き場所（`FANDHE_EDGE_RECORD_DIR`）と期限（`FANDHE_EDGE_TIMEOUT_SECS`）も外す（記録を利用者の
-/// 置き場所に作らない・置き場所が無いと終了コード 64 で落ちる・期限で落ちる、を避ける）。親の
-/// `FANDHE_EDGE_REEXEC`・`POSIXLY_CORRECT` も外す（あるとスクリプトが bash で起動し直せず、CLI の前に
-/// 終了コード 70 で終わる）。
+/// （下の `issue806_isolate_does_not_connect_to_inherited_serve` が確かめる）。起動の組み方は [`infer_launcher`]。
 #[test]
 fn issue787_isolate_drops_inherited_history_settings() {
     let ws = workspace("iso");
-    let bin = env!("CARGO_BIN_EXE_fandhe-edge");
-    let script =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/cli-infer-noninteractive.sh");
     let run = |user_dir: &Path, isolated: bool, via_script: bool| {
-        let mut cmd = if via_script {
-            let mut c = Command::new("sh");
-            c.arg(&script)
-                .env("FANDHE_EDGE_BIN", bin)
-                .env_remove("FANDHE_EDGE_RECORD_DIR")
-                .env_remove("FANDHE_EDGE_TIMEOUT_SECS")
-                .env_remove("FANDHE_EDGE_REEXEC")
-                .env_remove("POSIXLY_CORRECT");
-            c
-        } else {
-            let mut c = Command::new(bin);
-            c.arg("infer");
-            c
-        };
+        let mut cmd = infer_launcher(via_script);
         cmd.env("FANDHE_EDGE_HISTORY", "1")
             .env("FANDHE_EDGE_SERVE_DIR", user_dir)
             .env("FANDHE_EDGE_NO_SERVE", "1");
@@ -238,6 +218,101 @@ fn issue787_isolate_drops_inherited_history_settings() {
         );
         remove_root(&control);
     }
+    let _ = fs::remove_dir_all(&ws);
+}
+
+/// `infer` を直接（`fandhe-edge infer`）か、`scripts/cli-infer-noninteractive.sh` を `sh` で起動するコマンド。
+/// 後者は `isolate` で包むのがスクリプトを起動する `sh` になる。スクリプト経由では利用者の実行記録の置き場所
+/// （`FANDHE_EDGE_RECORD_DIR`）と期限（`FANDHE_EDGE_TIMEOUT_SECS`）も外す（記録を利用者の置き場所に作らない・
+/// 置き場所が無いと終了コード 64 で落ちる・期限で落ちる、を避ける）。親の `FANDHE_EDGE_REEXEC`・
+/// `POSIXLY_CORRECT` も外す（あるとスクリプトが bash で起動し直せず、CLI の前に終了コード 70 で終わる）。
+fn infer_launcher(via_script: bool) -> Command {
+    let bin = env!("CARGO_BIN_EXE_fandhe-edge");
+    if via_script {
+        let script =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/cli-infer-noninteractive.sh");
+        let mut c = Command::new("sh");
+        c.arg(script)
+            .env("FANDHE_EDGE_BIN", bin)
+            .env_remove("FANDHE_EDGE_RECORD_DIR")
+            .env_remove("FANDHE_EDGE_TIMEOUT_SECS")
+            .env_remove("FANDHE_EDGE_REEXEC")
+            .env_remove("POSIXLY_CORRECT");
+        c
+    } else {
+        let mut c = Command::new(bin);
+        c.arg("infer");
+        c
+    }
+}
+
+/// REQ-33・REQ-38・#806: [`cli_env::isolate`] の後の `infer --text` は、親の環境が指す常駐へ接続しない。
+/// 常駐の偽物として、置き場所（0700）に自前のソケットを置き、受け付けた接続はすぐ閉じる（クライアントは応答の
+/// 前に閉じられたとみて単独で判定する）。親は `FANDHE_EDGE_SERVE_DIR` をその置き場所へ向け、`HOME` も既定の
+/// 置き場所（`$HOME/Library/Application Support/fandhe-edge`）が同じ所になる一時ディレクトリへ向ける。
+/// スクリプトが常駐先を親の値・既定の置き場所へ設定し直したり、`FANDHE_EDGE_SERVE_DIR` を外したりすれば
+/// 接続が来て落ちる。対照として、断たなければ同じソケットへ接続が来る。直接の起動とスクリプト経由の両方で確かめる。
+/// 「来ない」は時間で待たず、起動が終わった後に受付の待ち行列を空になるまで読み、対照と同じ経路で数える
+/// （起動の間に張られた接続は、終わった後も待ち行列に残る）。
+#[test]
+fn issue806_isolate_does_not_connect_to_inherited_serve() {
+    let ws = workspace("iso-srv");
+    let home = fresh_root(Path::new("/tmp"), "fe-hh");
+    let dir = home.join("Library/Application Support/fandhe-edge");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .expect("serve dir");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod");
+    let listener = UnixListener::bind(dir.join(fandhe_edge_cli::serve::SOCKET_FILE)).expect("bind");
+    listener.set_nonblocking(true).expect("nonblocking");
+    // 待ち行列にある接続を受け付けてすぐ閉じ、その数を返す（WouldBlock で空）。
+    let drain = || {
+        let mut n = 0;
+        loop {
+            match listener.accept() {
+                Ok(_) => n += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return n,
+                Err(e) => panic!("accept: {e}"),
+            }
+        }
+    };
+    let run = |isolated: bool, via_script: bool| {
+        let mut cmd = infer_launcher(via_script);
+        cmd.env("HOME", &home)
+            .env("FANDHE_EDGE_SERVE_DIR", &dir)
+            .env_remove("FANDHE_EDGE_NO_SERVE")
+            .env_remove("FANDHE_EDGE_HISTORY");
+        if isolated {
+            cli_env::isolate(&mut cmd);
+        }
+        let mut child = cmd
+            .args(["--package", "c", "--text", "hello"])
+            .current_dir(&ws)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn");
+        // 接続した側が応答を待って止まらないよう、起動の間も受け付けては閉じる。
+        let mut accepted = 0;
+        let status = loop {
+            accepted += drain();
+            if let Some(status) = child.try_wait().expect("wait") {
+                break status;
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(status.code(), Some(0), "via_script={via_script}");
+        accepted + drain()
+    };
+    for via_script in [false, true] {
+        assert_eq!(run(true, via_script), 0, "via_script={via_script}");
+        assert!(run(false, via_script) > 0, "via_script={via_script}");
+    }
+    drop(listener);
+    let _ = fs::remove_dir_all(&home);
     let _ = fs::remove_dir_all(&ws);
 }
 
