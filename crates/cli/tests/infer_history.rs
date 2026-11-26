@@ -175,7 +175,8 @@ fn field<'a>(line: &'a str, key: &str) -> &'a str {
 /// 外して置き場所を空にし、その後の `infer --text` は親の置き場所に何も作らない。対照として、断たなければ
 /// 親の置き場所へ 1 行書く。直接の起動と、`scripts/cli-infer-noninteractive.sh` を `sh` で起動する経路
 /// （`isolate` で包むのはスクリプトを起動する `sh`）の両方で確かめる。確かめるのは履歴の分離だけで、両経路とも
-/// `FANDHE_EDGE_NO_SERVE=1` で常駐へ接続しないため、常駐の分離はここでは確かめない。スクリプト経由では利用者の
+/// `FANDHE_EDGE_NO_SERVE=1` で常駐へ接続しないため、常駐の分離はここでは確かめない
+/// （自前のソケットが要るため #806 で扱う）。スクリプト経由では利用者の
 /// 実行記録の置き場所（`FANDHE_EDGE_RECORD_DIR`）と期限（`FANDHE_EDGE_TIMEOUT_SECS`）も外す（記録を利用者の
 /// 置き場所に作らない・置き場所が無いと終了コード 64 で落ちる・期限で落ちる、を避ける）。親の
 /// `FANDHE_EDGE_REEXEC`・`POSIXLY_CORRECT` も外す（あるとスクリプトが bash で起動し直せず、CLI の前に
