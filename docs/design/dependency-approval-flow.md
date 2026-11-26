@@ -28,13 +28,13 @@ REQ-38・TASK-38.3（#165）。依存の追加・更新・削除は通信を伴�
 2. main が承認に必要な 5 項目（名前と版・目的・配置する層 / ライセンス / メンテナンス状況 / 推移的依存とネイティブビルドの有無 / 配布サイズ・レイテンシへの影響）をユーザーに示す
 3. ユーザーが明示的に承認する。承認前には `cargo add`・`cargo update`・`uv add`・`uv lock`・`uv sync --upgrade` など通信を伴う操作を実行しない
 4. 承認後に操作を実行する（通信は承認の範囲に限る）
-5. `Cargo.toml`・`pyproject.toml`・lock の変更と同じコミットで、`dependency-approvals.json`（`direct` は承認日・`record`、推移的依存は `locked` の `basis`）と承認の記録（5 項目と承認日）を更新する。記録の中身は台帳の `record`・`basis` が指す先に置く（Rust の直接依存は dependency-policy.md の「承認済みの依存」表、推移的依存は同じ文書の「承認時に確認した推移的依存」。Python は `record`・`basis` に書いた `trainer/pyproject.toml` 冒頭コメントなど）。AGENTS.md「依存の追加・更新」は承認の記録を PR 本文で確かめるため、PR 本文にも同じ記録を写す（確かめ方の作り直しは #774）
+5. `Cargo.toml`・`pyproject.toml`・lock の変更と同じコミットで、`dependency-approvals.json`（`direct` は承認日・`record`、推移的依存は `locked` の `basis`）と承認の記録（5 項目と承認日）を更新する。記録の中身は台帳の `record`・`basis` が指す先に置く（Rust の直接依存は dependency-policy.md の「承認済みの依存」表、推移的依存は同じ文書の「承認時に確認した推移的依存」。Python は `record`・`basis` に書いた `trainer/pyproject.toml` 冒頭コメントなど）。AGENTS.md「依存の追加・更新」は承認の記録を PR 本文で確かめるため、PR 本文にも同じ記録を写し、承認者の承認コメント（PR・Issue のコメント）へのリンクを添える（台帳・文書・PR 本文は作成者が書けるため、承認の実在はこのリンクで確かめる。確かめ方の作り直しは #774）
 6. `make check-dependency-approvals` と `make ci` を通す。PR では python-ci が同じ照合を実行する
 
 ## PR チェックリスト（依存に触れる PR の本文に貼る）
 
 ```text
-- [ ] 承認を得た（名前・版・目的・配置する層・ライセンス・保守状況・推移的依存・サイズ / レイテンシ）。承認の記録は台帳の record・basis が指す先（dependency-policy.md の表・推移的依存の節など）に残し、本文にも写した
+- [ ] 承認を得た（名前・版・目的・配置する層・ライセンス・保守状況・推移的依存・サイズ / レイテンシ）。承認の記録は台帳の record・basis が指す先（dependency-policy.md の表・推移的依存の節など）に残し、本文にも写した。承認者の承認コメント: （PR / Issue のコメントのリンク）
 - [ ] 承認前に通信を伴う操作（cargo update・uv lock 等）を実行していない
 - [ ] dependency-approvals.json の direct / locked を更新した（record・basis は実在の記録を指す）
 - [ ] Cargo は =x.y.z・Python は ==x.y.z の完全固定で、lock をコミットした
