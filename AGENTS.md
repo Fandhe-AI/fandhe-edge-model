@@ -25,7 +25,7 @@
 | ---- | ---- | ---- | ---- |
 | P0 | マージブロック | セキュリティ・ライセンス・評価契約・アーキテクチャ根幹の違反、または回帰検出の後退（下の「回帰検出の後退」）・実装済みを装う偽装など品質ゲートの破壊 | 修正するまでマージしない |
 | P1 | 強く推奨 | 規約違反・入出力契約の無承認変更・保守性の重大な低下 | 未対応のままマージ不可（ai-review の codex ジョブが fail する）。対応不要の場合はスレッドで理由を明示して resolve する |
-| P2 | 提案 | 改善提案 | CI を fail させない。PR では直さず issue に集め、スレッドにその issue を挙げて resolve する |
+| P2 | 提案 | 改善提案 | CI を fail させない。PR では直さず issue に集め、スレッドにその issue を挙げて resolve する。追跡先の issue が無く起票の承認を待つ間は resolve しない。PR を出した人が承認者に起票を聞き、issue ができてからスレッドに挙げて resolve する。起票しないと決まったら、その旨をスレッドに書いて resolve する |
 
 回帰検出の後退（P0）: 次の差分は回帰検出を後退させるため P0 とする。本書の他の節はこの項を指す。
 
@@ -240,7 +240,7 @@ make doctor      # 環境診断のみ（何も導入しない）
 | 観点 | 確認内容 | 優先度 |
 | ---- | ---- | ---- |
 | 日本語規約 | コード内コメント・ドキュメントが日本語で書かれているか。エラーメッセージ・ログ・CLI 出力・JSON・MCP レスポンス等プログラムの出力文字列が英語になっているか（`.claude/rules/japanese-style.md`） | P2 |
-| Conventional Commits | コミットメッセージ（`git log <merge-base>..<head>`）が Conventional Commits 形式か。type/scope が英語、説明文が日本語になっているか（`.claude/rules/conventional-commits.md`）。codex が見るのはコミットで、PR タイトルは見ない（「レビューに渡るもの」）。squash で main に入るコミットの件名と本文（既定は PR タイトルと PR のコミット一覧。マージ時に編集できる）は、マージする人が確定の直前に確かめる | P2 |
+| Conventional Commits | コミットメッセージ（`git log <merge-base>..<head>`）が Conventional Commits 形式か。type/scope が英語、説明文が日本語になっているか（`.claude/rules/conventional-commits.md`）。codex が見るのはコミットで、PR タイトルは見ない（「レビューに渡るもの」）。squash で main に入るコミットは、マージする人が確定の直前に、画面（コマンドなら渡す値）に出た件名と本文を Conventional Commits に照らして確かめる | P2 |
 
 ### CI・ワークフロー
 
