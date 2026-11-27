@@ -20,7 +20,7 @@ description: >
     | --- | --- | --- |
     | `ci.yml` | `ubuntu-latest`・`macos-latest`・`windows-latest`（3 OS matrix）・`ci-complete` は `ubuntu-latest` | 3 OS 一級対応（OS 要件による例外） |
     | `python-ci.yml` | `macos-15` | MLX の arm64 wheel と拡張 ACL 検査が macOS 前提（OS 要件による例外） |
-    | `update-external.yml`・`release.yml` | `ubuntu-latest` | — |
+    | `update-external.yml`・`release.yml`・`main-red-notify.yml` | `ubuntu-latest` | — |
     | `ai-review.yml` | preflight / post_feedback は `ubuntu-latest`、review は reusable workflow 既定の self-hosted `codex` 用途ラベル | 既存の例外。codex の資格情報が self-hosted 側にあり、fork PR は reusable 側が fail-closed で拒否する。新たな self-hosted 利用の追加は禁止 |
 
 - public リポジトリに新たに self-hosted を指定しない。例外を足す場合は fork PR の実行拒否が機械的に保証されることを確認し、
@@ -46,7 +46,9 @@ description: >
 - 変更検知の対象に含めてよいのは、テスト・ビルドが読まないことを `grep` で確認したパスのみ。pytest は `docs/design/*.md`・
   `lefthook.yml` を読む
 - `concurrency` は `group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}` とし、
-  `cancel-in-progress: ${{ github.event_name == 'pull_request' }}`（PR の古い実行のみ打ち切り、main の push は打ち切らない）
+  `cancel-in-progress: ${{ github.event_name == 'pull_request' }}`（PR の古い実行のみ打ち切り、main の push は打ち切らない）。
+  例外: `main-red-notify.yml`（`workflow_run` で起動）は `concurrency` を付けない（`cancel-in-progress: false` でも待機枠の
+  置き換えで新しい run の完了通知が取り消され、取りこぼすため。Fandhe-AI/actions の `main-red-issue/README.md`）
 - schedule は必要最小の頻度。現状 `update-external.yml` が日次 1 回（`0 0 * * *`）。増やさない
 - draft PR のスキップはしない。ジョブレベルの `if` は必須チェックの報告を欠かすため（上記）。`ai-review.yml` の
   `opened / synchronize / reopened` も変更しない
@@ -54,7 +56,8 @@ description: >
 
 ## 新規ジョブ・ワークフローを追加するときのチェックリスト
 
-1. 既存ワークフローへのジョブ追加を優先し、ワークフロー数を増やさない
+1. 既存ワークフローへのジョブ追加を優先し、ワークフロー数を増やさない。例外: `main-red-notify.yml` は `workflow_run` の
+   completed で起動する必要があり、既存ワークフローにこのトリガーを足すと全ジョブが通知のたびに走るため別ワークフローにしている
 2. `ci-complete` の `needs` へ追加し、必須チェック名の ruleset 更新が要るかをコミット本文に書く（PR 本文は自動レビューに渡らない。AGENTS.md「レビューに渡るもの」）。
    要る場合に同じコミット本文へ書く内容は、追加か改名かで分ける
    - 追加（新しいジョブで check 名が増えるだけ）: 足すチェック名と、マージ前に ruleset の必須チェックへ登録する手順

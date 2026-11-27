@@ -1,0 +1,60 @@
+# main の CI が赤（success 以外）になったら Issue で知らせる。
+#
+# 実装本体は Fandhe-AI/actions の composite action `main-red-issue`（README は同リポの
+# main-red-issue/README.md）。監視する workflow の、main への push の最新の run の結果で
+# 判定し、success 以外なら Issue を 1 件にまとめて起票し、success なら close する。
+# 新しい push に置き換えられた run は最新でなくなるため通知しない。手で cancel した最新の
+# run・timed_out・skipped などは「検証されないまま終わった」として起票する。
+#
+# 別 workflow にしている理由: `workflow_run` の completed で起動する必要があり、ci.yml に
+# このトリガーを足すと CI の全ジョブが通知のたびに走るため（.claude/rules/github-actions.md）。
+# `workflow_run` は既定ブランチ（main）にある版だけが起動し、PR の HEAD には check を
+# 報告しないため、ruleset の必須チェックは増えない。
+#
+# 監視する workflow: ci.yml（name: CI・ID 367879129）。main への push で動く検証用の
+# workflow はこれだけ（python-ci.yml は pull_request・workflow_dispatch のみ、release.yml は
+# workflow_dispatch のみ、update-external.yml は schedule・workflow_dispatch のみ）。
+# ci.yml の push は paths-ignore で実行に影響しないファイルのみの変更では起動しないが、
+# run が作られないだけで skipped の run にはならない。ci.yml のジョブにはジョブレベルの if で
+# skip されるものが無い（ci-complete は if: always()）。
+# ID は ci.yml の改名・作り直しで変わる。変わったら `if` と `workflow-id` の両方を書き換える:
+#   gh api repos/Fandhe-AI/fandhe-edge-model/actions/workflows/ci.yml --jq '.id, .name, .path'
+
+name: main-red-notify
+
+on:
+  workflow_run:
+    # 監視する workflow の name（購読は名前で行われる）。照合は下の ID で行う
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+# concurrency は付けない（cancel-in-progress: false でも、待機枠の置き換えで新しい run の
+# 完了通知が取り消され、取りこぼすため。main-red-issue/README.md）
+
+jobs:
+  notify:
+    # 同じ名前の別 workflow・PR・他ブランチ・fork の run の完了では起動しない
+    if: >-
+      github.event.workflow_run.workflow_id == 367879129 &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    # public リポジトリのため GitHub ホステッド runner（ci.yml の ci-complete と同じ）
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      # 監視する workflow の run の一覧を読む
+      actions: read
+      # ブランチの ref を読む（無いと失敗する）
+      contents: read
+      # Issue の起票・更新・close とラベルの作成
+      issues: write
+    steps:
+      # Fandhe-AI/actions は組織方針により @latest で参照する
+      - uses: Fandhe-AI/actions/main-red-issue@latest
+        with:
+          workflow-id: '367879129'
+          workflow-name: CI
