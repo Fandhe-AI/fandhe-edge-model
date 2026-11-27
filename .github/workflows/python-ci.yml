@@ -64,7 +64,7 @@ permissions:
 # 組織の CI 方針（Fandhe-AI/actions#227）の標準形（.claude/rules/github-actions.md「発火条件」。ci.yml と同じ）。
 # PR は PR 番号ごとの group で新しい実行が古い実行を打ち切る。workflow_dispatch は run ごとの group で打ち切らない
 # （本 workflow は push で発火しないため、push の項は使われない）
-# 標準形の式を組織の他 repo と同じ 1 行のまま保つため、この 2 行だけ行長の検査を外す
+# 標準形の式を組織の他 repo と同じ 1 行のまま保つため、この concurrency のブロック（3 行）だけ行長の検査を外す
 # yamllint disable rule:line-length
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || format('run-{0}', github.run_id) }}
