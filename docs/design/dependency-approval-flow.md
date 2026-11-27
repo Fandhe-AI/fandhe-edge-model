@@ -29,7 +29,7 @@ REQ-38・TASK-38.3（#165）。依存の追加・更新・削除は通信を伴�
 3. ユーザーが明示的に承認する。承認前には `cargo add`・`cargo update`・`uv add`・`uv lock`・`uv sync --upgrade` など通信を伴う操作を実行しない
 4. 承認後に操作を実行する（通信は承認の範囲に限る）
 5. `Cargo.toml`・`pyproject.toml`・lock の変更と同じコミットで、`dependency-approvals.json`（`direct` は承認日・`record`、推移的依存は `locked` の `basis`）と承認の記録（5 項目と承認日）を更新する。記録の中身は台帳の `record`・`basis` が指す先に置く（Rust の直接依存は dependency-policy.md の「承認済みの依存」表、推移的依存は同じ文書の「承認時に確認した推移的依存」。Python は `record`・`basis` に書いた `trainer/pyproject.toml` 冒頭コメントなど）。AGENTS.md「依存の追加・更新」は、台帳と記録が同じ PR で依存の変更と合っているかを確かめる
-   - 台帳を変える PR は、マージ前に `.github/CODEOWNERS` の持ち主が承認する（ruleset `ledger-approval`。push すると承認は外れる）。GitHub の承認は記録の確認で、手順 3 の明示承認の代わりではない
+   - 台帳を変える PR は、マージ前に `.github/CODEOWNERS` の持ち主が承認する（ruleset `ledger-approval`。push すると承認は外れる）。持ち主は承認の前に、台帳の `record` が指す承認者本人の記録（承認コメントなど）と、今回の依存・版・配置する層を照合する。GitHub の承認は記録の確認で、手順 3 の明示承認の代わりではない
 6. `make check-dependency-approvals` と `make ci` を通す。PR では python-ci が同じ照合を実行する
 
 ## PR チェックリスト（依存に触れる PR の本文に貼る）
