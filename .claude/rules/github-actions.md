@@ -39,14 +39,32 @@ description: >
 ## 発火条件
 
 - `push` は `branches: [main]` のみ。PR の検証は `pull_request`。同一内容を push と pull_request で二重に回さない
+- 必須チェックを持つ workflow の `pull_request` は main 向け（`branches: [main]`）に絞ってよい（必須チェックは ruleset `main-protection` で
+  main〔既定ブランチ〕にだけ付く。ruleset が main 以外のブランチを対象にしたら見直す）。PR のときだけステップを省略する workflow は main 向けに絞る（check-run は head の commit に
+  付くため、別の向き先の PR の省略結果が main の必須チェックを満たさないようにする。組織の CI 方針・Fandhe-AI/actions#227）
 - 必須チェックを含む workflow に **workflow 単位の `paths` / `paths-ignore` を `pull_request` へ付けない**
   （発火しないと pending のままマージ不能になる）。実行を減らしたいときは、ジョブ内の変更検知でステップを省略し、
   ジョブ自体は成功で終える（例: `python-ci.yml` の `scripts/ci-docs-only.sh`）。`push`（main）は必須チェックが無いため
   `paths-ignore` を使ってよい（`ci.yml` が実施）
-- 変更検知の対象に含めてよいのは、テスト・ビルドが読まないことを `grep` で確認したパスのみ。pytest は `docs/design/*.md`・
-  `lefthook.yml` を読む
-- `concurrency` は `group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}` とし、
-  `cancel-in-progress: ${{ github.event_name == 'pull_request' }}`（PR の古い実行のみ打ち切り、main の push は打ち切らない）。
+- 変更検知の対象に含めてよいのは、テスト・ビルド・lint が読まないことを `grep` で確認したパスのみ。pytest は `docs/design/*.md`・
+  `lefthook.yml` を読む。CI が使う CI 定義・検証スクリプト（`.github/**`・`Makefile`・`scripts/**` など）・ロックファイル
+  （ルートの `Cargo.lock`・`trainer/uv.lock` など、省略するステップが読む依存のロック）・ツールチェーン
+  （省略するステップが使う `rust-toolchain.toml`・`trainer/.python-version` など）・チェックサム定義
+  （省略するステップが読む検証用のハッシュ）・CI が使う検証用の台帳（`dependency-approvals.json`・`unsafe-allowlist.json`）は含めない。チェックサム検証・署名・権限の判定、シンボル検査（シンボリックリンク〔`changed-paths` の `symlink-in-tree` を含む〕・公開シンボルの検査）、SHA 固定の検査、シークレット・fork 経路に関する検査は
+  弱めない（判定の条件・対象を変えない）。依存の監査（`cargo deny`）・シークレットの検査・SHA 固定と `permissions` の検査のステップは `pull_request` でも省略しない。省略は `pull_request` の run に限り、それ以外の run（main への push・`workflow_dispatch`）と差分を判定できないときは全部実行する
+  （Fandhe-AI/actions#227）
+- 検証の workflow（`ci.yml`・`python-ci.yml`）の `concurrency` は組織の CI 方針
+  （Fandhe-AI/actions#227）の標準形にする。PR は PR ごと、main の push は新しい push で古い実行を打ち切る。
+  `workflow_dispatch`・`schedule` などは run ごとの group になり、打ち切らない
+
+    ```yaml
+    concurrency:
+      group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || format('run-{0}', github.run_id) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    ```
+
+  deploy / release / publish / タグ更新の workflow（`release.yml` など）は途中で打ち切らない。`release.yml`・`update-external.yml` は
+  直列化のために固定の `group` と `cancel-in-progress: false` を続ける（二重に実行しない）。
   例外: `main-red-notify.yml`（`workflow_run` で起動）は `concurrency` を付けない（`cancel-in-progress: false` でも待機枠の
   置き換えで新しい run の完了通知が取り消され、取りこぼすため。Fandhe-AI/actions の `main-red-issue/README.md`）
 - schedule は必要最小の頻度。現状 `update-external.yml` が日次 1 回（`0 0 * * *`）。増やさない
