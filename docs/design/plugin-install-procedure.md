@@ -5,7 +5,7 @@ spec の内容は要約であり、詳細は spec の各 REQ を参照する。
 
 ## 1. 目的・担当・証拠種別
 
-- 目的: 利用者がプラグインを入れる手順、人が実機で確かめる手順と記録欄、版のタグの切り方を 1 か所にまとめる。
+- 目的: 利用者がプラグインを入れる手順、人が実機で確かめる手順と記録欄、版のタグの切り方、パッケージの渡し方、案内文の下書きを 1 か所にまとめる。
 - 担当: 導入手順（第 2 節）は利用者向け。実機確認（第 3 節）は**人**が行う。Agent は手順の準備までに留め、実機の結果を確定させない。
 - 証拠種別: 人が実機で行った記録は「**実機**」。Agent が一時ディレクトリで行う予行は「テストハーネス」で、受け入れ条件を満たさない。
 - 通信: `cargo install --git` と marketplace の取得は通信を伴うため、実行前に利用者が承認する（REQ-38）。本ツールの実行時（推論・常駐）は通信しない。
@@ -24,6 +24,7 @@ spec の内容は要約であり、詳細は spec の各 REQ を参照する。
    - 第三者の重みを含む場合の再配布可否は、[licensing](../../.claude/rules/licensing.md) に従い利用者が判断する。
    - 置き場所はどこでもよい（例: `~/.fandhe-edge/package/`）。判定ラッパーがパッケージの親ディレクトリへ移ってから名前だけを渡すため、ガード層の閉じ込め（REQ-39）を緩めずにプロジェクト外のパッケージを使える。
    - 1 置き場所につき 1 パッケージ。
+   - 手元で作ったパッケージを人へ渡すときの手順は第 6 節。
 3. 環境変数
    - 全プロジェクトで使うなら `~/.claude/settings.json`、1 プロジェクトだけなら `.claude/settings.local.json`（git 管理外）の `env` に書く。例: `{"env":{"FANDHE_EDGE_PACKAGE":"/Users/<利用者>/.fandhe-edge/package"}}`
    - 絶対パスで書く（`~` は展開されない）。相対パスは Claude Code を起動したディレクトリ基準になる。
@@ -141,3 +142,72 @@ fandhe-edge の版（タグまたは commit）:
 - 常駐に委ねるのは `infer --text` のみ。セッション終了 hook では止めない。
 - 常駐は 0700 の置き場所と 0600 の Unix ソケットだけで、ネットワークに公開しない。`serve --stop` も同じソケット経由。
 - アイドル時間 600 秒は推定値。
+
+## 6. パッケージの渡し方（置き場所と sha256）
+
+モデル（パッケージ）は本リポで配布しない。手元で作ったパッケージを相手へ渡すときの手順。相手が自分で作るなら要らない。
+
+渡す人:
+
+- 中身を確かめる。`package/` には定義（`definition.json`。選択肢・指示文）と重み・語彙が入り、学習・評価データ・例文・判定の履歴は入らない。定義の文面を相手に見せてよいかを確かめる。
+- 第三者の重み（Qwen2 など）を含むなら、再配布の可否を [licensing](../../.claude/rules/licensing.md) に従って人が判断する。
+- 1 つのファイルにまとめて sha256 を取る。`COPYFILE_DISABLE=1` は macOS の `._` ファイルを混ぜないため。
+
+  ```sh
+  COPYFILE_DISABLE=1 tar -C <プロジェクト> -czf fandhe-edge-package.tar.gz package
+  shasum -a 256 fandhe-edge-package.tar.gz
+  ```
+
+- ファイルと sha256 は別の経路で渡す（例: ファイルは共有ドライブ、sha256 はチャット）。同じ経路だと、差し替えられたときに両方がそろって変わる。
+
+受け取る人:
+
+- sha256 を照合する。一致しなければ展開せず、渡した人へ知らせる。
+
+  ```sh
+  echo "<sha256>  fandhe-edge-package.tar.gz" | shasum -a 256 -c
+  ```
+
+- 一覧を見て、すべて `package/` で始まることを確かめてから展開する。
+
+  ```sh
+  tar -tzf fandhe-edge-package.tar.gz
+  mkdir -p ~/.fandhe-edge
+  tar -xzf fandhe-edge-package.tar.gz -C ~/.fandhe-edge
+  ```
+
+- 置き場所は `~/.fandhe-edge/package/`。`FANDHE_EDGE_PACKAGE` に絶対パスで書く（第 2 節 3）。
+- パッケージ内の照合（`artifact.json` に記録した ONNX・tokenizer・shard・定義の sha256）は `infer` が毎回行う。`artifact.json` ごとの差し替えはそれでは分からない（#168）ため、上の tar の照合で補う。
+- 版を替えるときは、`fandhe-edge serve --stop` で常駐を止めてから置き換える。
+
+## 7. 案内文の下書き
+
+使ってもらう相手へ送る文の下書き。`<…>` を埋めてから送る。送るのは人。
+
+```text
+fandhe-edge（Claude Code から呼ぶ小さな判定モデル）を試してもらえますか。
+
+必要なもの: macOS（Apple Silicon）・Rust（cargo）・Claude Code
+
+1. CLI を入れる
+   cargo install --git https://github.com/Fandhe-AI/fandhe-edge-model --tag v0.1.0 --locked fandhe-edge-cli
+   command -v fandhe-edge で場所が出れば済み
+2. パッケージを置く
+   <ファイルの置き場所> から fandhe-edge-package.tar.gz を取り、別に送る sha256 と照合する
+   echo "<sha256>  fandhe-edge-package.tar.gz" | shasum -a 256 -c
+   tar -tzf fandhe-edge-package.tar.gz で中身がすべて package/ で始まることを見てから
+   mkdir -p ~/.fandhe-edge && tar -xzf fandhe-edge-package.tar.gz -C ~/.fandhe-edge
+3. ~/.claude/settings.json の env に置き場所を絶対パスで書く
+   {"env":{"FANDHE_EDGE_PACKAGE":"/Users/<あなたのユーザー名>/.fandhe-edge/package"}}
+4. プラグインを入れる
+   claude plugin marketplace add Fandhe-AI/fandhe-edge-model
+   claude plugin install fandhe-edge@fandhe-edge-model
+5. Claude Code で判定を頼む（skill judge が呼ばれる）
+   初回は確認画面が出る。「Yes, and don't ask again for:」を選ぶと、判定ラッパーだけを許すルールが保存される
+6. 使い終えたら fandhe-edge serve --stop（使わなければ 10 分で自分で終わる）
+
+知っておいてほしいこと
+- 判定はすべて手元で行い、外へ通信しない
+- 正答率の目安と既知の制約: https://github.com/Fandhe-AI/fandhe-edge-model の README「Claude Code プラグイン」
+- 気づいたこと・外れた判定は <連絡先> へ。入力の本文は送らなくてよい
+```
