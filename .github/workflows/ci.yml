@@ -2,12 +2,17 @@ name: CI
 
 # ジョブ・トリガー・runner の追加や変更は .claude/rules/github-actions.md に従う。
 
-# 手動実行（workflow_dispatch）・PR（pull_request）・main への push（push）で発火する。
+# 手動実行（workflow_dispatch）・main 向けの PR（pull_request）・main への push（push）で発火する。
 # ruleset（branch protection）の必須チェックには、集約ジョブ `ci-complete` に加えて
 # 各ジョブの check も個別に登録済み（下の lint-docs ジョブのコメントを参照）。
 on:
   workflow_dispatch:
   pull_request:
+    # 必須チェックは ruleset `main-protection` で main（既定ブランチ）にだけ付くため、main 向けに絞る。
+    # PR のときだけステップを省略するため、別の向き先の PR の省略結果（check-run は head の commit に付く）が
+    # main の必須チェックを満たさないようにする（組織の CI 方針・Fandhe-AI/actions#227）。
+    # 向き先を main へ付け替えた PR は `edited` のため起動しない（push か close/reopen で起動する）
+    branches: [main]
   push:
     branches: [main]
     # main への push には必須チェックが無い（必須チェックは pull_request の check）ため、
@@ -24,12 +29,17 @@ on:
 permissions:
   contents: read
 
+# 組織の CI 方針（Fandhe-AI/actions#227）の標準形（.claude/rules/github-actions.md「発火条件」）。
+# PR は PR 番号ごと（head_ref のみだと fork 間で同名ブランチの別 PR が同一グループになり、
+# 互いの CI を cancel し合う）、main への push は ref ごとの group にし、どちらも新しい実行で古い実行を打ち切る
+# （main の途中の push の結果は残らず、最新の push が全体を検査する。main-red-notify.yml は
+# 置き換えられた run では通知しない）。workflow_dispatch などは run ごとの group で打ち切らない
+# 標準形の式を組織の他 repo と同じ 1 行のまま保つため、この concurrency のブロック（3 行）だけ行長の検査を外す
+# yamllint disable rule:line-length
 concurrency:
-  # PR ごとに一意な番号を group に含める（head_ref のみだと fork 間で同名ブランチの
-  # 別 PR が同一グループになり、互いの CI を cancel し合う）
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  # PR の古い実行だけ打ち切る（main への push の実行は打ち切らず、全 push の結果を残す）
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+# yamllint enable rule:line-length
 
 jobs:
   # --------------------------------------------------
@@ -116,6 +126,28 @@ jobs:
       # 追い出すため（.claude/rules/github-actions.md「キャッシュ方針」。rust-ci-default-features の save-if と同じ方針）
       cache-save: ${{ github.ref == 'refs/heads/main' }}
       cache-key-prefix: fandhe-edge-model
+      # PR に限り、変更がすべて下の skip-globs に一致したら fmt / clippy / test の cargo の step を省略し、
+      # ジョブは success で終える（reusable 側が Fandhe-AI/actions の changed-paths で判定する。deny は
+      # 省略しない。main への push・workflow_dispatch と判定できないときは全体を実行する）。
+      # 対象は Rust のビルド・テスト・fmt・clippy が読まないことを git grep で確かめたパスだけ
+      # （crates/ の include_str!・include_bytes!・CARGO_MANIFEST_DIR 起点の読み込みは fixtures/・scripts/
+      # だけで、docs/ を読まない。docs/spec は submodule で CI では取得しない）。Cargo.toml・Cargo.lock・
+      # rust-toolchain.toml・deny.toml・fixtures/・scripts/・Makefile・dependency-approvals.json・
+      # unsafe-allowlist.json は入れない（.claude/rules/github-actions.md「発火条件」）。
+      # rust-ci-default-features の skip-globs と同じ集合にする
+      skip-globs: |
+        .agents/**
+        .claude/**
+        skills-lock.json
+        CLAUDE.md
+        AGENTS.md
+        README.md
+        LICENSE-APACHE
+        LICENSE-MIT
+        docs/**
+      always-run-globs: |
+        .claude/hooks/**
+        .claude/settings*.json
 
   # --------------------------------------------------
   # rust-ci-default-features（既定 feature でのローカルゲート再現）
@@ -142,8 +174,35 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+          # 下の changed-paths がテストマージコミットとその親の差分で判定するため 2 にする
+          fetch-depth: 2
+      # PR に限り、変更がすべて skip-globs に一致したら run=false を返す（それ以外のイベント・判定できない
+      # ときは run=true）。PR のコードを実行する前（checkout の直後）に置く（changed-paths/README.md
+      # 「信頼境界」）。skip-globs は rust-ci の入力と同じ集合で、根拠もそちらのコメントに書いた
+      - name: Detect changed paths
+        id: paths
+        uses: Fandhe-AI/actions/changed-paths@latest
+        with:
+          skip-globs: |
+            .agents/**
+            .claude/**
+            skills-lock.json
+            CLAUDE.md
+            AGENTS.md
+            README.md
+            LICENSE-APACHE
+            LICENSE-MIT
+            docs/**
+          always-run-globs: |
+            .claude/hooks/**
+            .claude/settings*.json
+      # 以降の step は run が false のときだけ省略する（ジョブは success。`== 'true'` にしない:
+      # 出力が欠けたときに省略してしまうため）。toolchain・cache はこの後の clippy・test だけが使う
       # stable（rust-toolchain.toml の channel = "stable" を単一真実源として追従）
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        if: steps.paths.outputs.run != 'false'
         with:
           toolchain: stable
           components: clippy
@@ -157,12 +216,15 @@ jobs:
       # 再ビルドし、exact hit では再保存もされないため）。v2 はルート Cargo.toml へ
       # `[profile.dev.package."*"]`（依存の debuginfo を行番号のみ）を追加したことによる bump
       - uses: Swatinem/rust-cache@f13886b937689c021905a6b90929199931d60db1
+        if: steps.paths.outputs.run != 'false'
         with:
           prefix-key: fandhe-edge-model-default-features-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo clippy（既定 feature）
+        if: steps.paths.outputs.run != 'false'
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: cargo test（既定 feature）
+        if: steps.paths.outputs.run != 'false'
         run: cargo test --workspace
 
   # --------------------------------------------------
