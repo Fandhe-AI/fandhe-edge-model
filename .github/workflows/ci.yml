@@ -34,9 +34,12 @@ permissions:
 # 互いの CI を cancel し合う）、main への push は ref ごとの group にし、どちらも新しい実行で古い実行を打ち切る
 # （main の途中の push の結果は残らず、最新の push が全体を検査する。main-red-notify.yml は
 # 置き換えられた run では通知しない）。workflow_dispatch などは run ごとの group で打ち切らない
+# 標準形の式を組織の他 repo と同じ 1 行のまま保つため、この 2 行だけ行長の検査を外す
+# yamllint disable rule:line-length
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+# yamllint enable rule:line-length
 
 jobs:
   # --------------------------------------------------
