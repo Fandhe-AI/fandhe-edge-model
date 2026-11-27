@@ -2,7 +2,7 @@
 
 REQ-38・TASK-38.3（#165）。依存の追加・更新・削除は通信を伴う操作（crates.io・PyPI からの取得）で、ユーザーの明示承認を経てから行う（[dependency-policy](../../.claude/rules/dependency-policy.md)）。承認を運用ルールだけに任せず、承認記録を台帳に残し、記録の無い依存変更を機械で止める。根拠は PoC-14・PoC-16 の依存追加運用（すべてユーザー承認済み）。
 
-証拠の種別: 照合ゲートの動作はテストハーネス（合成の変異を加えた pytest）で確認している。承認が実在するかどうかは機械では確かめられず、PR レビューで確認する。
+証拠の種別: 照合ゲートの動作はテストハーネス（合成の変異を加えた pytest）で確認している。承認が本物かは機械でも自動レビューでも判定しない。台帳を変える PR には `.github/CODEOWNERS` の持ち主の承認が要る（ruleset `ledger-approval`。AGENTS.md「台帳の持ち主」・#774）。
 
 ## 構成要素
 
@@ -28,14 +28,14 @@ REQ-38・TASK-38.3（#165）。依存の追加・更新・削除は通信を伴�
 2. main が承認に必要な 5 項目（名前と版・目的・配置する層 / ライセンス / メンテナンス状況 / 推移的依存とネイティブビルドの有無 / 配布サイズ・レイテンシへの影響）をユーザーに示す
 3. ユーザーが明示的に承認する。承認前には `cargo add`・`cargo update`・`uv add`・`uv lock`・`uv sync --upgrade` など通信を伴う操作を実行しない
 4. 承認後に操作を実行する（通信は承認の範囲に限る）
-5. `Cargo.toml`・`pyproject.toml`・lock の変更と同じコミットで、`dependency-approvals.json`（`direct` は承認日・`record`、推移的依存は `locked` の `basis`）と承認の記録（5 項目と承認日）を更新する。記録の中身は台帳の `record`・`basis` が指す先に置く（Rust の直接依存は dependency-policy.md の「承認済みの依存」表、推移的依存は同じ文書の「承認時に確認した推移的依存」。Python は `record`・`basis` に書いた `trainer/pyproject.toml` 冒頭コメントなど）。AGENTS.md「依存の追加・更新」は承認の記録を PR 本文で確かめるため、PR 本文にも同じ記録を写し、承認者の承認コメント（PR・Issue のコメント）へのリンクを添える（台帳・文書・PR 本文は作成者が書けるため、承認の実在はこのリンクで確かめる。確かめ方の作り直しは #774）
-   - マージ前に、人間のレビュアーが承認コメントのリンク先を開き、承認者と、承認された依存・版・配置する層が今回の変更と一致することを確かめる（自動レビューにはコメント・Issue が渡らず、承認コメントの実在と中身を確かめられないため）
+5. `Cargo.toml`・`pyproject.toml`・lock の変更と同じコミットで、`dependency-approvals.json`（`direct` は承認日・`record`、推移的依存は `locked` の `basis`）と承認の記録（5 項目と承認日）を更新する。記録の中身は台帳の `record`・`basis` が指す先に置く（Rust の直接依存は dependency-policy.md の「承認済みの依存」表、推移的依存は同じ文書の「承認時に確認した推移的依存」。Python は `record`・`basis` に書いた `trainer/pyproject.toml` 冒頭コメントなど）。AGENTS.md「依存の追加・更新」は、台帳と記録が同じ PR で依存の変更と合っているかを確かめる
+   - 台帳を変える PR は、マージ前に `.github/CODEOWNERS` の持ち主が承認する（ruleset `ledger-approval`。push すると承認は外れる）。GitHub の承認は記録の確認で、手順 3 の明示承認の代わりではない
 6. `make check-dependency-approvals` と `make ci` を通す。PR では python-ci が同じ照合を実行する
 
 ## PR チェックリスト（依存に触れる PR の本文に貼る）
 
 ```text
-- [ ] 承認を得た（名前・版・目的・配置する層・ライセンス・保守状況・推移的依存・サイズ / レイテンシ）。承認の記録は台帳の record・basis が指す先（dependency-policy.md の表・推移的依存の節など）に残し、本文にも写した。承認者の承認コメント: （PR / Issue のコメントのリンク）
+- [ ] 承認を得た（名前・版・目的・配置する層・ライセンス・保守状況・推移的依存・サイズ / レイテンシ）。承認の記録は台帳の record・basis が指す先（dependency-policy.md の表・推移的依存の節など）に残した
 - [ ] 承認前に通信を伴う操作（cargo update・uv lock 等）を実行していない
 - [ ] dependency-approvals.json の direct / locked を更新した（record・basis は実在の記録を指す）
 - [ ] Cargo は =x.y.z・Python は ==x.y.z の完全固定で、lock をコミットした
@@ -48,6 +48,6 @@ REQ-38・TASK-38.3（#165）。依存の追加・更新・削除は通信を伴�
 - 通信なしの契約: 照合は `uv run --no-project --offline`（プロジェクトの同期・解決をしない。Python 本体が未導入ならダウンロードせず失敗）で実行する。`uv run --locked` は環境未構築時に同期（通信）しうるため使わない
 - lefthook の pre-commit は index（staged）の内容を一時ディレクトリへ書き出して照合する。作業ツリーだけを直して通すことはできない。最終の強制は CI（python-ci）。Python 側も `pyproject.toml` の直接依存が `uv.lock` に同じ版で現れることを照合する
 
-- 台帳を同じ PR で書き換えれば照合は通る。承認の実在は PR レビュー（AGENTS.md「依存の追加・更新」）で確認する
+- 台帳を同じ PR で書き換えれば照合は通る。承認の実在は、台帳を変える PR に要る `.github/CODEOWNERS` の持ち主の承認で確かめる（AGENTS.md「台帳の持ち主」）
 - Makefile の lint ツール（markdownlint・yamllint・cargo-deny・uv 等）の固定版は照合の対象外
-- `.claude/settings.json` の permissions・PreToolUse hook で `cargo add` や `uv add` を実行前に確認させる案、CODEOWNERS による台帳のレビュー必須化は、権限・リポジトリ設定の変更にあたるため本 Issue の範囲外（ユーザー判断）
+- `.claude/settings.json` の permissions・PreToolUse hook で `cargo add` や `uv add` を実行前に確認させる案は、権限の変更にあたるため本 Issue の範囲外（ユーザー判断）

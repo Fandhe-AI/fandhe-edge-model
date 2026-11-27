@@ -19,7 +19,7 @@
 
 ## 承認済みの依存（Rust）
 
-実装前に承認を得た依存の版と、その承認の記録。導入する PR は本表の版で `[workspace.dependencies]` に `=x.y.z` 固定し、承認の記録（「承認を求める際に提示する情報」の 1〜5 と承認日）を本表と下の「承認時に確認した推移的依存」に残して、台帳 `dependency-approvals.json` の `record`・`basis` からそこを指す（[dependency-approval-flow](../../docs/design/dependency-approval-flow.md) の手順 5）。AGENTS.md「依存の追加・更新」は承認の記録を PR 本文で確かめるため、PR 本文にも同じ記録を写す（本節への参照だけで済ませない。確かめ方の作り直しは #774）。表に無い依存・版の変更は改めて承認を得る。
+実装前に承認を得た依存の版と、その承認の記録。導入する PR は本表の版で `[workspace.dependencies]` に `=x.y.z` 固定し、承認の記録（「承認を求める際に提示する情報」の 1〜5 と承認日）を本表と下の「承認時に確認した推移的依存」に残して、台帳 `dependency-approvals.json` の `record`・`basis` からそこを指す（[dependency-approval-flow](../../docs/design/dependency-approval-flow.md) の手順 5）。AGENTS.md「依存の追加・更新」は、台帳と本表・推移的依存の節が同じ PR で依存の変更と合っているかを確かめる。台帳を変える PR には `.github/CODEOWNERS` の持ち主の承認が要る（AGENTS.md「台帳の持ち主」）。GitHub の承認は記録の確認で、事前の明示承認の代わりではない（#774）。表に無い依存・版の変更は改めて承認を得る。
 
 | crate | 版 | 目的 | 配置する層 | ライセンス | 承認 |
 | ----- | -- | ---- | ---------- | ---------- | ---- |
