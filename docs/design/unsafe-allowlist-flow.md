@@ -2,7 +2,7 @@
 
 REQ-39・#335（#329 の security-auditor 監査 P2）。ワークスペースは `unsafe_code = "deny"` で、やむを得ない FFI などだけを `#[allow(unsafe_code)]` と `// SAFETY:` コメントで局所的に許可する（[coding-rust](../../.claude/rules/coding-rust.md)）。「`unsafe` の新規追加はオーナー承認」を機械で担保するため、出現箇所を `unsafe-allowlist.json` と fail-closed で照合する。
 
-証拠の種別: 照合ゲートの動作はテストハーネス（合成の変異を加えた pytest）で確認している。承認が実在するかどうかは機械では確かめられず、PR レビューで確認する。
+証拠の種別: 照合ゲートの動作はテストハーネス（合成の変異を加えた pytest）で確認している。承認が本物かは機械でも自動レビューでも判定しない。許可リストを変える PR には `.github/CODEOWNERS` の持ち主の承認が要る（ruleset `ledger-approval`。AGENTS.md「台帳の持ち主」・#774）。GitHub の承認は記録の確認で、手順 1 の事前の承認の代わりではない。
 
 ## 構成要素
 
@@ -20,13 +20,13 @@ REQ-39・#335（#329 の security-auditor 監査 P2）。ワークスペース�
 
 1. `allow(unsafe_code)` の追加が必要になったら、実装前にオーナーの承認を得る（`unsafe` の新規追加。builder Agent は承認事項として main へ報告する）
 2. 承認後、同じコミットで（`python3 -I scripts/check_unsafe_allowlist.py --root . --print-hashes` で `body_sha256` を得て） `unsafe-allowlist.json` に記録を追加・更新する（`approved_on`・`approved_by`・`record`〔Issue・PR 等の実在する参照〕・`purpose`）
-3. 承認済み item の本体を変更したとき（`unsafe` ブロックの追加を含む）は `body_changed` で止まる。変更内容をレビューし、再承認のうえ `body_sha256` を更新する
+3. 承認済み item の本体を変更したとき（`unsafe` ブロックの追加を含む）は `body_changed` で止まる。変更内容をレビューし、再承認のうえ `body_sha256` と `approved_on`・`record`（今回の承認）を更新する
 4. 出現を削除・移動したときは該当記録も更新する（残すと `stale_entry` で失敗する）
 5. `make check-unsafe-allowlist` を通す
 
 ## チェックリスト
 
-- 記録の `record` が実在の承認記録を指しているか（レビューで確認する。同じ PR で許可リストを書き換えれば機械照合は通る）
+- 記録の `record` が実在の承認記録を指しているか。同じ PR で許可リストを書き換えれば機械照合は通るため、承認の実在は許可リストを変える PR に要る持ち主の承認で確かめる
 - `// SAFETY:` コメントが理由と不変条件を述べているか
 - ルート `[workspace.lints.rust] unsafe_code` が deny のままか、メンバー crate が `[lints] workspace = true` のみか
 
