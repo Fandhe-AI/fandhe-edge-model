@@ -2,12 +2,17 @@ name: CI
 
 # ジョブ・トリガー・runner の追加や変更は .claude/rules/github-actions.md に従う。
 
-# 手動実行（workflow_dispatch）・PR（pull_request）・main への push（push）で発火する。
+# 手動実行（workflow_dispatch）・main 向けの PR（pull_request）・main への push（push）で発火する。
 # ruleset（branch protection）の必須チェックには、集約ジョブ `ci-complete` に加えて
 # 各ジョブの check も個別に登録済み（下の lint-docs ジョブのコメントを参照）。
 on:
   workflow_dispatch:
   pull_request:
+    # 必須チェックは ruleset `main-protection` で main（既定ブランチ）にだけ付くため、main 向けに絞る。
+    # PR のときだけステップを省略するため、別の向き先の PR の省略結果（check-run は head の commit に付く）が
+    # main の必須チェックを満たさないようにする（組織の CI 方針・Fandhe-AI/actions#227）。
+    # 向き先を main へ付け替えた PR は `edited` のため起動しない（push か close/reopen で起動する）
+    branches: [main]
   push:
     branches: [main]
     # main への push には必須チェックが無い（必須チェックは pull_request の check）ため、
@@ -24,12 +29,14 @@ on:
 permissions:
   contents: read
 
+# 組織の CI 方針（Fandhe-AI/actions#227）の標準形（.claude/rules/github-actions.md「発火条件」）。
+# PR は PR 番号ごと（head_ref のみだと fork 間で同名ブランチの別 PR が同一グループになり、
+# 互いの CI を cancel し合う）、main への push は ref ごとの group にし、どちらも新しい実行で古い実行を打ち切る
+# （main の途中の push の結果は残らず、最新の push が全体を検査する。main-red-notify.yml は
+# 置き換えられた run では通知しない）。workflow_dispatch などは run ごとの group で打ち切らない
 concurrency:
-  # PR ごとに一意な番号を group に含める（head_ref のみだと fork 間で同名ブランチの
-  # 別 PR が同一グループになり、互いの CI を cancel し合う）
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  # PR の古い実行だけ打ち切る（main への push の実行は打ち切らず、全 push の結果を残す）
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
   # --------------------------------------------------

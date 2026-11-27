@@ -53,16 +53,20 @@ name: Python CI
 
 on:
   pull_request:
+    # 必須チェックは main にだけ付き、PR のときだけステップを省略するため main 向けに絞る（ci.yml と同じ。
+    # 向き先を main へ付け替えた PR は `edited` のため起動しない。push か close/reopen で起動する）
     branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# 組織の CI 方針（Fandhe-AI/actions#227）の標準形（.claude/rules/github-actions.md「発火条件」。ci.yml と同じ）。
+# PR は PR 番号ごとの group で新しい実行が古い実行を打ち切る。workflow_dispatch は run ごとの group で打ち切らない
+# （本 workflow は push で発火しないため、push の項は使われない）
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  # PR の古い実行だけ打ち切る（workflow_dispatch の実行は打ち切らない）
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
   python-ci:

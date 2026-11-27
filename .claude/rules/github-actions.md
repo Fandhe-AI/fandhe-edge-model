@@ -41,7 +41,9 @@ description: >
 - `push` は `branches: [main]` のみ。PR の検証は `pull_request`。同一内容を push と pull_request で二重に回さない
 - 必須チェックを持つ workflow の `pull_request` は main 向け（`branches: [main]`）に絞ってよい（必須チェックは ruleset `main-protection` で
   main〔既定ブランチ〕にだけ付く。ruleset が main 以外のブランチを対象にしたら見直す）。PR のときだけステップを省略する workflow は main 向けに絞る（check-run は head の commit に
-  付くため、別の向き先の PR の省略結果が main の必須チェックを満たさないようにする。組織の CI 方針・Fandhe-AI/actions#227）
+  付くため、別の向き先の PR の省略結果が main の必須チェックを満たさないようにする。組織の CI 方針・Fandhe-AI/actions#227）。
+  `ci.yml`・`python-ci.yml` は main 向けに絞っている。向き先を main へ付け替えた PR は `edited` のため CI が起動しない
+  （push か close/reopen で起動する）。`edited` は `types` に足さない（タイトル・本文の編集のたびに全体が走る）
 - 必須チェックを含む workflow に **workflow 単位の `paths` / `paths-ignore` を `pull_request` へ付けない**
   （発火しないと pending のままマージ不能になる）。実行を減らしたいときは、ジョブ内の変更検知でステップを省略し、
   ジョブ自体は成功で終える（例: `python-ci.yml` の `scripts/ci-docs-only.sh`）。`push`（main）は必須チェックが無いため
