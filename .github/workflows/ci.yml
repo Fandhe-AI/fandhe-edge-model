@@ -123,6 +123,28 @@ jobs:
       # 追い出すため（.claude/rules/github-actions.md「キャッシュ方針」。rust-ci-default-features の save-if と同じ方針）
       cache-save: ${{ github.ref == 'refs/heads/main' }}
       cache-key-prefix: fandhe-edge-model
+      # PR に限り、変更がすべて下の skip-globs に一致したら fmt / clippy / test の cargo の step を省略し、
+      # ジョブは success で終える（reusable 側が Fandhe-AI/actions の changed-paths で判定する。deny は
+      # 省略しない。main への push・workflow_dispatch と判定できないときは全体を実行する）。
+      # 対象は Rust のビルド・テスト・fmt・clippy が読まないことを git grep で確かめたパスだけ
+      # （crates/ の include_str!・include_bytes!・CARGO_MANIFEST_DIR 起点の読み込みは fixtures/・scripts/
+      # だけで、docs/ を読まない。docs/spec は submodule で CI では取得しない）。Cargo.toml・Cargo.lock・
+      # rust-toolchain.toml・deny.toml・fixtures/・scripts/・Makefile・dependency-approvals.json・
+      # unsafe-allowlist.json は入れない（.claude/rules/github-actions.md「発火条件」）。
+      # rust-ci-default-features の skip-globs と同じ集合にする
+      skip-globs: |
+        .agents/**
+        .claude/**
+        skills-lock.json
+        CLAUDE.md
+        AGENTS.md
+        README.md
+        LICENSE-APACHE
+        LICENSE-MIT
+        docs/**
+      always-run-globs: |
+        .claude/hooks/**
+        .claude/settings*.json
 
   # --------------------------------------------------
   # rust-ci-default-features（既定 feature でのローカルゲート再現）
@@ -149,8 +171,35 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+          # 下の changed-paths がテストマージコミットとその親の差分で判定するため 2 にする
+          fetch-depth: 2
+      # PR に限り、変更がすべて skip-globs に一致したら run=false を返す（それ以外のイベント・判定できない
+      # ときは run=true）。PR のコードを実行する前（checkout の直後）に置く（changed-paths/README.md
+      # 「信頼境界」）。skip-globs は rust-ci の入力と同じ集合で、根拠もそちらのコメントに書いた
+      - name: Detect changed paths
+        id: paths
+        uses: Fandhe-AI/actions/changed-paths@latest
+        with:
+          skip-globs: |
+            .agents/**
+            .claude/**
+            skills-lock.json
+            CLAUDE.md
+            AGENTS.md
+            README.md
+            LICENSE-APACHE
+            LICENSE-MIT
+            docs/**
+          always-run-globs: |
+            .claude/hooks/**
+            .claude/settings*.json
+      # 以降の step は run が false のときだけ省略する（ジョブは success。`== 'true'` にしない:
+      # 出力が欠けたときに省略してしまうため）。toolchain・cache はこの後の clippy・test だけが使う
       # stable（rust-toolchain.toml の channel = "stable" を単一真実源として追従）
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        if: steps.paths.outputs.run != 'false'
         with:
           toolchain: stable
           components: clippy
@@ -164,12 +213,15 @@ jobs:
       # 再ビルドし、exact hit では再保存もされないため）。v2 はルート Cargo.toml へ
       # `[profile.dev.package."*"]`（依存の debuginfo を行番号のみ）を追加したことによる bump
       - uses: Swatinem/rust-cache@f13886b937689c021905a6b90929199931d60db1
+        if: steps.paths.outputs.run != 'false'
         with:
           prefix-key: fandhe-edge-model-default-features-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo clippy（既定 feature）
+        if: steps.paths.outputs.run != 'false'
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: cargo test（既定 feature）
+        if: steps.paths.outputs.run != 'false'
         run: cargo test --workspace
 
   # --------------------------------------------------

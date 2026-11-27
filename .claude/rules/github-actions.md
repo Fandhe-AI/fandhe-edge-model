@@ -46,8 +46,22 @@ description: >
   （push か close/reopen で起動する）。`edited` は `types` に足さない（タイトル・本文の編集のたびに全体が走る）
 - 必須チェックを含む workflow に **workflow 単位の `paths` / `paths-ignore` を `pull_request` へ付けない**
   （発火しないと pending のままマージ不能になる）。実行を減らしたいときは、ジョブ内の変更検知でステップを省略し、
-  ジョブ自体は成功で終える（例: `python-ci.yml` の `scripts/ci-docs-only.sh`）。`push`（main）は必須チェックが無いため
-  `paths-ignore` を使ってよい（`ci.yml` が実施）
+  ジョブ自体は成功で終える（例: `python-ci.yml` の `scripts/ci-docs-only.sh`、`ci.yml` の Fandhe-AI/actions の `changed-paths`）。
+  `push`（main）は必須チェックが無いため `paths-ignore` を使ってよい（`ci.yml` が実施）
+- 現行の省略（いずれも `pull_request` の run だけ。ジョブ・check 名は変えず、ジョブは success で終える）
+
+    | ジョブ | 判定 | 省略する step | 省略の対象のパス |
+    | --- | --- | --- | --- |
+    | `rust-ci (<os>)` | reusable `rust-base-ci` の `skip-globs` / `always-run-globs`（内部で `changed-paths`） | fmt / clippy / test の toolchain・cache・cargo（`deny` は省略しない） | `.agents/**`・`.claude/**`・`skills-lock.json`・`CLAUDE.md`・`AGENTS.md`・`README.md`・`LICENSE-APACHE`・`LICENSE-MIT`・`docs/**`（`.claude/hooks/**`・`.claude/settings*.json` は全体実行） |
+    | `rust-ci-default-features (<os>)` | checkout（`fetch-depth: 2`）直後の `changed-paths`（`if: steps.paths.outputs.run != 'false'`） | toolchain・cache・clippy・test | `rust-ci` と同じ |
+    | `python-ci` | `scripts/ci-docs-only.sh` | setup-uv・`make py-ci`・toolchain・`make test-trainer-integration`（arm64 と `trainer/pyproject.toml` の fail-closed 検査は省略しない） | `.claude/**`・`.agents/**`・`skills-lock.json`・`CLAUDE.md`・`AGENTS.md`・`README.md`・`LICENSE-*`（`docs/**` は pytest が `docs/design/*.md` を読むため入れない） |
+
+  Rust の 2 ジョブの `docs/**` は、`crates/` の `include_str!`・`include_bytes!`・`CARGO_MANIFEST_DIR` 起点の読み込みが
+  `fixtures/`・`scripts/` だけで `docs/` を読まないことを `git grep` で確かめて入れた（`docs/spec` は submodule で CI では取得しない）。
+  Rust のテストが `docs/` を読むようにしたら外す。`changed-paths` の `always-run-globs` に `**` で始まる glob を足さない
+  （`.claude/skills/*` のディレクトリのシンボリックリンクがあるため、常に全体実行になる）。ruleset は最新の base への追従（strict）を
+  必須にしていないため、base が進んだ後も以前の省略の結果で必須チェックを満たす（`changed-paths/README.md`「base の更新」）。
+  その場合はマージ後の main の全体実行で検出する
 - 変更検知の対象に含めてよいのは、テスト・ビルド・lint が読まないことを `grep` で確認したパスのみ。pytest は `docs/design/*.md`・
   `lefthook.yml` を読む。CI が使う CI 定義・検証スクリプト（`.github/**`・`Makefile`・`scripts/**` など）・ロックファイル
   （ルートの `Cargo.lock`・`trainer/uv.lock` など、省略するステップが読む依存のロック）・ツールチェーン
@@ -84,7 +98,8 @@ description: >
    - 改名（既存の check 名が変わる。AGENTS.md「必須チェック名の変更」）: 旧名と新名と、マージ前に ruleset の必須チェックを置き換える手順
 3. 不要な `needs` を作らない（独立なジョブは並列に走らせる）。セットアップ（checkout・toolchain・キャッシュ復元）が
    支配的な小さなジョブは分割せず統合する
-4. `actions/checkout` は `fetch-depth: 1`・`persist-credentials: false`（履歴が要るときだけ深くする）。submodule は取得しない
+4. `actions/checkout` は `fetch-depth: 1`・`persist-credentials: false`（履歴が要るときだけ深くする。PR の変更検知
+   〔`changed-paths`・`scripts/ci-docs-only.sh`〕を置くジョブは `fetch-depth: 2`）。submodule は取得しない
    （`docs/spec` は private）
 5. キャッシュ: Rust は reusable workflow の `cache` か `Swatinem/rust-cache`（SHA 固定）。`python-ci.yml` は意図的に
    キャッシュ無効（汚染回避）なので変えない。キーの設計・保存条件は下の「キャッシュ方針」に従い、確認結果をコミット本文に書く
