@@ -15,16 +15,10 @@ on:
     branches: [main]
   push:
     branches: [main]
-    # main への push には必須チェックが無い（必須チェックは pull_request の check）ため、
-    # 実行に影響しないファイルのみの変更では起動しない（日次の skills 同期 PR のマージ等）。
-    # pull_request には paths を付けない（必須チェックが pending のままマージ不能になるため）。
-    paths-ignore:
-      - '.claude/**'
-      - '.agents/**'
-      - 'skills-lock.json'
-      - 'CLAUDE.md'
-      - 'AGENTS.md'
-      - 'README.md'
+    # main への push は変更ファイルによらず常に全体を検査する（組織の CI 方針
+    # Fandhe-AI/actions#227）。push に paths / paths-ignore を付けない。省略するのは PR だけ
+    # （ジョブ内の変更検知）。pull_request にも paths を付けない（必須チェックが pending の
+    # ままマージ不能になるため）。
 
 permissions:
   contents: read

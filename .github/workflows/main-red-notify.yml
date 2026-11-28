@@ -12,10 +12,10 @@
 # 報告しないため、ruleset の必須チェックは増えない。
 #
 # 監視する workflow: ci.yml（name: CI・ID 367879129）。main への push で動く検証用の
-# workflow はこれだけ（python-ci.yml は pull_request・workflow_dispatch のみ、release.yml は
-# workflow_dispatch のみ、update-external.yml は schedule・workflow_dispatch のみ）。
-# ci.yml の push は paths-ignore で実行に影響しないファイルのみの変更では起動しないが、
-# run が作られないだけで skipped の run にはならない。ci.yml のジョブにはジョブレベルの if で
+# workflow は ci.yml と python-ci.yml（release.yml は workflow_dispatch のみ、update-external.yml は
+# schedule・workflow_dispatch のみ）。python-ci.yml の main への push の run はここでは監視しない
+# （監視を足すかは別に決める）。ci.yml の push は変更ファイルによらず必ず起動する
+# （paths を付けない。Fandhe-AI/actions#227）。ci.yml のジョブにはジョブレベルの if で
 # skip されるものが無い（ci-complete は if: always()）。
 # ID は ci.yml の改名・作り直しで変わる。変わったら `if` と `workflow-id` の両方を書き換える:
 #   gh api repos/Fandhe-AI/fandhe-edge-model/actions/workflows/ci.yml --jq '.id, .name, .path'
