@@ -11,21 +11,23 @@
 # `workflow_run` は既定ブランチ（main）にある版だけが起動し、PR の HEAD には check を
 # 報告しないため、ruleset の必須チェックは増えない。
 #
-# 監視する workflow: ci.yml（name: CI・ID 367879129）。main への push で動く検証用の
-# workflow はこれだけ（python-ci.yml は pull_request・workflow_dispatch のみ、release.yml は
+# 監視する workflow: main への push で動く検証用の workflow の 2 本（release.yml は
 # workflow_dispatch のみ、update-external.yml は schedule・workflow_dispatch のみ）。
-# ci.yml の push は paths-ignore で実行に影響しないファイルのみの変更では起動しないが、
-# run が作られないだけで skipped の run にはならない。ci.yml のジョブにはジョブレベルの if で
-# skip されるものが無い（ci-complete は if: always()）。
-# ID は ci.yml の改名・作り直しで変わる。変わったら `if` と `workflow-id` の両方を書き換える:
+# - ci.yml（name: CI・ID 367879129）: job `notify`。ジョブレベルの if で skip されるものが無い
+#   （ci-complete は if: always()）
+# - python-ci.yml（name: Python CI・ID 367890448）: job `notify-python`。ジョブは if なしで必ず動く
+# どちらも push は変更ファイルによらず必ず起動する（paths を付けない。Fandhe-AI/actions#227）。
+# Issue は workflow の ID ごとに 1 件で、片方の成功がもう片方の Issue を close しない。
+# ID は改名・作り直しで変わる。変わったら該当 job の `if` と `workflow-id` の両方を書き換える:
 #   gh api repos/Fandhe-AI/fandhe-edge-model/actions/workflows/ci.yml --jq '.id, .name, .path'
+#   gh api repos/Fandhe-AI/fandhe-edge-model/actions/workflows/python-ci.yml --jq '.id, .name, .path'
 
 name: main-red-notify
 
 on:
   workflow_run:
     # 監視する workflow の name（購読は名前で行われる）。照合は下の ID で行う
-    workflows: [CI]
+    workflows: [CI, Python CI]
     types: [completed]
     branches: [main]
 
@@ -58,3 +60,22 @@ jobs:
         with:
           workflow-id: '367879129'
           workflow-name: CI
+
+  notify-python:
+    # notify と同じ条件で、python-ci.yml の run に限る
+    if: >-
+      github.event.workflow_run.workflow_id == 367890448 &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: Fandhe-AI/actions/main-red-issue@latest
+        with:
+          workflow-id: '367890448'
+          workflow-name: Python CI

@@ -47,7 +47,7 @@ description: >
 - 必須チェックを含む workflow に **workflow 単位の `paths` / `paths-ignore` を `pull_request` へ付けない**
   （発火しないと pending のままマージ不能になる）。実行を減らしたいときは、ジョブ内の変更検知でステップを省略し、
   ジョブ自体は成功で終える（例: `python-ci.yml` の `scripts/ci-docs-only.sh`、`ci.yml` の Fandhe-AI/actions の `changed-paths`）。
-  `push`（main）は必須チェックが無いため `paths-ignore` を使ってよい（`ci.yml` が実施）
+  `push`（main）にも `paths` / `paths-ignore` を付けない（main への push は変更ファイルによらず全体を検査する。Fandhe-AI/actions#227）。省略するのは PR だけ
 - 現行の省略（いずれも `pull_request` の run だけ。ジョブ・check 名は変えず、ジョブは success で終える）
 
     | ジョブ | 判定 | 省略する step | 省略の対象のパス |
