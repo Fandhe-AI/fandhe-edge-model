@@ -120,7 +120,7 @@ main セッションはオーケストレーションに徹し、調査・実装
 | [security.md](.claude/rules/security.md) | 秘密情報・ガード層（REQ-39）・ローカル完結（REQ-38）・MCP・OWASP Top 10 |
 | [japanese-style.md](.claude/rules/japanese-style.md) | 日本語出力スタイル |
 | [conventional-commits.md](.claude/rules/conventional-commits.md) | Conventional Commits 詳細規約（type / 6 層に対応する scope 一覧） |
-| [code-comment-style.md](.claude/rules/code-comment-style.md) | コメント規約（役割・呼び出し文脈・層間契約・評価契約・スタブの将来仕様） |
+| [code-comment-style.md](.claude/rules/code-comment-style.md) | コメント規約（役割・契約・理由を短く。経緯は書かない） |
 | [out-of-scope-tracking.md](.claude/rules/out-of-scope-tracking.md) | スコープ外事項の Issue 追跡フロー |
 | [pr-scope.md](.claude/rules/pr-scope.md) | PR の大きさのやんわりした指針（目的・+300 行 / 1 時間の目安・同じ PR に入れる守りと後へ回せる守り・ルール変更の先行） |
 | [spec-reference.md](.claude/rules/spec-reference.md) | **リポ固有**: spec（SSOT）の参照・ID 併記・編集禁止・証拠種別の維持 |
