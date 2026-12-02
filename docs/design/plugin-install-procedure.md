@@ -34,11 +34,15 @@ spec の内容は要約であり、詳細は spec の各 REQ を参照する。
    - 広い許可（`Bash(*)`・`sh`・`fandhe-edge` 全体）は勧めない。
    - 書式は `Bash(<プラグインの絶対パス>/bin/fandhe-edge-judge *)`。`<プラグインの絶対パス>` は `CLAUDE_PLUGIN_ROOT` の値で、確認画面の「Yes, and don't ask again for:」に表示される。選ぶとプロジェクトの `.claude/settings.local.json` に保存される。
    - 2026-11-18 の実機確認（Claude Code 2.1.326・ローカルの clone を marketplace にした場合）で確定した。呼び出しは単体で、確認画面にも 1 つのコマンドとして出た。ルールを保存した後の呼び出しでは確認画面が出なかった。
-   - GitHub から追加した場合のプラグインの置き場所と、プラグインを更新したときにルールのパスが変わるかは未確認。
+   - GitHub から追加した場合（2026-12-02 の実機確認。v0.1.0）、プラグインは `<Claude Code の設定ディレクトリ>/plugins/cache/fandhe-edge-model/fandhe-edge/<版>` に版ごとの複製として置かれ、`CLAUDE_PLUGIN_ROOT` もそこを指す。`claude plugin list` には読み込み元（Read from:）が出ない。
+   - 確認画面の「Yes, and don't ask again for:」で保存されるルールは `Bash(<CLAUDE_PLUGIN_ROOT>/bin/fandhe-edge-judge *)`。パスに版が入るため、更新で版が変わればルールの取り直しが要る見込み（未確認）。
+   - `CLAUDE_PLUGIN_ROOT` に空白があるとき（設定ディレクトリが `~/Library/Application Support/...` の下など）、skill はパスを `"…"` で囲んで呼ぶが、確認画面で保存されるルールはクォートが無いため当たらず、毎回確認画面が出た。`Bash("<CLAUDE_PLUGIN_ROOT>/bin/fandhe-edge-judge" *)` と手で書くと当たった（確認画面なし・exit 0）。空白の無い `~/.claude` の下での挙動は未確認。
+   - `defaultMode` が `auto` だと確認画面が出ない。ルールを確かめるときは `claude --permission-mode default` で起動する。
 5. marketplace の追加とプラグインの導入
    - `claude plugin marketplace add Fandhe-AI/fandhe-edge-model`（ローカルの clone パスでも可）の後、`claude plugin install fandhe-edge@fandhe-edge-model`。対話では `/plugin` から同じ操作ができる。
    - コマンドの形は Claude Code の版で変わりうるため `claude plugin --help` で確かめる。
-   - 2026-11-16 の実機確認（Claude Code 2.1.325）では上の 2 コマンドで導入できた。ローカルの clone を marketplace にした場合、プラグインは clone 先のファイルをそのまま読み、タグでは固定されない（`CLAUDE_PLUGIN_ROOT` が clone 先を指す）。GitHub から追加した場合の固定のされ方は未確認。
+   - 2026-11-16 の実機確認（Claude Code 2.1.325）では上の 2 コマンドで導入できた。ローカルの clone を marketplace にした場合、プラグインは clone 先のファイルをそのまま読み、タグでは固定されない（`CLAUDE_PLUGIN_ROOT` が clone 先を指す）。GitHub から追加した場合は、タグではなく main の先頭の commit を取った（2026-12-02 の実機確認。取ったのは 19935de で、`plugin/` の中身は v0.1.0 と差が無かった）。版を固定したいときは、`plugin/` の中身が導入した CLI の版と合っているかを確かめる。
+   - `marketplace add` の取得は SSH の clone だった（同日の確認）。
    - プラグインの `bin/` は Bash ツールの PATH に載る（同日の確認。`command -v fandhe-edge-judge` で `plugin/bin/` のパスが出た）。
 6. 動作確認
    - skill `judge` 経由で判定が通り、JSON が返ること。
@@ -111,6 +115,26 @@ fandhe-edge の版（タグまたは commit）:
 項目 3（常駐の組の数 / pid 不変か）:
 項目 4（判定直後に残っていたか）:
 項目 5（env 有り exit / env 無し exit / idle 秒の反映）:
+```
+
+### 記録（2026-12-02）
+
+項目 1 を中心に行った。項目 2〜5 は行っていない。
+
+```text
+証拠種別: 実機
+実施日: 2026-12-02
+機種・OS: macOS
+Claude Code の版: 未記録
+fandhe-edge の版（タグまたは commit）: CLI は v0.1.0（868a904）、プラグインは main の 19935de（plugin/ は v0.1.0 と差なし）
+低電力モード: 未記録
+項目 0（許可ルールの書式・導入コマンド・PATH）: 第 2 節 4・5 に反映（GitHub から追加・空白を含むパスのルール）
+項目 1（exit・JSON 1 つか）: exit 0・stdout に JSON 1 つ（serve: delegated は stderr）。曖昧な入力では exit 12（abstain）になりうる
+項目 2（設定秒 / 通常終了の実測秒 / 強制終了の実測秒 / ソケット残り）: 未実施
+項目 3（常駐の組の数 / pid 不変か）: 未実施
+項目 4（判定直後に残っていたか）: 未実施
+項目 5（env 有り exit / env 無し exit / idle 秒の反映）: 未実施
+serve --stop: {"status":"stopped"}
 ```
 
 ### 後片付け
