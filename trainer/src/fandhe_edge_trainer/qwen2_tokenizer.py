@@ -1,13 +1,13 @@
 """Qwen2 系 `tokenizer.json`（byte-level BPE）の標準ライブラリのみの実装（学習ワーカー用）。
 
-REQ-41・TASK-41.5-2・#425。追加学習の種類 `qwen2_lora`（`kinds/qwen2_lora.py`）が、利用者が
+REQ-41・TASK-41.5-2。追加学習の種類 `qwen2_lora`（`kinds/qwen2_lora.py`）が、利用者が
 ローカルに置いたベースモデルの `tokenizer.json` を読み、文字列と token id を相互変換するために使う。
 `qwen2_model.load_base_model` が sha256 を照合した後のバイト列を `Qwen2Tokenizer.from_bytes` へ渡す
 （ファイルの読み込みと完全性検査は loader 側の責務）。通信・`transformers`・`tokenizers` に
 依存しない（REQ-38）。mlx も import しない。PoC-26 の `tools/poc26/qwen2_tokenizer.py` の移植で、
 BPE・正規化・分割の挙動は同一に保つ（Rust 推論ランタイムの tokenizer〔#594〕との golden 契約。
 `fixtures/poc26/tokenizer_golden.json`）。チャット形式の id 列の組み立て（`build_chat_ids`）は
-選択肢の採点（#427）で扱うため、ここには移していない。
+選択肢の採点で扱うため、ここには移していない。
 
 処理: NFC 正規化（normalizer が NFC のときだけ。null・キー無しなら行わない）
 -> 前処理の正規表現で Isolated 分割 -> 各 piece を UTF-8 バイト列の

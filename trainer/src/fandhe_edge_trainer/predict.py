@@ -4,10 +4,10 @@
 学習直後（同じプロセス内・メモリ上の `trained` を使う）に呼ぶ単一の入口。
 kind ごとの予測処理を 1 箇所で振り分け、kind の追加時に変更箇所を本モジュール
 だけに閉じる（`kinds/__init__.py::Kind` プロトコルには `predict` を含めない。
-オーナー判断で振り分け関数を 1 つにまとめる方針。issue #84 PR #238・選択肢 2）。
+オーナー判断で振り分け関数を 1 つにまとめる方針）。
 
 - `qwen2_lora`: 選択肢スコアリング（`kinds/qwen2_lora.py::predict_records`。各選択肢の条件付き
-  対数尤度の argmax を対応づけ (b) で解決。REQ-41・TASK-41.5-4・#427）。`autoregressive` と同じく
+  対数尤度の argmax を対応づけ (b) で解決。REQ-41・TASK-41.5-4）。`autoregressive` と同じく
   `scores` を除き、理由別の件数だけを stderr へ 1 行出す
 - `c1`・`c3`: 学習時の順伝播（`TfidfLogReg.__call__`・`ByteCNN.__call__`）の
   argmax（`kinds/c1.py::predict_labels`・`kinds/c3.py::predict_labels`）

@@ -1,7 +1,7 @@
-"""追加学習の種類 `qwen2_lora`（ベースモデル Qwen2 系＋LoRA）の学習（REQ-41・TASK-41.5-3・#426）。
+"""追加学習の種類 `qwen2_lora`（ベースモデル Qwen2 系＋LoRA）の学習（REQ-41・TASK-41.5-3）。
 
 学習ワーカーの選択口（`kinds/__init__.py::_registry`）から呼ばれる。利用者がローカルに置いた
-ベースモデル（`qwen2_model.load_base_model`・#425）に LoRA を付け、選択肢のラベル文字列を
+ベースモデル（`qwen2_model.load_base_model`）に LoRA を付け、選択肢のラベル文字列を
 chat template 形式で生成する損失で MLX 学習する。出力は選択肢の採点だけで、自由生成はしない
 （REQ-19b の対応づけ (b) と同じ考え方）。既定候補には入れず、利用者が明示したときだけ使う。
 
@@ -9,19 +9,19 @@ chat template 形式で生成する損失で MLX 学習する。出力は選択�
 
 - `base_model_dir`: `request.root` からの相対パス、または絶対パス（必須）。相対は `guard.confine` が
   `request.root` 配下へ閉じ込め、絶対（CLI の `train --base-model-dir` が cwd 配下へ閉じ込めて
-  正準化したもの。#628）は `guard.resolve_external_dir` が別の root として開く。どちらも `..`・
+  正準化したもの）は `guard.resolve_external_dir` が別の root として開く。どちらも `..`・
   symlink は拒否
 - `base_model_sha256`: {ファイル名: sha256}（必須。照合は `load_base_model`）
 - `base_model_name`: 来歴の名前（必須）。`base_model_license`・`base_model_origin`: 任意
 
 seed は Python・NumPy・MLX のそれぞれで明示的に設定する（バッチ順は seed 付き permutation、
 LoRA の初期化は `mx.random.key(seed)`）。時間予算に達したら打ち切らず `limit_exceeded`（20）
-で止める。予測は選択肢の条件付き対数尤度の採点（`predict_records`。#427。長さ正規化なし）で、
+で止める。予測は選択肢の条件付き対数尤度の採点（`predict_records`。長さ正規化なし）で、
 argmax を対応づけ (b)（`autoregressive.map_scores_to_choice`）で選択肢 ID に解決し、解決できない
 ものは `status:"error"`（判定不能）にする。ONNX の採点グラフと shard の書き出しは
-`qwen2_onnx.export_scoring_onnx`（#431）。`export_onnx`（Kind 契約）は `open_member` で shard と
+`qwen2_onnx.export_scoring_onnx`。`export_onnx`（Kind 契約）は `open_member` で shard と
 `tokenizer.json` を成果物ディレクトリへ作り、`artifact.json` へ足す追加欄（tokenizer・shard の
-sha256・選択肢表・ベースモデルの来歴）を返す（自己完結パッケージ。TASK-41.6-3・#432）。
+sha256・選択肢表・ベースモデルの来歴）を返す（自己完結パッケージ。TASK-41.6-3）。
 来歴の `base_model_name`（必須）・`base_model_license`・`base_model_origin`（任意。無ければ
 `null`。捏造しない）は種類固有の `config` で受ける。
 mlx は関数内で遅延 import する（選択口の import を軽く保つ）。

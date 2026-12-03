@@ -16,7 +16,7 @@ artifact.rs`）とフィールド名・型を揃える。本ワーカーは C3 �
 TASK-30.x）が、読み込み時にこの `onnx_sha256` を検証する契約は別途そちら側の
 責務とする（本モジュールはハッシュを記録するところまでを担う）。
 
-**自己完結パッケージ（`qwen2_lora`。REQ-41・TASK-41.6-3・#432）**: 成果物ディレクトリは
+**自己完結パッケージ（`qwen2_lora`。REQ-41・TASK-41.6-3）**: 成果物ディレクトリは
 `artifact.json`・`model.onnx`・外部データ shard（`weights-NNNNN.bin`）・`tokenizer.json`
 で、推論に必要なものがベースモデルのディレクトリ無しで揃う。`artifact.json` に追加欄
 （`input_representation: tokenizer`・`tokenizer_file`・`tokenizer_sha256`・`external_data`・

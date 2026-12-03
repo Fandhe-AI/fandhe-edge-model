@@ -130,7 +130,7 @@ def _validate_config(cfg: dict[str, Any]) -> None:
     unknown = set(cfg) - _CONFIG_FIELDS
     if unknown:
         # フィールド名はリクエスト JSON の全体サイズ上限まで利用者が自由に長く
-        # できるため、切り詰めてから埋め込む（P1-1）。
+        # できるため、切り詰めてから埋め込む。
         raise WorkerError(
             "invalid_config",
             f"unknown config fields: {truncate_list_for_message(sorted(unknown))}",
@@ -209,7 +209,7 @@ def _batchify(id_lists: list[list[int]]) -> tuple[mx.array, mx.array]:
     """可変長のトークン列を 0 パディングして (ids, mask) のバッチへ変換する。
 
     `C3Kind.train` の学習ループ自体はこの関数を使わない（`_encode_examples` が
-    あらかじめ確保した配列から直接スライスする。P0-1）。任意の可変長トークン列を
+    あらかじめ確保した配列から直接スライスする）。任意の可変長トークン列を
     まとめてバッチ化したいテスト（`tests/test_c3_mlx_onnx_parity.py` 等）向けに
     残してある小さなユーティリティ。
     """
@@ -236,7 +236,7 @@ def _encode_texts(
     """入力本文の列を、あらかじめ確保した numpy int32 配列へ行ごとにエンコードする
     （学習データ・学習直後の validation 予測〔`predict_labels`〕で共有する）。
 
-    P0-1: Python のリストのリスト（`[[encode_bytes(...)], ...]`）として全件を
+    Python のリストのリスト（`[[encode_bytes(...)], ...]`）として全件を
     保持すると、呼び出し前の `budget_mod.check_total_tokens` による見積もり
     検査を経ずに、examples 件数 × max_bytes に比例したメモリを確保してしまう。
     ここでは検査済みの上限に収まるサイズの配列を 1 回だけ確保し（`np.zeros`）、
@@ -265,7 +265,7 @@ def _encode_texts(
 
 def _c3_param_count(n_classes: int, emb: int, filters: int, widths: tuple[int, ...]) -> int:
     """`ByteCNN(n_classes, emb, filters, widths, dropout)` のパラメータ総数を、
-    モデルを実際に構築せずに解析的に求める（P0-2: サイズ超過のモデルを
+    モデルを実際に構築せずに解析的に求める（サイズ超過のモデルを
     構築する前に拒否するため）。
 
     内訳: `embed`（`_N_TOKENS × emb`）・各 `convs[i]`（重み `filters × k × emb`
@@ -286,7 +286,7 @@ class C3TrainedModel:
     `config`・`label_order`・`max_bytes` は `kinds/__init__.py::TrainedModel`
     プロトコルが宣言する共通フィールド（`cli.py::run_train` が種類非依存で読む）。
     `resource_budget` は学習ループで使ったものと同じインスタンスを持ち回り、
-    ONNX 書き出し（`export_onnx`）でも 1 回だけ資源上限を検査する（P0-B。
+    ONNX 書き出し（`export_onnx`）でも 1 回だけ資源上限を検査する（
     書き出し自体は学習ほど長時間・大量のメモリを使わないが、念のため検査する）。
     """
 
@@ -309,7 +309,7 @@ class C3Kind:
         resource_budget: budget_mod.ResourceBudget,
     ) -> C3TrainedModel:
         """呼び出し元（`cli.py`）が生成した `resource_budget` をそのまま使う
-        （P0-1: 学習データの読み込み・学習・書き出しを 1 つの予算として扱う。
+        （学習データの読み込み・学習・書き出しを 1 つの予算として扱う。
         ここで新しい `ResourceBudget` を作らない）。
         """
         cfg = {**DEFAULT_CONFIG, **request.config}
@@ -322,13 +322,13 @@ class C3Kind:
         epochs = int(cfg["epochs"])
         emb = int(cfg["emb"])
         filters = int(cfg["filters"])
-        # P0-2: モデルを実際に構築する前に、パラメータ数から見積もったサイズが
+        # モデルを実際に構築する前に、パラメータ数から見積もったサイズが
         # 上限（REQ-30 の配布パッケージ容量目安 40MB を準用）を超えないか検査する。
         budget_mod.check_model_bytes(_c3_param_count(n_classes, emb, filters, widths))
-        # P0-B: 学習開始前に総ステップ数（examples 件数 × epochs）の見積もりで
+        # 学習開始前に総ステップ数（examples 件数 × epochs）の見積もりで
         # 上限を検査する（REQ-39。1 ステップも回さずに reject できる）。
         budget_mod.check_sample_steps(len(examples), epochs)
-        # P0-1: エンコード前に総トークン数（examples 件数 × max_bytes）の見積もりで
+        # エンコード前に総トークン数（examples 件数 × max_bytes）の見積もりで
         # 上限を検査する（Python のリストのリストとして無検査のまま確保しない）。
         budget_mod.check_total_tokens(len(examples), request.max_bytes)
 
@@ -342,7 +342,7 @@ class C3Kind:
 
         opt = optim.AdamW(learning_rate=cfg["lr"], weight_decay=cfg["weight_decay"])
 
-        # P0-1: あらかじめ確保した numpy 配列へエンコードする（Python のリストの
+        # あらかじめ確保した numpy 配列へエンコードする（Python のリストの
         # リストにしない）。行の並びは examples の順序のまま（決定性テスト・
         # rng.permutation の対象インデックスの意味を変えない）。
         ids_arr = _encode_examples(examples, request.max_bytes, resource_budget)
@@ -379,7 +379,7 @@ class C3Kind:
                         "training loss became non-finite",
                         ExitCode.PENDING,
                     )
-                # P0-B: 壁時計・RSS（device="gpu" なら MLX active memory も）を
+                # 壁時計・RSS（device="gpu" なら MLX active memory も）を
                 # バッチごとに検査する（REQ-39。budget.py::ResourceBudget 参照）。
                 resource_budget.check()
         model.eval()
@@ -455,7 +455,7 @@ def _i64(arr: np.ndarray, name: str) -> TensorProto:
 
 
 def _export_c3_onnx(trained: C3TrainedModel, out: IO[bytes]) -> None:
-    # P0-2: 書き出しの各段（テンソル抽出・グラフ構築・検証・保存）の間で
+    # 書き出しの各段（テンソル抽出・グラフ構築・検証・保存）の間で
     # 資源上限（REQ-39）を検査する。`resource_budget` は学習ループと同じ
     # インスタンス（`C3Kind.export_onnx` が渡す）で、無い場合は検査をスキップする
     # （テスト等で `resource_budget=None` の `C3TrainedModel` を直接構築した場合）。

@@ -1,7 +1,7 @@
-"""`qwen2_lora` の LoRA 統合済み重みを ONNX の採点グラフとして書き出す（REQ-41・#431）。
+"""`qwen2_lora` の LoRA 統合済み重みを ONNX の採点グラフとして書き出す（REQ-41）。
 
-学習ワーカーの `Qwen2LoraKind` 側（#432 が CLI の `_worker` へ接続する）から呼ばれる。出力は
-`docs/design/qwen2-scoring-onnx-ops.md`（#415。演算一覧が唯一の正）の範囲に収めた opset 13・IR 8 の
+学習ワーカーの `Qwen2LoraKind` 側から呼ばれる。出力は
+`docs/design/qwen2-scoring-onnx-ops.md`（演算一覧が唯一の正）の範囲に収めた opset 13・IR 8 の
 グラフで、入出力契約は `ids: INT64 [N,T]` → `probs: FLOAT [N,K]`（N は常に 1）。選択肢の
 採点（ラベル token 列＋`<|im_end|>` の対数尤度の合計 → 選択肢間 softmax。`kinds/qwen2_lora.py` の
 `score_chunk` と同じ）はグラフの中で行い、共通 prefix は 1 回だけ forward して各層の K/V を
@@ -10,15 +10,15 @@
 全部と自分の祖先だけを見て、RoPE の位置は T＋深さ）、lm_head は root と層を通した全行、
 各選択肢の対数尤度は経路上のノード（葉を含む）の対数確率の和にする。葉（選択肢の終端）は
 層の出力がどこにも使われないので通さず、葉の対数確率は親の行の lm_head から拾う
-（REQ-41・#684）。
+（REQ-41）。
 system 区間（`ids` の先頭 P 個。入力に依らず不変）の K/V は書き出し時に numpy（f32）で求めて
-f32 の initializer として同梱し、グラフは `ids[:, P:]` だけを forward する（REQ-41・#634）。
+f32 の initializer として同梱し、グラフは `ids[:, P:]` だけを forward する（REQ-41）。
 グラフ入力は従来どおり全体の `ids` で、`ids[:P]` は読み捨てる（system 区間の一致は呼び出し側が
 `Qwen2Tokenizer.system_turn_ids` で保証する）。
 
 重みは 1 テンソルずつ `W' = W + scale * (A @ B).T`（f32）で統合して bf16（RNE）にし、閾値以上は
 外部データの shard（`weights-NNNNN.bin`）へ逐次書く。全量を同時には持たない。shard 名・
-sha256 の記録（artifact.json）は `Qwen2LoraKind.export_onnx`（#432）、範囲外構成の除外理由の
+sha256 の記録（artifact.json）は `Qwen2LoraKind.export_onnx`、範囲外構成の除外理由の
 記録は #433、Rust ランタイムとの全件一致は #434 の担当で、本モジュールは model.onnx と
 shard を呼び出し側のストリームへ書くだけ。
 経路は扱わない（書き込み先は `out` と `open_shard` が返すストリームのみ）。通信しない（REQ-38）。

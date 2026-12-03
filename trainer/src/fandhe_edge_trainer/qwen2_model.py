@@ -1,9 +1,9 @@
 """Qwen2 系ベースモデル（config・safetensors・tokenizer）の安全な読み込みと forward（MLX）。
 
-REQ-41・REQ-39・TASK-41.5-2・#425。追加学習の種類 `qwen2_lora`（`kinds/qwen2_lora.py`）が、
+REQ-41・REQ-39・TASK-41.5-2。追加学習の種類 `qwen2_lora`（`kinds/qwen2_lora.py`）が、
 利用者がローカルに置いたベースモデルを読むための入口 `load_base_model` と、選択肢採点用の
-logits `[B, L, vocab]` を返す `Qwen2Model` を提供する。LoRA の付与と学習は #426、選択肢の採点は
-#427 が本モジュールの上に載せる。PoC-26 の `tools/poc26/qwen2_model.py` から読み込みと forward
+logits `[B, L, vocab]` を返す `Qwen2Model` を提供する。LoRA の付与と学習・選択肢の採点は
+本モジュールの上に載せる。PoC-26 の `tools/poc26/qwen2_model.py` から読み込みと forward
 だけを移植したもの（PoC は証跡として残す）。推論ランタイム・配布パッケージには入らない（REQ-32）。
 通信しない・重みを自動取得しない（REQ-38）。mlx はこのモジュールの import 時に読み込むため、
 選択口（`kinds/__init__.py`）からは遅延 import のまま呼ぶこと。

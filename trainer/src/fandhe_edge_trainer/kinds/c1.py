@@ -234,7 +234,7 @@ class _Vocabulary:
 #: 変わっても結合キーの意味がぶれない。
 _COMBINE_BASE = 257**MAX_C1_NGRAM
 
-# セキュリティ監査 P2-2: 結合キー（`n * _COMBINE_BASE + key`）が int64 の範囲へ
+# 結合キー（`n * _COMBINE_BASE + key`）が int64 の範囲へ
 # 収まることをモジュール読み込み時に検査する（`assert` は `-O` 実行で無効化
 # されうるため使わない。明示的な `if` + `raise` にする）。最大の結合キーは
 # `n=MAX_C1_NGRAM`・`key=_COMBINE_BASE-1` のときの
@@ -267,7 +267,7 @@ def _build_vocabulary(
     既存の集計と `np.unique(..., return_inverse=True)` で再マージする形で
     行い、相異なる `(n, key)` の対 1 つごとに Python の辞書操作を挟まない。
 
-    メモリの最悪値の見積もり（セキュリティ監査 P2-1: チャンクサイズを固定値
+    メモリの最悪値の見積もり（チャンクサイズを固定値
     にせず、1 チャンクの一時配列サイズが確保前に見積もった上限を超えないよう
     動的に決める）: 1 文書あたりの候補 n-gram 数（窓の総数）は `ids_arr` の
     実際の列幅 `max_len`（`request.max_bytes` 以下）を用いて
@@ -374,7 +374,7 @@ def _build_sparse_features(
     列インデックスの検索は `n` ごとに語彙をソート済み配列として保持し
     `np.searchsorted` で行う（Python dict のループを避ける。C3 の
     `_encode_examples` と同様、あらかじめ確保した固定幅の配列へ行ごとに
-    書き込む設計〔P0-1〕を踏襲する）。
+    書き込む設計を踏襲する）。
     """
     group_keys: dict[int, np.ndarray] = {}
     group_col_start: dict[int, int] = {}
@@ -463,7 +463,7 @@ def _encode_texts(
     """入力本文の列を固定幅 int32 配列へエンコードし、各行の実長も返す
     （学習データ・学習直後の validation 予測〔`predict_labels`〕で共有する）。
 
-    C3 の `_encode_examples`（P0-1: あらかじめ確保した配列へ行ごとに書き込む
+    C3 の `_encode_examples`（あらかじめ確保した配列へ行ごとに書き込む
     設計）と同じ理由・同じパターン。C1 は詰め物より前の実長（`doc_lens`）を
     語彙構築・特徴量抽出（`_build_vocabulary`・`_build_sparse_features`）で
     直接使うため、C3 の `_encode_examples` を再利用せずここで独立に持つ
@@ -562,10 +562,10 @@ class C1Kind:
         n_classes = len(label_order)
         n_examples = len(examples)
 
-        # P0-B: 学習開始前に総ステップ数（examples 件数 x epochs）の見積もりで
+        # 学習開始前に総ステップ数（examples 件数 x epochs）の見積もりで
         # 上限を検査する（REQ-39。C3 と同じ理由・同じ呼び出し順）。
         budget_mod.check_sample_steps(n_examples, epochs)
-        # P0-1: エンコード前に総トークン数（examples 件数 x max_bytes）の見積もりで
+        # エンコード前に総トークン数（examples 件数 x max_bytes）の見積もりで
         # 上限を検査する。
         budget_mod.check_total_tokens(n_examples, request.max_bytes)
 
@@ -580,12 +580,12 @@ class C1Kind:
         n_features = vocab.ns.shape[0]
 
         # 語彙構築直後（モデルサイズが確定した時点）でモデルサイズの上限を検査する
-        # （P0-2 の考え方の準用。`ByteCNN` を構築する前に検査する C3 と同じ順序）。
+        # （`ByteCNN` を構築する前に検査する C3 と同じ順序）。
         pool_len = int(np.sum(vocab.ns))  # 各語彙エントリが pool へ n 要素ずつ書き込む
         budget_mod.check_model_bytes(_c1_model_bytes_estimate(pool_len, n_features, n_classes))
 
         # 疎特徴量を固定幅へ詰め物する前に、確保する配列の総要素数を検査する
-        # （P0-1 の考え方の準用。文書 1 件あたりの上限 nnz は「各 n の窓の数の和」
+        # （文書 1 件あたりの上限 nnz は「各 n の窓の数の和」
         # で頭打ちにできる: doc_len 以下 x n の種類数）。
         max_nnz = min(n_features, request.max_bytes * (ngram_max - ngram_min + 1))
         max_nnz = max(max_nnz, 1)
@@ -597,7 +597,7 @@ class C1Kind:
                 f"{MAX_C1_SPARSE_ELEMENTS} (examples x max_nnz)",
                 ExitCode.LIMIT_EXCEEDED,
             )
-        # セキュリティ監査 P0: ミニバッチのフォワード（`TfidfLogReg.__call__` の
+        # ミニバッチのフォワード（`TfidfLogReg.__call__` の
         # `mx.take` による gather `(B, nnz, K)` とそれに続く要素積）が確保する
         # 要素数を、実際に 1 バッチも確保する前に見積もって検査する。
         # `MAX_C1_SPARSE_ELEMENTS`（学習データ全体の疎表現）を満たしていても、
@@ -619,7 +619,7 @@ class C1Kind:
         for ex in examples:
             label_idx = label_id.get(ex.label)
             if label_idx is None:
-                # P2-3: `label_id[ex.label]` の素の KeyError は exit 70
+                # `label_id[ex.label]` の素の KeyError は exit 70
                 # （runtime_error）に化けてしまう。呼び出し元（`contract.
                 # load_train_examples`）は通常ここで既に弾いているはずだが、
                 # 本関数はその前提に頼らず、データ由来の不整合として
@@ -664,7 +664,7 @@ class C1Kind:
             for start in range(0, len(order), batch_size):
                 batch_idx = order[start : start + batch_size]
                 batch_val = val_arr[batch_idx]
-                # セキュリティ監査 P0(b): fail-closed の上限（`MAX_C1_BATCH_ELEMENTS`）
+                # fail-closed の上限（`MAX_C1_BATCH_ELEMENTS`）
                 # は最悪ケース（`max_nnz` 全体）で検査済みだが、実際のミニバッチ
                 # 内で使われている列数（詰め物でない実データの nnz）は多くの
                 # 場合それより小さい。詰め物は常に `val=0.0`（`_build_sparse_features`
