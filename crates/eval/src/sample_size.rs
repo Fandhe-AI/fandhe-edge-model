@@ -1,41 +1,21 @@
-//! McNemar 検定で下限基準（majority）との差を検出するための必要評価件数の
-//! 事前計算（Connor 1987 のサンプルサイズ公式）。
+//! McNemar 検定で下限基準（majority）との差を検出するための必要評価件数の事前計算（Connor 1987 の公式）。
 //!
-//! [`crate::significance`]（下限基準に対する有意性判定。REQ-25・
-//! TASK-25.1-2・issue #65）は、評価件数が [`crate::significance::RequiredSampleSize`]
-//! 未満なら判定を実行せず「判定不能」を返す分岐をすでに実装している
-//! （PR #219）。本モジュールはその `RequiredSampleSize` を、検出力（power）・
-//! 有意水準（α）・検出したい候補の正解率の差から事前に算出する関数を提供する
-//! （REQ-25 異常系・TASK-25.2・issue #66）。[`mcnemar_sample_size_estimate`]
-//! は PoC-10 `03-poc/scratch-classifier/scripts/required_n_mcnemar.py` の
-//! 計算手順（Connor 1987 の正規近似）を Rust（std のみ）へ移植したもの。
-//! ただし [`required_sample_size_mcnemar`] は、この正規近似の `ceil(n)` を
-//! そのまま採用するのではなく、評価データ総件数を仮定した両側正確検定の
-//! 実際の検出力（[`power_given_total_n`]）で引き上げた値を返す（PR #230
-//! レビュー指摘・P0: 正規近似だけでは実際に使う正確検定の検出力を
-//! 保証できなかったため）。[`McNemarSampleSizeAssumption::new`] は
-//! `alpha <= `[`crate::significance::SIGNIFICANCE_ALPHA`]（実際に
-//! [`crate::significance::judge`] が使う固定の有意水準）を要求する（同じく
-//! PR #230 レビュー指摘・P0: 算出時に緩い α を仮定すると、実際の判定の
-//! 厳しい α では目標検出力を満たせない必要件数を返しかねないため）。
+//! [`crate::significance`]（REQ-25・TASK-25.1-2）は評価件数が [`crate::significance::RequiredSampleSize`]
+//! 未満なら「判定不能」を返す。本モジュールはその値を、検出力（power）・有意水準（α）・検出したい候補の正解率の
+//! 差から事前に算出する（REQ-25 異常系・TASK-25.2）。[`mcnemar_sample_size_estimate`] は PoC-10
+//! `required_n_mcnemar.py` の手順（Connor 1987 の正規近似）を Rust（std のみ）へ移植したもの。
+//! [`required_sample_size_mcnemar`] は正規近似の `ceil(n)` をそのまま採らず、評価データ総件数を仮定した両側
+//! 正確検定の実際の検出力（[`power_given_total_n`]）で引き上げた値を返す（正規近似では正確検定の検出力を保証できない）。
+//! [`McNemarSampleSizeAssumption::new`] は `alpha <= `[`crate::significance::SIGNIFICANCE_ALPHA`] を要求する
+//! （緩い α で見積もると、実際の判定の厳しい α では目標検出力を満たせない件数を返しかねない）。
 //!
-//! 呼び出し文脈は、CLI の `evaluate` 工程（`stages::baseline`。#339）が、定義の
-//! `baseline_comparison`（事前登録した仮定）の `p_b`・`p_c` と α・power から
-//! 必要件数を求め、[`crate::significance::judge`]・
-//! [`crate::significance::compare_with_baseline`] へ渡す。仮定値は定義ファイルから受け取り、
-//! CLI 引数からは受け取らない。
+//! 呼び出し文脈: CLI の `evaluate` 工程（`stages::baseline`）が、定義の `baseline_comparison`（事前登録した仮定）の
+//! `p_b`・`p_c` と α・power から必要件数を求め、[`crate::significance::judge`]・
+//! [`crate::significance::compare_with_baseline`] へ渡す。仮定値は定義ファイルから受け取り、CLI 引数からは受け取らない。
 //!
-//! # 対象外（本 issue の範囲外）
-//!
-//! - Holm 補正（複数候補比較。REQ-26）は実装しない。ただし `alpha` を
-//!   引数として受け取る設計にしているため、呼び出し側が Holm 補正後の
-//!   最厳段の α（`α / m`）を渡して必要件数を求めることができる
-//!   （TASK-25.3 で利用する想定）
-//! - 仮定値（`p_b`・`p_c`・`alpha`・`power`）に既定値は持たせない
-//!   （[`crate::significance::RequiredSampleSize`] が既定値を持たない
-//!   2026-09-28 オーナー承認の設計と揃える）。呼び出し側が必ず明示的に
-//!   決めた値を渡す
-//! - JSON 入出力・ファイル I/O・CLI 統合は行わない
+//! 範囲外: Holm 補正（REQ-26）は実装しない（`alpha` を引数にするため、呼び出し側が最厳段の α〔`α / m`〕を渡せる。
+//! TASK-25.3）。仮定値に既定値は持たせず（[`crate::significance::RequiredSampleSize`] も既定値を持たない 2026-09-28
+//! オーナー承認の設計と揃える）、JSON 入出力・ファイル I/O・CLI 統合は行わない。
 
 use crate::significance::{MAX_EVAL_RECORDS, RequiredSampleSize, SIGNIFICANCE_ALPHA};
 
@@ -59,7 +39,7 @@ pub enum SampleSizeError {
     /// （開区間 `(0, 1)`）を満たせない。構築時点でこの矛盾を検出し、
     /// [`mcnemar_sample_size_estimate`] の呼び出し時になって初めて
     /// `QuantileOutOfDomain` が返る（公開 API の入力契約と計算結果が
-    /// 食い違う）事態を防ぐ（P1・PR #230 レビュー指摘）。
+    /// 食い違う）事態を防ぐ。
     AlphaTooSmallForQuantile,
     /// `alpha` が `(0, 1)` の範囲内だが、[`crate::significance::SIGNIFICANCE_ALPHA`]
     /// （実際に [`crate::significance::judge`] が使う両側有意水準。固定値
@@ -71,7 +51,7 @@ pub enum SampleSizeError {
     /// 「有意性・指標」〕・REQ-24〜26）。`alpha > SIGNIFICANCE_ALPHA` を
     /// 許すと、算出時の α（緩い）で見積もった必要件数では実際の判定
     /// （厳しい `SIGNIFICANCE_ALPHA`）で目標検出力を満たせない事態が起こる
-    /// （PR #230 レビュー指摘・P0。`p_b=1, p_c=0, alpha=0.9, power=0.8` では
+    /// （例: `p_b=1, p_c=0, alpha=0.9, power=0.8` では
     /// 必要件数 2 と算出されるが、2 件の両側正確検定の p 値は 0.5 で
     /// `SIGNIFICANCE_ALPHA=0.05` の下では有意にならない）。
     /// `alpha <= SIGNIFICANCE_ALPHA`（Holm 補正後の最厳段の α 等、より
@@ -129,7 +109,7 @@ pub enum SampleSizeError {
     /// を繰り返す全体の反復回数は `N_final` に対しておおむね `O(N_final^2)`
     /// になりうる（[`EXACT_POWER_SEARCH_MAX_N`] は総件数のみを制限しており、
     /// この累積反復回数を制限しないため、上限付近では `O(N_final^2)`
-    /// ≈ 2 億回規模に達しうる。PR #230 レビュー指摘・P1）。
+    /// ≈ 2 億回規模に達しうる）。
     /// [`EXACT_POWER_SEARCH_MAX_STEPS`] はこの累積反復回数そのものに実効
     /// 上限を設け、fail-closed に拒否する（`ExceedsExactSearchLimit` とは
     /// 独立した計算量上限で、総件数が [`EXACT_POWER_SEARCH_MAX_N`] 未満の
@@ -245,8 +225,7 @@ impl McNemarSampleSizeAssumption {
     /// 4. `alpha <= `[`SIGNIFICANCE_ALPHA`]`（0.05）`。実際の判定
     ///    （[`crate::significance::judge`]）が使う有意水準を超える α で
     ///    算出した必要件数は実際の検出力を保証しない
-    ///    （[`SampleSizeError::AlphaExceedsSignificanceThreshold`] 参照。
-    ///    PR #230 レビュー指摘・P0）
+    ///    （[`SampleSizeError::AlphaExceedsSignificanceThreshold`] 参照）
     /// 5. `p_c >= 0`
     /// 6. `p_b > p_c`（候補が下限基準を上回る方向の差 `d = p_b - p_c > 0` を
     ///    検出する前提。`d <= 0` では検出力の計算が意味を持たない）
@@ -277,7 +256,7 @@ impl McNemarSampleSizeAssumption {
         if alpha > SIGNIFICANCE_ALPHA {
             // 算出に使う α は実際の判定（`significance::judge`）が使う
             // `SIGNIFICANCE_ALPHA` を上回ってはならない（フィールドの
-            // ドキュメント参照。PR #230 レビュー指摘・P0）。
+            // ドキュメント参照）。
             return Err(SampleSizeError::AlphaExceedsSignificanceThreshold);
         }
         if !(power > 0.0 && power < 1.0) {
@@ -519,9 +498,8 @@ pub fn mcnemar_sample_size_estimate(
 /// 素朴に `exponent * log_base` を計算すると `0.0 * f64::NEG_INFINITY` が
 /// `NaN` になってしまう。`p_c = 0`（`theta = p_b / (p_b + p_c) = 1.0` と
 /// なり `ln(1 - theta) = -∞`）等、確率が厳密に 0 になる境界的な仮定で
-/// 対数尤度の項を計算する際に必要になる（PR #230 レビュー指摘・P0の
-/// 修正で判明した境界ケース。`p_b=0.95, p_c=0`・`p_b=1.0, p_c=0` の
-/// いずれも該当する）。
+/// 対数尤度の項を計算する際に必要になる（`p_b=0.95, p_c=0`・`p_b=1.0, p_c=0`
+/// のいずれも該当する）。
 fn ln_pow(exponent: f64, log_base: f64) -> f64 {
     if exponent == 0.0 {
         0.0
@@ -530,41 +508,22 @@ fn ln_pow(exponent: f64, log_base: f64) -> f64 {
     }
 }
 
-/// 不一致ペア数 `n` が与えられたときの、両側正確検定の条件付き検出力
-/// （power）を計算する。
+/// 不一致ペア数 `n` が与えられたときの、両側正確検定の条件付き検出力（power）を計算する。
 ///
-/// 対立仮説の下では、各不一致ペアが独立に確率
-/// `theta = p_b / (p_b + p_c)` で候補のみ正解（McNemar の `b` 側）になると
-/// 仮定する。つまり `n` 件の不一致ペアのうち候補favor件数
-/// `B ~ Binomial(n, theta)`、`C = n - B`。[`crate::significance::judge`]
-/// が「候補が有意に優れる」と判定するのは `b > c` かつ両側 p 値が `alpha`
-/// 未満のときだけであり、`b < c`（下限基準が有意に優れる）は判定不能でも
-/// 合格でもない別の結果のため、本関数の検出力には数えない。
+/// 対立仮説の下で各不一致ペアは独立に確率 `theta = p_b / (p_b + p_c)` で候補のみ正解（McNemar の `b` 側）に
+/// なると仮定する（`B ~ Binomial(n, theta)`、`C = n - B`）。[`crate::significance::judge`] が「候補が有意に
+/// 優れる」と判定するのは `b > c` かつ両側 p 値が `alpha` 未満のときだけで、`b < c` は検出力に数えない。
 ///
-/// 棄却域（`b > c` 方向）は [`crate::mcnemar::mcnemar_exact_two_sided`] と
-/// 同じ規則（帰無分布 `Binomial(n, 0.5)` の下で両側 p 値が `alpha` 未満）
-/// で決まる。`p_two_sided(b, n-b) = min(1, 2 * F(k; n, 0.5))`
-/// （`k = min(b, n-b)`、`F` は帰無分布の CDF）という関係を使い、
-/// `k = 0, 1, ...` と増やしながら `F(k)` を対数空間で逐次計算する
-/// （二項係数の対数を差分更新する手法は [`crate::mcnemar`] の内部関数と
-/// 同じ）。`F(k) < alpha / 2` を満たす間だけ、`b = n - k > c = k` 側
-/// （`k == n - k` のとき `b == c` となり `b > c` を満たさないため除外する）
-/// の `theta` 下の二項確率を足し込み、条件を外れた時点で打ち切る（`p` は
-/// `k` について単調非減少なので、それ以降は棄却域に入らない）。
+/// 棄却域は [`crate::mcnemar::mcnemar_exact_two_sided`] と同じ規則。`p_two_sided(b, n-b) = min(1, 2 * F(k; n, 0.5))`
+/// （`k = min(b, n-b)`）を使い、`k = 0, 1, ...` と増やしながら `F(k)` を対数空間で逐次計算し（二項係数の対数の
+/// 差分更新は [`crate::mcnemar`] の内部関数と同じ）、`F(k) < alpha / 2` の間だけ `b = n - k > c = k` 側
+/// （`k == n - k` は `b == c` で除外）の `theta` 下の二項確率を足し込む（`p` は `k` について単調非減少なので、
+/// 条件を外れた時点で打ち切る）。
 ///
-/// `F(0) = 2^-n` は `n` が大きいとアンダーフローして `0.0` になりうるが、
-/// これは意図した挙動である。`k` が棄却域の境界（`alpha` に応じた
-/// 有意水準の閾値。おおむね `n/2` から `O(sqrt(n))` 離れた位置）に近づく
-/// までの小さい `k` での過小評価は、その `k` の真の寄与が実際に無視できる
-/// 大きさであることに対応するため、最終的な検出力の値を歪めない
-/// （[`crate::mcnemar`] の「アンダーフロー」節と同じ考え方）。
-///
-/// この検出力は「不一致ペアが厳密に `n` 件」という条件の下でのものであり
-/// （`n` に依存しない）、評価データ総件数 `N` を仮定したときの検出力は
-/// [`power_given_total_n`] が本関数を `N` に依存する形で加重平均する。
-///
-/// 計算量は棄却域の大きさ（`k <= n/2` 件）に比例する `O(n)` で、`Vec` 等の
-/// 確保はしない。
+/// `F(0) = 2^-n` は `n` が大きいとアンダーフローして `0.0` になりうるが意図した挙動で、棄却域の境界から離れた
+/// 小さい `k` の過小評価は真の寄与が無視できる大きさに対応するため検出力を歪めない（[`crate::mcnemar`] の
+/// 冒頭の「アンダーフロー」項と同じ）。この検出力は不一致ペアが厳密に `n` 件という条件付きのもので、総件数 `N` を
+/// 仮定した検出力は [`power_given_total_n`] が加重平均する。計算量は `O(n)` で `Vec` 等の確保はしない。
 fn exact_test_power(n: u64, theta: f64, alpha: f64) -> Result<f64, SampleSizeError> {
     if n == 0 {
         // `crate::mcnemar` の規約により n=0 では p_two_sided は常に 1.0
@@ -631,46 +590,23 @@ fn exact_test_power(n: u64, theta: f64, alpha: f64) -> Result<f64, SampleSizeErr
     Ok(power.min(1.0))
 }
 
-/// 評価データ総件数 `total_n` を仮定したときの、両側正確検定の実際の
-/// 検出力（power）を計算する。
+/// 評価データ総件数 `total_n` を仮定したときの、両側正確検定の実際の検出力（power）を計算する。
 ///
-/// [`RequiredSampleSize`]・[`crate::significance::judge`] が扱う「件数」は
-/// 不一致ペア数ではなく評価データの**総件数**（`both_correct` 行も含む）
-/// である（`crates/eval/tests/required_sample_size.rs`
-/// `undeterminable_when_evaluated_count_is_one_below_required` 等が
-/// `total` として組み立てる件数と同じ）。したがって
-/// [`mcnemar_sample_size_estimate`]（Connor 式）が返す `n` も総件数を
-/// 指しており、[`exact_test_power`]（不一致ペア数が固定で `n` 件という
-/// 条件付き検出力）をそのまま総件数の検出力として使うのは誤り
-/// （PR #230 レビュー指摘・P0 の修正過程で判明。修正前の実装が
-/// `exact_test_power` を総件数にそのまま適用していたところ、
-/// `p_b=0.15, p_c=0.05` のような通常のケースで検出力が常に 1 に近い
-/// 誤った値になっていた）。
+/// [`RequiredSampleSize`]・[`crate::significance::judge`] が扱う「件数」は不一致ペア数ではなく評価データの
+/// **総件数**（`both_correct` 行も含む）で、[`mcnemar_sample_size_estimate`]（Connor 式）が返す `n` も総件数を
+/// 指す。そのため [`exact_test_power`]（不一致ペア数が固定で `n` 件という条件付き検出力）を総件数の検出力として
+/// そのまま使うのは誤り（`p_b=0.15, p_c=0.05` のような通常のケースで検出力が常に 1 に近くなる）。
 ///
-/// 正しくは、評価データ総件数 `total_n` 件のうち不一致ペア数
-/// `D ~ Binomial(total_n, p_b + p_c)`（各件が独立に確率 `p_b + p_c` で
-/// 不一致になると仮定）であり、`D = d` が与えられたときの候補favor件数の
-/// 条件付き分布は多項分布の性質により `Binomial(d, theta)`
-/// （`theta = p_b / (p_b + p_c)`）になる。両側正確検定は `D` の実現値
-/// だけから決まる（[`crate::mcnemar::mcnemar_exact_two_sided`] は `b`・`c`
-/// しか見ない）ため、総件数 `total_n` での検出力は `D` の周辺分布で
-/// [`exact_test_power`] を加重平均した値になる:
+/// 正しくは、不一致ペア数 `D ~ Binomial(total_n, p_b + p_c)` とし、`D = d` のときの候補のみ正解の件数は
+/// `Binomial(d, theta)`（`theta = p_b / (p_b + p_c)`）になる。両側正確検定は `b`・`c` だけから決まるため、
+/// [`exact_test_power`] を `D` の周辺分布で加重平均する:
 ///
 /// `power(total_n) = Σ_{d=0}^{total_n} P(D=d; total_n, p_b+p_c) * exact_test_power(d, theta, alpha)`
 ///
-/// `cond_power` は呼び出し側が [`exact_test_power`] で事前計算した、
-/// 添字 `d` が条件付き検出力 `exact_test_power(d, theta, alpha)` に対応する
-/// キャッシュ（長さ `total_n + 1` 以上。複数の `total_n` にまたがって
-/// 再利用でき、二重計算を避ける。[`required_sample_size_mcnemar`] 参照）。
-///
-/// `D` の pmf（`Binomial(total_n, q)`。`q = p_b + p_c`）は対数空間で
-/// 逐次計算する。`q == 1.0`（`p_b + p_c == 1.0` ちょうど。
-/// [`McNemarSampleSizeAssumption::new`] が許容する境界値）では
-/// `ln(1 - q) = -∞` になるため、[`ln_pow`] で `exponent == 0.0` の場合を
-/// 個別に扱う。
-///
-/// 計算量は `O(total_n)`（`cond_power` の参照は `O(1)`）で、追加の `Vec`
-/// 確保はしない。
+/// `cond_power` は [`exact_test_power`] で事前計算した添字 `d` ごとのキャッシュ（長さ `total_n + 1` 以上。
+/// 複数の `total_n` で再利用できる。[`required_sample_size_mcnemar`] 参照）。`D` の pmf は対数空間で逐次計算し、
+/// `q = p_b + p_c == 1.0`（[`McNemarSampleSizeAssumption::new`] が許容する境界値）では `ln(1 - q) = -∞` に
+/// なるため [`ln_pow`] で `exponent == 0.0` を個別に扱う。計算量は `O(total_n)` で追加の `Vec` 確保はしない。
 fn power_given_total_n(total_n: u64, q: f64, cond_power: &[f64]) -> Result<f64, SampleSizeError> {
     if total_n == 0 {
         // 不一致ペアが発生しえず（D=0 のみ）、cond_power[0] は
@@ -738,8 +674,8 @@ pub const EXACT_POWER_SEARCH_MAX_N: u64 = 20_000;
 /// 引数（不一致ペア数 `d`・総件数 `candidate_n`）に比例する反復を行うため、
 /// [`required_sample_size_mcnemar`] の探索全体（キャッシュ構築 + 検出力
 /// 評価）の累積反復回数は総件数の上限付近で `O(EXACT_POWER_SEARCH_MAX_N^2)`
-/// （約 2 億回）になりうる（PR #230 レビュー指摘・P1。
-/// [`SampleSizeError::ExceedsExactSearchStepBudget`] 参照）。本定数は
+/// （約 2 億回）になりうる
+/// （[`SampleSizeError::ExceedsExactSearchStepBudget`] 参照）。本定数は
 /// その累積反復回数そのものに上限を設け、超えた時点で fail-closed に拒否
 /// する。`4_000_000` は既存のテスト参照値（総件数 168〜278 件。1 件あたり
 /// 高々 `O(N)` 回の反復）を十分な余裕を持って通しつつ、`O(N^2)` の増大を
@@ -747,53 +683,25 @@ pub const EXACT_POWER_SEARCH_MAX_N: u64 = 20_000;
 /// 値として選んだ（実測に基づく調整は後続 TASK で行う）。
 pub const EXACT_POWER_SEARCH_MAX_STEPS: u64 = 4_000_000;
 
-/// [`McNemarSampleSizeAssumption`] から必要件数（[`RequiredSampleSize`]）を
-/// 算出する。
+/// [`McNemarSampleSizeAssumption`] から必要件数（[`RequiredSampleSize`]）を算出する。
 ///
-/// [`mcnemar_sample_size_estimate`]（Connor 式の正規近似）が返す `ceil(n)`
-/// を探索の起点とし、そこから評価データ総件数を 1 件ずつ増やしながら
-/// [`power_given_total_n`]（実際に使う両側正確検定の真の検出力）が
-/// 仮定した `power` 以上になる最小の総件数を探す（PR #230 レビュー
-/// 指摘・P0: 正規近似の `ceil(n)` と「正確検定で有意になりうる最小件数」の
-/// `max` を採用するだけの旧実装では、目標検出力を満たす保証がなかった。
-/// 例えば `p_b=0.95, p_c=0, alpha=0.05, power=0.8` では旧実装が 6 を
-/// 返すが、6 件全て候補のみ正解というケースで正確検定が有意になる確率は
-/// `0.95^6 ≈ 0.735 < 0.8` だった。正しい必要件数は 7 件
-/// `required_sample_size_matches_reviewed_p0_case` 参照）。
+/// [`mcnemar_sample_size_estimate`]（Connor 式の正規近似）が返す `ceil(n)` を起点に総件数を 1 件ずつ
+/// 増やし、[`power_given_total_n`]（実際に使う両側正確検定の検出力）が `power` 以上になる最小の総件数を探す
+/// （正規近似の `ceil(n)` や「有意になりうる最小件数」では目標検出力を保証できない。例: `p_b=0.95, p_c=0, alpha=0.05,
+/// power=0.8` で総件数 6 では、有意になるのは 6 件全てが不一致（候補のみ正解）のときだけで、その確率は
+/// `0.95^6 ≈ 0.735 < 0.8` のため足りず、正しくは 7 件。
+/// `required_sample_size_matches_reviewed_p0_case` 参照）。`ceil(n)` 未満では正規近似上も届かないため起点にできる。
+/// 検出力の離散性による上下動は `D` の加重平均が平滑化するため、最初に条件を満たした点を採用する。
+/// `cond_power` キャッシュは候補の総件数をまたいで使い回すが、構築が `O(N_final^2)`、
+/// [`power_given_total_n`] が 1 回 `O(candidate_n)` のため探索全体は上限付近で `O(N_final^2)` になりうる
+/// （[`EXACT_POWER_SEARCH_MAX_STEPS`] が実効上限）。丸めに許容差は加えない（PoC-10 と同じ規則。
+/// 許容差の導入は評価契約〔[`crate::significance`]〕の変更にあたる）。
 ///
-/// 正規近似の `ceil(n)` を探索の起点にできる根拠: [`mcnemar_sample_size_estimate`]
-/// は「これ未満では正規近似上も目標検出力に届かない」という下限を与える
-/// ため、真の必要件数がこれを下回ることは想定しない。起点から `1` ずつ
-/// 増やして最初に条件を満たした総件数を採用する（正確検定の検出力は
-/// 総件数について厳密に単調増加するとは限らない〔離散性による小さな
-/// 上下動がありうる〕が、[`power_given_total_n`] の `D` に関する加重平均が
-/// この上下動を平滑化するため、最初に条件を満たした点を採用する方法は
-/// 標準的な実務にならう）。
-///
-/// `cond_power` キャッシュ（[`exact_test_power`] の結果。総件数に依存
-/// しない）は候補の総件数をまたいで使い回し、総件数を 1 増やすごとに
-/// 新しい添字 1 件分だけ追加で計算する（二重計算は避ける）。ただし
-/// [`exact_test_power`] 自体は添字 `d` に対して `O(d)` かかるため、
-/// キャッシュ構築の総コストは `d = 0..=N_final` の総和で `O(N_final^2)`
-/// になる。[`power_given_total_n`] の呼び出しも 1 回あたり `O(candidate_n)`
-/// で、候補数 `(N_final - ceil_n + 1)` 回呼ぶため、探索全体は
-/// `N_final` の上限付近で `O(N_final^2)` の反復になりうる（`O(N_final)`
-/// ではない。PR #230 レビュー指摘・P1。以前のドキュメントの想定計算量は
-/// 誤りだった）。[`EXACT_POWER_SEARCH_MAX_STEPS`] がこの累積反復回数に
-/// 実効上限を設ける。
-///
-/// 丸めに許容差は加えない（PoC-10 と同じ規則。許容差の導入は評価契約
-/// 〔[`crate::significance`]〕の変更にあたるため行わない）。
-///
-/// 正規近似の `ceil(n)` が [`MAX_EVAL_RECORDS`] を超える場合は
-/// [`SampleSizeError::ExceedsRecordLimit`] を、[`EXACT_POWER_SEARCH_MAX_N`]
-/// を超える場合は [`SampleSizeError::ExceedsExactSearchLimit`] を、探索途中で
-/// 累積反復回数が [`EXACT_POWER_SEARCH_MAX_STEPS`] を超える場合は
-/// [`SampleSizeError::ExceedsExactSearchStepBudget`] を返す（1 つ目は
-/// [`crate::significance::compare_with_baseline`] が確保前に拒否する件数を
-/// 超えている場合、2・3 つ目は正確検定の検出力探索の計算量上限。いずれも
-/// fail-closed）。`f64` から `u64` への変換は上限検証を済ませた後にのみ行う
-/// （範囲外値を未検証のまま `as` で変換しない）。
+/// 正規近似の `ceil(n)` が [`MAX_EVAL_RECORDS`] を超えれば [`SampleSizeError::ExceedsRecordLimit`]、
+/// [`EXACT_POWER_SEARCH_MAX_N`] を超えれば [`SampleSizeError::ExceedsExactSearchLimit`]、累積反復回数が
+/// [`EXACT_POWER_SEARCH_MAX_STEPS`] を超えれば [`SampleSizeError::ExceedsExactSearchStepBudget`] を返す
+/// （1 つ目は [`crate::significance::compare_with_baseline`] が確保前に拒否する件数超過、2・3 つ目は計算量上限。
+/// いずれも fail-closed）。`f64` から `u64` への変換は上限検証を済ませた後にのみ行う。
 pub fn required_sample_size_mcnemar(
     assumption: &McNemarSampleSizeAssumption,
 ) -> Result<RequiredSampleSize, SampleSizeError> {
@@ -839,8 +747,8 @@ pub fn required_sample_size_mcnemar(
     let mut cond_power: Vec<f64> = Vec::new();
     let mut required_u64: Option<u64> = None;
 
-    // 累積反復回数（[`EXACT_POWER_SEARCH_MAX_STEPS`] のドキュメント参照。
-    // PR #230 レビュー指摘・P1）。`exact_test_power(d, ..)` の内部ループは
+    // 累積反復回数（[`EXACT_POWER_SEARCH_MAX_STEPS`] のドキュメント参照）。
+    // `exact_test_power(d, ..)` の内部ループは
     // 最大 `d / 2 + 1` 回、`power_given_total_n(candidate_n, ..)` の内部
     // ループは正確に `candidate_n + 1` 回（早期終了なし）反復するため、
     // それぞれの呼び出し直前に加算して予算超過を検出してから実際に呼ぶ
@@ -996,7 +904,7 @@ mod tests {
 
     /// `alpha` が `(0, 1)` の範囲内でも、非正規数（subnormal）等の極小値で
     /// `alpha / 2.0` が丸めで `0.0` になる場合は `AlphaTooSmallForQuantile`
-    /// を返す（P1・PR #230 レビュー指摘。`f64::from_bits(1)` は最小の正の
+    /// を返す（`f64::from_bits(1)` は最小の正の
     /// 非正規数で、`/ 2.0` は `0.0` に丸まる）。
     #[test]
     fn assumption_rejects_alpha_too_small_for_quantile() {
@@ -1024,8 +932,7 @@ mod tests {
     }
 
     /// `alpha` が `(0, 1)` の範囲内でも `SIGNIFICANCE_ALPHA`（0.05）を超える
-    /// 場合は `AlphaExceedsSignificanceThreshold`（PR #230 レビュー指摘・
-    /// P0）。
+    /// 場合は `AlphaExceedsSignificanceThreshold`。
     #[test]
     fn assumption_rejects_alpha_exceeding_significance_threshold() {
         assert_eq!(
@@ -1041,19 +948,17 @@ mod tests {
         assert!(McNemarSampleSizeAssumption::new(0.15, 0.05, SIGNIFICANCE_ALPHA, 0.8).is_ok());
     }
 
-    /// レビュー指摘の再現ケースそのもの: `p_b=1.0, p_c=0.0, alpha=0.9,
-    /// power=0.8` は構築時点で拒否され、`required_sample_size_mcnemar` まで
-    /// 到達しない（修正前は必要件数 2 を返し、`significance::judge` が実際に
-    /// 使う `SIGNIFICANCE_ALPHA=0.05` の下では 2 件の両側正確検定 p 値
-    /// 0.5 が有意にならず、約束した検出力を満たしていなかった）。
+    /// `p_b=1.0, p_c=0.0, alpha=0.9, power=0.8` は構築時点で拒否され、
+    /// `required_sample_size_mcnemar` まで到達しない（必要件数 2 では、
+    /// `significance::judge` が実際に使う `SIGNIFICANCE_ALPHA=0.05` の下で
+    /// 2 件の両側正確検定 p 値 0.5 が有意にならず、約束した検出力を満たさない）。
     #[test]
     fn required_sample_size_review_p0_case_is_rejected_at_construction() {
         let err = McNemarSampleSizeAssumption::new(1.0, 0.0, 0.9, 0.8).unwrap_err();
         assert_eq!(err, SampleSizeError::AlphaExceedsSignificanceThreshold);
 
-        // 参考: 修正前の実装が返していた「必要件数 2」は、
-        // `SIGNIFICANCE_ALPHA=0.05` の下では有意にならないことを固定する
-        // （2 件全て候補のみ正解でも p=0.5 >= 0.05）。
+        // 参考: 必要件数 2 は、`SIGNIFICANCE_ALPHA=0.05` の下では有意に
+        // ならないことを固定する（2 件全て候補のみ正解でも p=0.5 >= 0.05）。
         let exact_2 = mcnemar_exact_two_sided(2, 0).unwrap();
         assert!(approx_eq(exact_2.p_two_sided().value(), 0.5, 1e-9));
         assert!(exact_2.p_two_sided().value() >= SIGNIFICANCE_ALPHA);
@@ -1135,7 +1040,7 @@ mod tests {
     /// 検出力探索）は 168。正規近似の `ceil(n)`（155。
     /// fixtures/sample_size/known_values.json の `ceil_n`）とは一致しない
     /// （正確検定は正規近似より保守的なため、真の必要件数は正規近似を
-    /// 上回る。PR #230 レビュー指摘・P0 の修正）。
+    /// 上回る）。
     #[test]
     fn required_sample_size_matches_poc10_simple_case() {
         let a = McNemarSampleSizeAssumption::new(0.15, 0.05, 0.05, 0.8).unwrap();
@@ -1206,10 +1111,10 @@ mod tests {
         assert!(exact.p_two_sided().value() < 0.05);
     }
 
-    /// PR #230 レビュー指摘（P0）の再現ケース: `p_b=1.0, p_c=0.0, alpha=0.05,
-    /// power=0.8` では、正規近似（Connor 式）だけだと `ceil(n)=4` を返すが、
-    /// 4 件すべて候補のみ正解でも正確検定は `p=0.125 >= 0.05` で有意に
-    /// ならない（検出力 0）。修正後は正確検定で到達可能な下限 6 を返す
+    /// `p_b=1.0, p_c=0.0, alpha=0.05, power=0.8` の再現ケース: 正規近似
+    /// （Connor 式）だけだと `ceil(n)=4` を返すが、4 件すべて候補のみ正解でも
+    /// 正確検定は `p=0.125 >= 0.05` で有意にならない（検出力 0）。正確検定で
+    /// 到達可能な下限 6 を返す
     /// （`exact_two_sided_all_favor_candidate_n6_significant_at_alpha_0_05`
     /// で `n=6` が正確検定で有意になる最小値であることを確認済み）。
     #[test]
@@ -1217,7 +1122,7 @@ mod tests {
         let a = McNemarSampleSizeAssumption::new(1.0, 0.0, 0.05, 0.8).unwrap();
 
         // 正規近似だけの丸め前推定値は約 3.84（ceil で 4）で、正確検定の
-        // 下限 6 を下回ることを確認する（この乖離が P0 指摘の原因）。
+        // 下限 6 を下回ることを確認する（この乖離があるため正規近似だけでは足りない）。
         let n_normal_approx = mcnemar_sample_size_estimate(&a).unwrap();
         assert!(approx_eq(n_normal_approx, 3.841_458_820_694_124, 1e-9));
         assert!(n_normal_approx.ceil() < 6.0);
@@ -1249,8 +1154,7 @@ mod tests {
     /// PoC-10・PoC-24 の 4 通りの仮定（差が緩やかで正規近似の `ceil(n)` が
     /// もともと大きい）でも、正確検定の検出力探索は正規近似の `ceil(n)`
     /// （155・188・221・272）を一貫して上回る（168・196・229・278。正確
-    /// 検定は正規近似より保守的なため。PR #230 レビュー指摘・P0 の修正で
-    /// 判明。修正前はこれらの値が正規近似と一致すると誤って固定していた）。
+    /// 検定は正規近似より保守的なため）。
     #[test]
     fn required_sample_size_poc_anchors_exceed_normal_approximation_ceil() {
         let cases = [
@@ -1266,13 +1170,11 @@ mod tests {
         }
     }
 
-    /// PR #230 レビュー指摘（P1）の再現ケース: 正規近似の `ceil(n)` が
-    /// 約 19,500（[`EXACT_POWER_SEARCH_MAX_N`] のすぐ下）になる仮定では、
-    /// 最初の候補件数だけでもキャッシュ構築（`d = 0..=19500`）の累積反復
-    /// 回数が [`EXACT_POWER_SEARCH_MAX_STEPS`]（400 万）を大きく超えるため、
-    /// 実際に `O(N_final^2)`（約 2 億回）の反復を行う前に
-    /// `ExceedsExactSearchStepBudget` で拒否される（修正前は上限なく
-    /// 計算を進めていた）。
+    /// 正規近似の `ceil(n)` が約 19,500（[`EXACT_POWER_SEARCH_MAX_N`] のすぐ下）に
+    /// なる仮定では、最初の候補件数だけでもキャッシュ構築（`d = 0..=19500`）の
+    /// 累積反復回数が [`EXACT_POWER_SEARCH_MAX_STEPS`]（400 万）を大きく超えるため、
+    /// `O(N_final^2)`（約 2 億回）の反復を行う前に `ExceedsExactSearchStepBudget`
+    /// で拒否される。
     #[test]
     fn required_sample_size_rejects_when_step_budget_exceeded() {
         let a =
@@ -1294,10 +1196,9 @@ mod tests {
         }
     }
 
-    /// PR #230 レビュー指摘（P0）そのものの再現ケース: `p_b=0.95, p_c=0,
-    /// alpha=0.05, power=0.8`。旧実装は 6 を返していたが、6 件全て候補のみ
-    /// 正解というケースで正確検定が有意になる確率は `0.95^6 ≈ 0.735 <
-    /// 0.8` で目標検出力を満たさない。正しい必要件数は 7
+    /// `p_b=0.95, p_c=0, alpha=0.05, power=0.8` の再現ケース。総件数 6 では、
+    /// 6 件全てが不一致（候補のみ正解）のときだけ有意になり、その確率は `0.95^6 ≈ 0.735 <
+    /// 0.8` で目標検出力を満たさず、正しい必要件数は 7
     /// （`P[D>=6] = C(7,6)*0.95^6*0.05 + 0.95^7 ≈ 0.9556 >= 0.8`。
     /// `D ~ Binomial(N, p_b+p_c=0.95)`、`theta=1.0` なので
     /// `cond_power(d)` は `d>=6` で 1、`d<6` で 0。
@@ -1308,8 +1209,7 @@ mod tests {
         let required = required_sample_size_mcnemar(&a).unwrap();
         assert_eq!(required.get(), 7);
 
-        // N=6 では目標検出力に届かないことも固定する（旧実装の誤りの直接
-        // 再現）。
+        // N=6 では目標検出力に届かないことも固定する。
         let theta = 1.0;
         let cond_power_0_to_6: Vec<f64> = (0..=6)
             .map(|d| exact_test_power(d, theta, a.alpha()).unwrap())

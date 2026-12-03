@@ -1,31 +1,21 @@
 //! 行ごとの正誤 → McNemar 検定 → 下限基準（majority）に対する有意性判定。
 //!
-//! [`crate::mcnemar`]（統計計算コア。TASK-25.1-1・issue #64）と
-//! [`crate::baseline`]（下限基準の予測生成）を接続し、CLI の `evaluate`
-//! 工程（REQ-33）が「モデルは下限基準（majority）を有意に上回るか」を
-//! 判定できるようにする（REQ-25 正常系・TASK-25.1-2・issue #65）。
+//! [`crate::mcnemar`]（統計計算コア。TASK-25.1-1）と [`crate::baseline`]（下限基準の予測生成）を
+//! 接続し、CLI の `evaluate` 工程（REQ-33）が「モデルは下限基準を有意に上回るか」を判定できるようにする
+//! （REQ-25 正常系・TASK-25.1-2）。
 //!
-//! # 対象外（本 issue の範囲外）
+//! # 範囲外・接続
 //!
-//! - Holm 補正（複数候補比較。REQ-25）は [`judge`] に `p` を引数で渡す形に
-//!   なっているため、[`crate::holm`]（TASK-25.3・issue #67）が補正後の
-//!   p 値をそのまま渡して呼び直せる。[`BaselineComparison::required`] は
-//!   [`crate::holm::compare_candidates_with_holm`] が判定を出し直す際に
-//!   必要件数を取り違えないよう保持している
-//! - 件数不足による「判定不能」（[`BaselineVerdict::Undeterminable`]）は
-//!   実装済み（TASK-25.1-2・issue #65・PR #219）。必要件数
-//!   （[`RequiredSampleSize`]）を事前登録の手続きから算出する関数
-//!   （Connor 式の正規近似を起点に、実際に使う両側正確検定の検出力で
-//!   引き上げる）は [`crate::sample_size::required_sample_size_mcnemar`]
-//!   として実装済み（REQ-25・TASK-25.2・issue #66・PR #230 レビュー
-//!   指摘・P0）。呼び出し側はその戻り値を [`judge`]・
-//!   [`compare_with_baseline`] の引数として渡す（spec に固定の必要件数は
-//!   無く、事前登録時に算出する手続きだけが定められている。
-//!   `04-requirements.md` L503-517。PoC-10 の事前登録値は正規近似の
-//!   `ceil(n)=221` 件だが、正確検定の検出力探索で求め直すと 229 件になる。
-//!   `crates/eval/tests/baseline_significance.rs`
-//!   `poc10_required_sample_size_is_229` 参照）
-//! - CLI の JSON 出力・終了コードへの写像は行わない（TASK-33.x / TASK-18.3）
+//! - Holm 補正（複数候補比較。REQ-25）は [`judge`] に `p` を引数で渡す形のため、[`crate::holm`]
+//!   （TASK-25.3）が補正後の p 値で呼び直せる。[`BaselineComparison::required`] は
+//!   [`crate::holm::compare_candidates_with_holm`] が必要件数を取り違えないよう保持している。
+//! - 件数不足による「判定不能」（[`BaselineVerdict::Undeterminable`]）は実装済み（TASK-25.1-2）。必要件数
+//!   （[`RequiredSampleSize`]）は [`crate::sample_size::required_sample_size_mcnemar`]（TASK-25.2）が
+//!   事前登録の手続きから算出し、呼び出し側が [`judge`]・[`compare_with_baseline`] へ渡す（spec に固定の
+//!   必要件数は無く、算出手続きだけが定められている。`04-requirements.md` L503-517。PoC-10 の事前登録値は
+//!   正規近似の `ceil(n)=221` 件だが、正確検定の検出力探索で求め直すと 229 件になる。
+//!   `crates/eval/tests/baseline_significance.rs` `poc10_required_sample_size_is_229` 参照）。
+//! - CLI の JSON 出力・終了コードへの写像は行わない（TASK-33.x / TASK-18.3）。
 
 use crate::baseline::{self, BaselineError};
 use crate::mcnemar::{self, McNemarExact, PValue, PairedCounts};
@@ -35,11 +25,11 @@ use crate::metrics::{EvalRecord, Outcome};
 /// （REQ-39 ガード層「資源の上限」）。
 ///
 /// レコード件数の主たる上限検証はデータ契約層（呼び出し側）の責務だが
-/// （crate ドキュメント「層の境界・不変条件」参照）、本モジュールの 2 関数は
+/// （crate ドキュメント「層の境界」参照）、本モジュールの 2 関数は
 /// 外部入力由来の `records.len()` をそのまま候補用・下限基準用の正誤 `Vec`
 /// の容量へ使うため、確保前に拒否する防御層をここにも置く（件数を上限検証
 /// してからアロケーションに使う。`.claude/rules/security.md`「資源の上限」。
-/// Review 指摘。TASK-25.1-2・issue #65）。値は [`metrics::MAX_LABELS`]・
+/// TASK-25.1-2）。値は [`metrics::MAX_LABELS`]・
 /// [`mcnemar::MAX_DISCORDANT_PAIRS`] と同様、データ契約層の確定値が無い
 /// 段階の暫定値（実測に基づく調整は後続 TASK）。
 ///
@@ -61,7 +51,7 @@ pub const SIGNIFICANCE_ALPHA: f64 = 0.05;
 /// spec（`04-requirements.md` L503-517。REQ-25）は固定の必要件数を定めておらず、
 /// 事前登録時に算出する手続きだけを定めている。算出関数（Connor 式）は
 /// [`crate::sample_size::required_sample_size_mcnemar`] として実装済み
-/// （TASK-25.2・issue #66。PoC-10 の事前登録値は 221 件）。本モジュール自体は
+/// （TASK-25.2。PoC-10 の事前登録値は 221 件）。本モジュール自体は
 /// 算出済みの値を受け取るだけで、算出ロジックには依存しない（循環依存を
 /// 避けるため `sample_size` → `significance` の一方向のみ）。
 ///
@@ -126,38 +116,21 @@ pub enum BaselineVerdict {
 /// 規則（優先順）:
 ///
 /// 1. `n_evaluated < required.get()`（評価件数が必要件数未満）なら
-///    [`BaselineVerdict::Undeterminable`]（`b`・`c`・`p` の値、`b > c` の
-///    向きによらず判定不能。REQ-25・TASK-25.2。件数不足の下限基準比較は、
-///    `(b, c) = (6, 0)`（p = 0.03125 < 0.05）のように p 値だけを見れば
+///    [`BaselineVerdict::Undeterminable`]（`b`・`c`・`p`・`b > c` の向きによらず判定不能。
+///    REQ-25・TASK-25.2。`(b, c) = (6, 0)`〔p = 0.03125 < 0.05〕のように p 値だけなら
 ///    有意に見える場合でも合格扱い〔`SignificantlyBetter`〕にしない）
-/// 2. それ以外で `b > c` かつ `p < α` なら
-///    [`BaselineVerdict::SignificantlyBetter`]
+/// 2. それ以外で `b > c` かつ `p < α` なら [`BaselineVerdict::SignificantlyBetter`]
 /// 3. それ以外は [`BaselineVerdict::NotSignificantlyBetter`]
 ///
-/// （PoC-10 `stats_mcnemar.py` の「有意に上回る」の定義に、件数不足の
-/// 判定不能〔TASK-25.2〕を加えたもの。複数候補の Holm 補正は
-/// [`crate::holm::compare_candidates_with_holm`] が本関数を補正後の p 値で
-/// 呼び直す形で行う〔TASK-25.3・issue #67〕）
+/// （TASK-25.1-2: PoC-10 `stats_mcnemar.py` の「有意に上回る」に件数不足の判定不能〔TASK-25.2〕を
+/// 加えたもの。Holm 補正は [`crate::holm::compare_candidates_with_holm`] が本関数を補正後の p 値で
+/// 呼び直す〔TASK-25.3〕）。`n_evaluated` は評価レコードの総件数 N（[`PairedCounts::n`]）で、
+/// 不一致ペア数 `b + c` ではない（PoC-10 事前登録の基準）。
 ///
-/// `n_evaluated` は比較に使う評価レコードの総件数 N（[`PairedCounts::n`]）
-/// であり、不一致ペア数 `b + c` ではない（PoC-10 事前登録の基準。
-/// `required` は [`RequiredSampleSize`] のドキュメント参照）。
-///
-/// 比較は厳密な `<` とし、許容差は付けない。評価契約（REQ-24）が
-/// 「p < 0.05」を境界として定めており、判定を緩めない設計判断として
-/// 許容差を持ち込まないのが正しい（`.claude/rules/evaluation-contract.md`
-/// 「有意性・指標」）。
-///
-/// 数学的には正確検定の p 値は `k / 2^n` の形の二進有理数で、`0.05`
-/// （= 1/20。分母に素因数 5 を含む）とちょうど一致することは原理上ない。
-/// ただし [`mcnemar::two_sided_p_value`] の実装は `ln`/`exp`（f64 の
-/// libm）による近似計算であり、返る値はその厳密な有理数そのものではなく
-/// 浮動小数近似値である（Review 指摘。TASK-25.1-2・issue #65。以前の
-/// 記述は実装と不整合だった）。したがって上記の数学的事実だけを根拠に
-/// 「境界値問題が実質的に生じない」とは言えない。実際に `0.05` へ
-/// 極めて近づく `(b, c)` では近似誤差により判定が理論値と入れ替わる
-/// 余地があるが、`<` を許容差なしで使うという設計判断自体は変えない
-/// （評価契約の変更にあたり、緩和には main の設計判断とユーザー承認を要する）。
+/// 比較は厳密な `<` で許容差は付けない（TASK-25.1-2）。評価契約（REQ-24）が「p < 0.05」を境界と定めており、
+/// 判定を緩めない設計判断（`.claude/rules/evaluation-contract.md`「有意性・指標」。緩和には
+/// main の設計判断とユーザー承認を要する）。[`mcnemar::two_sided_p_value`] は `ln`/`exp`（libm）の
+/// 近似値を返すため、`0.05` に極めて近い `(b, c)` では判定が理論値と入れ替わる余地がある。
 pub fn judge(
     b: u64,
     c: u64,
@@ -195,10 +168,8 @@ pub(crate) fn is_correct(gold: &str, outcome: &Outcome) -> bool {
 ///
 /// - `labels` 自体の検証（空・空 ID・重複・`MAX_LABELS` 超過）は
 ///   [`baseline::validate_label_order`] に委ね、[`fit_majority`]（下限基準の
-///   予測生成）と同じ規則に揃える（Review 指摘。TASK-25.1-2・issue #65。
-///   以前は `labels.contains(&record.gold)` の素通し判定のみで、`labels`
-///   が空の場合に本来の [`crate::metrics::EvalError::EmptyLabels`] ではなく
-///   `UnknownGoldLabel { index: 0 }` を返し、重複ラベルも検出できなかった）
+///   予測生成。TASK-25.1-2）と同じ規則に揃える（空なら [`crate::metrics::EvalError::EmptyLabels`]、
+///   重複も検出する）
 /// - gold がラベル集合に存在しない場合は [`BaselineError::UnknownGoldLabel`]
 ///   を返す（`evaluate_single_select` と同じ fail-closed。PoC-10 の
 ///   `stats_mcnemar.py` のように黙って除外しない。正解側の欠陥はデータ契約層
@@ -207,8 +178,7 @@ pub(crate) fn is_correct(gold: &str, outcome: &Outcome) -> bool {
 ///   装わない。0 件は必要件数の多寡によらず判定できないため、[`judge`]の
 ///   `Undeterminable` ではなくエラーとして扱う）
 /// - `records.len()` が [`MAX_EVAL_RECORDS`] を超える場合は確保前に
-///   [`BaselineError::TooManyRecords`] を返す（REQ-39。Review 指摘。
-///   TASK-25.1-2・issue #65）
+///   [`BaselineError::TooManyRecords`] を返す（REQ-39。TASK-25.1-2）
 ///
 /// 入力は `&` 参照でのみ受け取り、書き換えない（REQ-27）。
 ///
@@ -310,26 +280,22 @@ impl BaselineComparison {
 
 /// ラベル集合・候補・下限基準の対応データから [`BaselineComparison`] を求める。
 ///
-/// 手順: ラベル検証 → 行ごとの正誤（候補・下限基準それぞれ [`is_correct`]
+/// 手順（TASK-25.1-2）: ラベル検証 → 行ごとの正誤（候補・下限基準それぞれ [`is_correct`]
 /// と同じ規則）→ [`mcnemar::paired_counts`] → [`mcnemar::mcnemar_exact_two_sided`]
 /// → [`judge`]（評価件数 N として `counts.n` を渡す）。
 ///
-/// `required` は事前登録で算出した必要件数（[`RequiredSampleSize`] の
-/// ドキュメント参照。REQ-25・TASK-25.2）。既定値は無く、呼び出し側が必ず
-/// 明示的に渡す。McNemar の統計量（`b`・`c`・p 値）は件数不足の場合も
-/// 計算して返す（CLI の JSON 出力が判定不能の場合でも統計量を提示できる
-/// ようにするため。判定〔[`BaselineComparison::verdict`]〕だけが
-/// `Undeterminable` になる）。
+/// `required` は事前登録で算出した必要件数（[`RequiredSampleSize`]。REQ-25・
+/// TASK-25.2。判定は TASK-25.1-2）。既定値は無く呼び出し側が必ず明示的に渡す。McNemar の統計量
+/// （`b`・`c`・p 値）は件数不足でも計算して返す（CLI の JSON 出力が判定不能でも
+/// 統計量を提示できるよう、[`BaselineComparison::verdict`] だけが `Undeterminable`
+/// になる）。
 ///
-/// `labels` 自体の検証（空・空 ID・重複・`MAX_LABELS` 超過）は
-/// [`baseline::validate_label_order`] に委ね、[`correctness`]・
-/// [`fit_majority`] と同じ規則に揃える（Review 指摘。TASK-25.1-2・issue #65）。
-///
-/// gold がラベル集合に無い場合は [`BaselineError::UnknownGoldLabel`]、
-/// `records` が空の場合は [`BaselineError::EmptyRecords`]、
-/// `records.len()` が [`MAX_EVAL_RECORDS`] を超える場合は確保前に
-/// [`BaselineError::TooManyRecords`] を返す（[`correctness`] と同じ規則。
-/// REQ-39。Review 指摘。TASK-25.1-2・issue #65）。
+/// `labels` の検証（空・空 ID・重複・`MAX_LABELS` 超過。TASK-25.1-2）は
+/// [`baseline::validate_label_order`] に委ね、[`correctness`]・[`fit_majority`] と
+/// 同じ規則に揃える。gold がラベル集合に無ければ [`BaselineError::UnknownGoldLabel`]、
+/// `records` が空なら [`BaselineError::EmptyRecords`]、`records.len()` が
+/// [`MAX_EVAL_RECORDS`] を超えれば確保前に [`BaselineError::TooManyRecords`]
+/// （[`correctness`] と同じ規則。REQ-39・TASK-25.1-2）を返す。
 ///
 /// [`fit_majority`]: crate::baseline::fit_majority
 pub fn compare_with_baseline(
@@ -667,9 +633,8 @@ mod tests {
         assert_eq!(before, after);
     }
 
-    /// Review 指摘（issue #65）: `correctness` は `labels` が空の場合
-    /// [`fit_majority`] と同じ [`crate::metrics::EvalError::EmptyLabels`]
-    /// を返す（以前は `UnknownGoldLabel { index: 0 }` になっていた）。
+    /// `correctness` は `labels` が空の場合 [`fit_majority`] と同じ
+    /// [`crate::metrics::EvalError::EmptyLabels`] を返す。
     ///
     /// [`fit_majority`]: crate::baseline::fit_majority
     #[test]
@@ -687,8 +652,7 @@ mod tests {
         );
     }
 
-    /// Review 指摘（issue #65）: `correctness` は重複ラベルを検出する
-    /// （以前は `labels.contains` の素通し判定のみで重複を検出できなかった）。
+    /// `correctness` は重複ラベルを検出する。
     #[test]
     fn correctness_duplicate_labels_is_eval_error() {
         let labels = ["A", "A"];
@@ -706,7 +670,7 @@ mod tests {
         );
     }
 
-    /// Review 指摘（issue #65）: `compare_with_baseline` も `labels` が
+    /// `compare_with_baseline` も `labels` が
     /// 空の場合 `EmptyLabels` を返す（`correctness` と同じ規則）。
     #[test]
     fn compare_with_baseline_empty_labels_is_eval_error() {
@@ -725,9 +689,8 @@ mod tests {
         );
     }
 
-    /// codex/review 指摘（TASK-25.1-2・issue #65。PR #219）: `correctness` は
-    /// `records.len()` が [`MAX_EVAL_RECORDS`] を超える場合、正誤 `Vec` を
-    /// 確保する前に `TooManyRecords` で拒否する（REQ-39 資源の上限）。
+    /// TASK-25.1-2: `correctness` は `records.len()` が [`MAX_EVAL_RECORDS`] を超える場合、
+    /// 正誤 `Vec` を確保する前に `TooManyRecords` で拒否する（REQ-39 資源の上限）。
     #[test]
     fn correctness_too_many_records_is_error() {
         let labels = ["A"];
@@ -748,9 +711,8 @@ mod tests {
         );
     }
 
-    /// codex/review 指摘（TASK-25.1-2・issue #65。PR #219）: `compare_with_baseline`
-    /// も同じ規則で `records.len()` を確保前に検証する（候補用・下限基準用の
-    /// 2 本の `Vec` の容量として使われるため）。
+    /// TASK-25.1-2: `compare_with_baseline` も同じ規則で `records.len()` を確保前に検証する
+    /// （候補用・下限基準用の 2 本の `Vec` の容量として使われるため）。
     #[test]
     fn compare_with_baseline_too_many_records_is_error() {
         let labels = ["A", "B"];
