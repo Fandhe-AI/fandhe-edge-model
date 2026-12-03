@@ -1,16 +1,32 @@
-//! 各層のエラーを終了コード 7 種と `{"code","message"}` の JSON 1 行へ変換する CLI 層のモジュール
-//! （REQ-21・REQ-33・TASK-33.2-1）。
+//! 各層のエラーを終了コード 7 種と `{"code","message"}` の JSON 1 行へ変換
+//! する CLI 層の変換モジュール（REQ-21・REQ-33・TASK-33.2-1）。
 //!
-//! CLI の各工程が下位層から受け取った `Err` を [`emit_error`] で stdout へ JSON 1 行として書き、
-//! 戻り値の [`ExitCode`] で終了する。配線は TASK-33.1-2・TASK-33.2-2 で済み、本モジュールは写像のみを持つ。
+//! # 呼び出し文脈
 //!
-//! - 層間契約: 下位 crate は CLI に依存しない。変換（[`ToErrorReport`]）は CLI 層に置き、`ErrorReport` の
-//!   スキーマ・`ExitCode` の値・`output::write_error_report` の挙動は変更しない（REQ-21・REQ-33。変更はユーザー承認事項）。
-//! - message 方針（`.claude/rules/security.md`）: 英語の固定語彙とし、データ本文・パス・利用者指定の値・
-//!   学習ワーカー由来の文字列を含めない。`Display` を使うのは文字列フィールドを持たない型（または文書化済みで持たない型）に限り、
-//!   `SearchError` の `Display`・`WorkerFailure::message` は使わない。
-//! - `Ok`: [`emit_error_report`] は `report.code` を書き換えずに返す（help 出力が `code:"ok"` を使うため）。
-//!   層のエラーから来る変換（[`ToErrorReport`] の実装）は `Ok` を返してはならない。
+//! CLI の各工程（`register → … → infer`）が下位層（共通コア・データ契約・
+//! 学習ワーカー）から受け取った `Result` の `Err` を、[`emit_error`] で
+//! stdout へ JSON 1 行として書き、戻り値の [`ExitCode`] で終了する。
+//! `main.rs` からの配線は TASK-33.1-2（#136）・TASK-33.2-2（#139）で済み、
+//! 本モジュールは配線の入口を持たない（写像のみ）。
+//!
+//! # 層間契約
+//!
+//! 下位 crate は CLI に依存しない。変換（[`ToErrorReport`]）は CLI 層に置き、
+//! `ErrorReport` のスキーマ・`ExitCode` の値・`output::write_error_report`
+//! の挙動は変更しない（REQ-21・REQ-33。変更はユーザー承認事項）。
+//!
+//! # message 方針（`.claude/rules/security.md`）
+//!
+//! `message` は英語の固定語彙とし、データ本文・パス・利用者指定の値・
+//! 学習ワーカー由来の文字列を含めない。`Display` を使うのは文字列フィール
+//! ドを持たない型（または文書化済みで持たない型）に限り、`SearchError` の
+//! `Display`・`WorkerFailure::message` は使わない。
+//!
+//! # `Ok` の扱い
+//!
+//! [`emit_error_report`] は `report.code` を書き換えずに返す（`Ok` も素通し。
+//! help 出力が `code:"ok"` を使うため）。層のエラーから来る変換
+//! （[`ToErrorReport`] の実装）は `Ok` を返してはならない。
 
 use crate::output::{
     definition_error_report, infer_input_error_report, judgment_error_report, write_error_report,

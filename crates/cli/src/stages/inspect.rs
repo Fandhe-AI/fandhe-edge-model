@@ -1,17 +1,27 @@
-//! `inspect` 工程: 取り込んだデータの検査・group 単位の分割・分割記録の保存（REQ-16・REQ-17・REQ-33・TASK-33.1-2）。
+//! `inspect` 工程: 取り込んだデータの検査・group 単位の分割・分割記録の保存
+//! （REQ-16・REQ-17・REQ-33・TASK-33.1-2・#136）。
 //!
-//! 手順（fail-closed）:
-//! 1. 登録済みの定義の選択肢 ID を有効ラベルとして `data/train.jsonl` を検査する（[`fandhe_edge_data::inspect::inspect_records`]。異常が 1 件でもあれば `invalid_input`）。
-//! 2. 評価データがあれば、凍結記録とのハッシュ一致を確認し（不一致は停止）、同じ検査を通す。
-//! 3. group 単位で分割し、seed・規則・各分割のハッシュを `split.json` へ記録する（[`fandhe_edge_data::split_record::split_and_record`]。seed は暫定の固定値）。
-//! 4. train・validation・test（と評価データ）の入力漏洩・group 跨ぎを検査し、あれば `invalid_input`。
+//! # 手順（fail-closed）
+//!
+//! 1. 登録済みの定義の選択肢 ID を有効ラベルとして、`data/train.jsonl` を検査する
+//!    （[`fandhe_edge_data::inspect::inspect_records`]。異常が 1 件でもあれば `invalid_input`）
+//! 2. 評価データがあれば、凍結記録とのハッシュ一致を確認し（不一致は停止）、同じ検査を通す
+//! 3. group 単位で分割し、seed・規則・各分割のハッシュを `split.json` へ記録する
+//!    （[`fandhe_edge_data::split_record::split_and_record`]。seed は暫定の固定値）
+//! 4. train・validation・test（と評価データ）の入力漏洩・group 跨ぎを検査し、あれば `invalid_input`
 //!
 //! 異常・漏洩の message は固定語彙で、行番号・ID・本文を出さない（`security.md`）。
 //!
-//! - `group_id` は必須（欠損は `invalid_input`）。group を推測して割り付けると同一 group の跨ぎを見逃しうるため（REQ-17。暫定・オーナー確認事項）。
-//! - 来歴（REQ-40）: `data/*.provenance.json` があれば再検証し（改変対策・fail-closed）、正準 JSON を `provenance_record.json` として `split.json` と並べて書く。来歴なしは許可。
-//! - 矛盾（正規化後同一・ラベル違い）とメタデータ混入（`data::consistency`・REQ-16・TASK-16.2）は**報告のみで止めない**（オーナー判断 2026-10-09）。stderr に理由別の件数だけを
-//!   固定文で出し、終了コード・stdout JSON は変えない。学習・評価データを別々に検査する（学習と評価を跨ぐ矛盾は対象外）。
+//! # 決定事項
+//!
+//! - `group_id` は必須とする（欠損は `invalid_input`）。group を推測して割り付けると
+//!   同一 group の跨ぎを見逃しうるため（REQ-17）。暫定の判断でオーナー確認事項
+//! - 来歴（REQ-40）: `data/*.provenance.json` があれば再検証し（改変対策・fail-closed）、正準 JSON を
+//!   `provenance_record.json` として `split.json` と並べて書く。来歴なしは許可
+//! - 矛盾（正規化後同一・ラベル違い）とメタデータ混入（`data::consistency`・REQ-16・TASK-16.2）は
+//!   **報告のみで止めない**（spec は「検出して報告」でオーナー判断 2026-10-09）。stderr に理由別の
+//!   件数だけを固定文で出し、終了コード・stdout JSON は変えない。学習・評価データを別々に検査する
+//!   （学習と評価を跨ぐ矛盾は対象外）
 
 use std::path::Path;
 

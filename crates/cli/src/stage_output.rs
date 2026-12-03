@@ -1,18 +1,39 @@
-//! `package` 工程の結果を stdout の JSON へ写す CLI 層の変換（REQ-21・REQ-33・TASK-33.2-2）。
+//! `package` 工程の結果を stdout の JSON へ写す CLI 層の変換（REQ-21・REQ-33・
+//! TASK-33.2-2・#139）。
 //!
-//! - 配線: `package` 工程（TASK-33.1-2）が `fandhe_edge_runtime::package_outcome::resolve_package_outcome` の結果を [`emit_package_outcome`] へ渡す。
-//!   上限超過（`limit_exceeded`）が合否判定に優先する規則は runtime 側で決まっており、ここでは再実装しない。
-//! - 契約: exit 64・70 を除くすべての出力の末尾に計測値 `capacity`・`infer_p95`（REQ-30・REQ-31）が付く。exit 0・10・12 ではさらに版管理台帳へ記録した版
-//!   `version`（`{"id","previous"}`。REQ-39）が付く。exit 20 は `package/` も台帳も作らないため `version` を載せない。
-//! - exit 0（`Pass`・`NotDefined`）: core の `PackageReport` を JSON 1 行で stdout へ。
-//! - exit 10・12（`Fail`・`Undeterminable`）: 合否基準が定義されているときだけ生じ、`{"code","message"}` に判定項目（`step`・`judgment`・`acceptance_defined`）を足した
-//!   `PackageJudgedReport` を JSON 1 行で出す（REQ-21・REQ-33。`message` は `error_report::default_message` の固定語彙）。
-//! - exit 20（`LimitExceeded`）: `PackageLimitExceededReport`（`{"code","message","step","capacity","infer_p95"}`。超過の種類は各 `exceeded`）。
-//! - 不整合の `runtime_error`: 確定済みの `{"code","message"}` へ流す。`breaches` と計測値の `exceeded` が食い違う場合もここへ倒す（fail-closed）。
-//! - evaluate の skipped（REQ-17・REQ-33・TASK-33.3）: [`evaluate_start`] が評価データの状態を data 層の `evaluate_gate` へ通し、未定義なら [`EvaluateStart::Skipped`]
-//!   （[`emit_evaluate_skipped`] で `status:"skipped"`・exit 0）、凍結記録と一致すれば [`EvaluateStart::Proceed`]、不一致・矛盾は `ErrorReport`（exit ≠ 0。skipped へ落とさない）へ振り分ける。
-//!   skip 判定は CLI で再実装しない。`Proceed` の後段は `stages::evaluate` が担い、同工程は PoC-16 と同様に候補が学習済みか等の確認より前に skip 判定を行う。
-//! - 証拠種別: テストハーネス（バイナリでの完走は `tests/pipeline_e2e.rs`）。
+//! # 呼び出し文脈
+//!
+//! `package` 工程（TASK-33.1-2・#136 で `main.rs` の `Invocation::Run` から結線する）が
+//! `fandhe_edge_runtime::package_outcome::resolve_package_outcome` の結果を
+//! [`emit_package_outcome`] へ渡す。上限超過（`limit_exceeded`）が合否判定に優先する
+//! 規則は runtime 側で決まっており、ここでは再実装しない。
+//!
+//! # 契約
+//!
+//! すべての出力の末尾に計測値 `capacity`・`infer_p95`（#340・REQ-30・REQ-31）が付く（exit 64・70 を除く）。
+//! exit 0・10・12 ではさらに末尾に、版管理台帳へ記録した版 `version`（`{"id","previous"}`。#491・REQ-39）が付く。
+//! exit 20 は `package/` も台帳も作らないため `version` を載せない。
+//!
+//! - exit 0（`Pass`・`NotDefined`）: core の `PackageReport` を JSON 1 行で stdout へ
+//! - exit 10・12（`Fail`・`Undeterminable`）: 合否基準が定義されているときにだけ生じる結果として、
+//!   `{"code","message"}` に判定項目（`step`・`judgment`・`acceptance_defined`）を足した core の
+//!   `PackageJudgedReport` を JSON 1 行で stdout へ（REQ-21・REQ-33・#328。`message` は
+//!   `error_report::default_message` の固定語彙）
+//! - exit 20（`LimitExceeded`）: core の `PackageLimitExceededReport`
+//!   （`{"code","message","step","capacity","infer_p95"}`。超過の種類は各 `exceeded`。#340）
+//! - 不整合の `runtime_error`: 確定済みの `{"code","message"}` へ流す。`breaches` と計測値の
+//!   `exceeded` が食い違う場合もここへ倒す（fail-closed）
+//!
+//! # evaluate の skipped（REQ-17・REQ-33・TASK-33.3・#140）
+//!
+//! [`evaluate_start`] が評価データの状態を data 層の `evaluate_gate` へ通し、評価データ未定義なら
+//! [`EvaluateStart::Skipped`]（[`emit_evaluate_skipped`] で `status:"skipped"`・exit 0）、
+//! 凍結記録と一致すれば [`EvaluateStart::Proceed`]、不一致・矛盾は `ErrorReport`（exit ≠ 0。
+//! skipped へ落とさない）へ振り分ける。skip 判定は CLI で再実装しない。
+//! `Proceed` の後段（評価器の呼び出し・結果 JSON・評価完了の記録）は `stages::evaluate`
+//! （#136・#314）が担う。同工程は PoC-16 と同様に、候補が学習済みか等の確認より前に skip 判定を行う。
+//!
+//! 証拠種別: テストハーネス（バイナリでの完走は `tests/pipeline_e2e.rs`。#136）。
 
 use crate::error_report::{ToErrorReport, default_message, emit_error_report};
 use crate::output::{

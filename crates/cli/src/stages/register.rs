@@ -1,15 +1,34 @@
-//! `register` 工程: 定義ファイルと学習・評価データをプロジェクトディレクトリへ取り込む（REQ-15・REQ-16・REQ-17・REQ-33・TASK-33.1-2）。
+//! `register` 工程: 定義ファイルと学習・評価データをプロジェクトディレクトリへ取り込む
+//! （REQ-15・REQ-16・REQ-17・REQ-33・TASK-33.1-2・#136）。
 //!
-//! - 入力: `--definition`（定義ファイル。cwd 配下）と、その**同じディレクトリ**の `train.jsonl`（必須）・`evaluation.jsonl`（任意）。定義ファイルにデータパスの欄は無いため
-//!   固定名で取り込む（暫定・オーナー確認事項。[`crate::project`]）。出力は `--project-dir`（未作成であること。cwd 配下の既存の親の下へ新規作成）。
-//! - 同じディレクトリの任意の `train.provenance.json`・`evaluation.provenance.json`（来歴。REQ-40。固定名は暫定）も、検証して通れば `data/` へ写す。学習データの来歴の Jev 出力は `invalid_input`
-//!   （評価来歴は形式のみ検証。REQ-40 の Jev 不使用は学習データに限る）。評価データが無いのに評価来歴だけがあれば `invalid_input`。
-//! - 評価契約: 評価データは取り込み時に凍結記録（sha256・バイト長。[`freeze_eval_data`]）を作り、プロジェクトへ読み取り専用配置する（data 層の [`place_read_only_bytes`]。
-//!   書き込みプローブで拒否を確認できない環境〔root・ACL 等〕では配置しない。凍結確認の単一の出所。REQ-17・REQ-39）。以後の `inspect`・`evaluate` は記録とのハッシュ一致を確認し、不一致なら停止する（fail-closed）。
-//! - 作り直し判定（REQ-20・TASK-20.1〜20.3）: `--previous-project-dir OLD`（cwd 配下の既存プロジェクト。読むだけ）を指定すると、`OLD/definition.json` と新しい定義を共通コアの
-//!   `decide_rebuild` で比べ、stdout の `rebuild` 欄へ判定を載せる（無指定は `null`）。終了コードは判定に関係なく 0 で、プロジェクトは常に作る。`--project-dir` が `OLD` と同じか
-//!   その配下なら `invalid_input`（`OLD` へ書かない）。
-//! - 取り込みの途中で失敗した場合、本工程が作った `--project-dir` は削除する（半端なプロジェクトを残さない。既存の `--project-dir` は最初に拒否するため、削除対象は本工程が作ったものに限る）。
+//! # 入出力
+//!
+//! - 入力: `--definition`（定義ファイル。cwd 配下）と、その**同じディレクトリ**の
+//!   `train.jsonl`（必須）・`evaluation.jsonl`（任意）。定義ファイルにデータパスの欄は無い
+//!   ため固定名で取り込む（暫定・オーナー確認事項。[`crate::project`]）
+//! - 出力: `--project-dir`（未作成であること。cwd 配下の既存の親の下へ新規作成）
+//!
+//! 同じディレクトリの任意の `train.provenance.json`・`evaluation.provenance.json`（来歴。REQ-40。
+//! 固定名は暫定）も、検証して通れば `data/` へ写す。学習データの来歴の Jev 出力は `invalid_input`（評価来歴は形式のみ検証。
+//! REQ-40 の Jev 不使用は学習データに限る）。評価データが無いのに評価来歴だけがあれば `invalid_input`。
+//!
+//! # 評価契約
+//!
+//! 評価データは取り込み時に凍結記録（sha256・バイト長。[`freeze_eval_data`]）を作り、
+//! プロジェクトへ読み取り専用配置する（data 層の [`place_read_only_bytes`]。書き込みプローブで拒否を
+//! 確認できない環境〔root・ACL 等〕では配置しない。凍結確認の単一の出所。REQ-17・REQ-39）。以後の
+//! `inspect`・`evaluate` は記録とのハッシュ一致を確認し、不一致なら停止する（fail-closed）。
+//!
+//! # 作り直し判定（REQ-20・TASK-20.1〜20.3・#487）
+//!
+//! `--previous-project-dir OLD`（cwd 配下の既存プロジェクト。読むだけ）を指定すると、`OLD/definition.json`
+//! と新しい定義を共通コアの `decide_rebuild` で比べ、stdout の `rebuild` 欄へ判定を載せる（無指定は `null`）。
+//! 終了コードは判定に関係なく 0 で、プロジェクトは常に作る。`--project-dir` が `OLD` と同じかその配下なら
+//! `invalid_input`（`OLD` へ書かない）。
+//!
+//! 取り込みの途中で失敗した場合、本工程が作った `--project-dir` は削除する（半端な状態の
+//! プロジェクトを残さない。既存の `--project-dir` は最初に拒否するため、削除対象は
+//! 本工程が作ったものに限る）。
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};

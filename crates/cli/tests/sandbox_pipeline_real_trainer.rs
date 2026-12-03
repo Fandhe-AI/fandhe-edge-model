@@ -1,19 +1,35 @@
 #![cfg(unix)]
-//! 実バイナリ `fandhe-edge` と実 trainer（MLX CPU）で、`scripts/sandbox-monitor.sh` → `scripts/sandbox-run.sh` の全チェーンを通して 7 工程が完走し、本ツール起因の通信拒否が
-//! 0 件と判定されることの結合テスト（REQ-38・TASK-38.1）。
+//! 実バイナリ `fandhe-edge` と実 trainer（MLX CPU）で、`scripts/sandbox-monitor.sh` →
+//! `scripts/sandbox-run.sh` の全チェーンを通して 7 工程が完走し、本ツール起因の通信拒否が
+//! 0 件と判定されることの結合テスト（REQ-38・TASK-38.1・#161）。
 //!
-//! 役割: `sandbox_run_script.rs`・`sandbox_monitor_script.rs` は偽の CLI を使い、`pipeline_e2e.rs` は偽の学習ワーカーでスクリプトを通らない。本ファイルは「実 CLI＋実 trainer＋両スクリプト」を
+//! # 役割分担
+//!
+//! `sandbox_run_script.rs`・`sandbox_monitor_script.rs` は偽の CLI を使い、`pipeline_e2e.rs` は
+//! 偽の学習ワーカーでスクリプトを通らない。本ファイルは「実 CLI＋実 trainer＋両スクリプト」を
 //! 通す唯一のテストで、学習・推論が実際に完走する経路がスクリプトの判定と接続することを確かめる。
 //!
-//! 証拠の種別: テストハーネス。**実際の通信遮断も実際の `log stream` も使っていない**（launcher はプロファイル文字列を検査して素通しする偽物、`log` は合成 fixture を出す偽物）。
-//! 学習データは合成データ・CPU のみ。macOS 実機の sandbox 下での完走確認と拒否ログの記録は人の担当で、本テストはその証拠にならない（手順は `docs/design/sandbox-offline-check-procedure.md`）。
-//! 陽性対照（TASK-38.2）は偽の curl と偽の `log` の拒否行で通し、`detected` を確かめる。2 経路を通す: 評価なし（`--smoke`・`fixtures/sandbox_run/`。`evaluate` は `skipped`）と、
-//! 評価あり（`--smoke` なし・`fixtures/sandbox_run_eval/`。凍結した評価データへ 1 回だけ適用して `evaluate` が `ok`）。評価ありの実機確認は未実施（人の担当）。
+//! # 証拠の種別
 //!
-//! 既定のテスト集合から分離する理由（`.claude/rules/ci.md`）: 必要な環境（`make py-sync` で同期した `trainer/.venv` と MLX CPU）が `rust-ci` の runner に無い新規テストで、既定集合から移したものではない。
-//! `make test-trainer-integration` が `--ignored` で実行し、`python-ci`（macos-15 arm64）とローカルの `make ci` で実際に走る。
+//! テストハーネス。**実際の通信遮断も実際の `log stream` も使っていない**（launcher は
+//! プロファイル文字列を検査して素通しする偽物、`log` は合成 fixture を出す偽物）。学習データは
+//! 合成データ・CPU のみ。macOS 実機の sandbox 下での完走確認と拒否ログの記録は人の担当で、
+//! 本テストはその証拠にならない（手順は `docs/design/sandbox-offline-check-procedure.md`）。
+//! 陽性対照（TASK-38.2・#164）は偽の curl と偽の `log` の拒否行で通し、`detected` を確かめる。
+//! 2 経路を通す: 評価なし（`--smoke`・`fixtures/sandbox_run/`。`evaluate` は `skipped`）と、
+//! 評価あり（`--smoke` なし・`fixtures/sandbox_run_eval/`。凍結した評価データへ 1 回だけ適用して
+//! `evaluate` が `ok`。#314・#348）。評価ありの実機確認は未実施（人の担当）。
 //!
-//! テスト名と Makefile の同期: `Makefile` の `test-trainer-integration` は `--exact` でテスト名を指定し `1 passed` を検査する。テスト名を変えるときは Makefile も更新すること。
+//! # 既定のテスト集合から分離する理由（`.claude/rules/ci.md`）
+//!
+//! 必要な環境（`make py-sync` で同期した `trainer/.venv` と MLX CPU）が `rust-ci` の runner に無い
+//! 新規テストで、既定集合から移したものではない。`make test-trainer-integration` が `--ignored`
+//! で実行し、`python-ci`（macos-15 arm64）とローカルの `make ci` で実際に走る。
+//!
+//! # テスト名と Makefile の同期
+//!
+//! `Makefile` の `test-trainer-integration` は `--exact` でテスト名を指定し `1 passed` を検査する。
+//! テスト名を変えるときは Makefile も更新すること。
 
 #[path = "support/cli_env.rs"]
 mod cli_env;

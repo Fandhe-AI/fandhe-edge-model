@@ -1,7 +1,12 @@
-//! `--project-dir`（プロジェクトディレクトリ）の規約と、閉じ込めつきの読み書き（REQ-17・REQ-33・REQ-39・TASK-33.1-2）。
+//! `--project-dir`（プロジェクトディレクトリ）の規約と、閉じ込めつきの読み書き
+//! （REQ-17・REQ-33・REQ-39・TASK-33.1-2・#136）。
 //!
-//! 7 工程（`register → inspect → train → evaluate → select → package → infer`）は工程間の受け渡しを `--project-dir` 配下のファイルで行う
-//! （PoC-16 の「project_dir を自己完結にする」方針。工程ごとの結果 JSON は stdout の 1 つだけ）。レイアウトの名前・既定値は本モジュールの定数に集約し、各工程（`crate::stages`）は名前を直書きしない。
+//! # 位置づけ
+//!
+//! 7 工程（`register → inspect → train → evaluate → select → package → infer`）は、
+//! 工程間の受け渡しを `--project-dir` 配下のファイルで行う（PoC-16 の「project_dir を自己完結に
+//! する」方針。工程ごとの結果 JSON は stdout の 1 つだけ）。レイアウトの名前・既定値は本モジュールの
+//! 定数に集約し、各工程（`crate::stages`）は名前を直書きしない。
 //!
 //! ```text
 //! <project-dir>/                 （register が新規作成。既存なら invalid_input）
@@ -19,12 +24,25 @@
 //! └── package/                   package が作る配布パッケージ（容量が上限内のときだけ公開）
 //! ```
 //!
-//! - 入力元（暫定・オーナー確認事項）: 定義ファイルに `data` の欄は無い（スキーマ変更は承認事項）ため、`register` は定義ファイルと同じディレクトリの
-//!   固定名 `train.jsonl`（必須）・`evaluation.jsonl`（任意）を取り込む。来歴（REQ-40）も同じ流儀で任意の `train.provenance.json`・
-//!   `evaluation.provenance.json` を取り込み（来歴なしは許可）、評価データの凍結ハッシュは `evaluation.jsonl` のバイト列のみで来歴は対象外。
-//! - 閉じ込め（REQ-39）: 読み書きはガード層の [`ConfinedPackage`]（ディレクトリ fd 起点の `openat`＋`O_NOFOLLOW`、書き込みは `O_EXCL`・`mkdirat`）を通し、
-//!   既存の上書き・symlink の追従・検証後の親の差し替えによる外部への書き込みをしない。作成は cwd 配下へ閉じ込めた親の下だけで、既存の `--project-dir` は拒否する。
-//!   ディレクトリは 0700（学習ワーカーが出力先の親の権限を検査するため）。エラーの message は固定の英語語彙で、パス・データ本文・利用者の値を含めない（`security.md`）。
+//! # 入力元の規約（暫定・オーナー確認事項）
+//!
+//! 定義ファイルに `data`（データパス）の欄は無い（スキーマ変更は承認事項）ため、`register` は
+//! **定義ファイルと同じディレクトリの固定名** `train.jsonl`（必須）・`evaluation.jsonl`（任意）を
+//! 取り込む。
+//!
+//! 来歴（REQ-40）も同じ流儀で、同じディレクトリの任意の `train.provenance.json`・
+//! `evaluation.provenance.json` を取り込む（固定名は暫定）。来歴なしは許可。評価データの凍結ハッシュは
+//! `evaluation.jsonl` のバイト列のみで、来歴は凍結対象外のメタデータ。
+//!
+//! # 閉じ込め（REQ-39）
+//!
+//! プロジェクト内の読み取り・書き込みはガード層の [`ConfinedPackage`]（ディレクトリ fd 起点の
+//! `openat`＋`O_NOFOLLOW`。書き込みは `O_EXCL`・`mkdirat`）を通す（既存の上書き・symlink の追従・
+//! 検証後の親の差し替えによる外部への書き込みをしない）。プロジェクトの作成は cwd 配下へ閉じ込めた
+//! 親の下だけで、既存の `--project-dir` は拒否する。ディレクトリは所有者のみ（0700）で作る
+//! （学習ワーカーが出力先の親の権限を検査するため）。
+//!
+//! エラーの message は固定の英語語彙で、パス・データ本文・利用者の値を含めない（`security.md`）。
 
 use std::fs::File;
 use std::io::{ErrorKind, Write};

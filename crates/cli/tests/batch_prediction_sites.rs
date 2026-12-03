@@ -1,14 +1,26 @@
-//! CLI がバッチ予測 API を参考測定に使っていないことの機械照合（REQ-28・TASK-28.3）。
+//! CLI がバッチ予測 API を参考測定に使っていないことの機械照合（REQ-28・TASK-28.3・#493）。
 //!
-//! - runtime のバッチ予測 API（`infer_batch`・`infer_batch_until`・`infer_batch_partial_until`）の呼び出しは、判定経路 `crates/cli/src/infer_batch.rs`
-//!   （`infer --input-file`）だけに置く。判定経路は単体とバッチの全件一致を保証済み（TASK-28.1）で、記録への注記は不要。
-//! - 参考測定の入口 `infer_batch_for_reference` の呼び出しは 0 件。CLI の出力・記録には参考測定が無いため、`batch_prediction` を明記すべき記録も存在しない
-//!   （受け入れ条件「記録に明記される」を「該当する記録が存在しないことの機械照合」に読み替え。オーナー承認 2026-10-10）。
-//! - 今後 CLI が参考測定にバッチ API を使うときは `InferencePipeline::infer_batch_for_reference` を通し、その記録 JSON に `"batch_prediction":true` と
-//!   `"batch_prediction_notice":"<BATCH_PREDICTION_NOTICE>"`（キー・注記は `fandhe_edge_runtime::prediction_provenance` の定数が SSOT）を出す。その変更で本テストが落ちるので期待値を更新する。
-//! - 走査: `crates/cli/src` 配下の `.rs` を読み、コメント（`//`・入れ子の `/* */`）と文字列・文字リテラル（生文字列・バイト文字列を含む）を空白に置き換えてから識別子を拾う。
-//!   対象名の識別子が完全一致で、直後（空白を挟んでよい）が `(` または turbofish の `::<` のときだけ呼び出しと数える（doc コメントや文字列中の言及、`emit_infer_batch(` のような別名、
-//!   `crate::infer_batch::...` のモジュールパス、`fn infer_batch(` の定義は数えない）。走査器自体の誤検出・見逃しは本ファイルのユニットテストで固定する。証拠種別はテストハーネス。
+//! # 固定する規則
+//!
+//! - runtime のバッチ予測 API（`infer_batch`・`infer_batch_until`・`infer_batch_partial_until`）の
+//!   呼び出しは、判定経路 `crates/cli/src/infer_batch.rs`（`infer --input-file`）だけに置く。
+//!   判定経路は単体とバッチの全件一致を保証済み（TASK-28.1）で、記録への注記は不要
+//! - 参考測定の入口 `infer_batch_for_reference` の呼び出しは 0 件。CLI の出力・記録には参考測定が
+//!   無いため、`batch_prediction` を明記すべき記録も存在しない（#493 の受け入れ条件
+//!   「記録に明記される」を「該当する記録が存在しないことの機械照合」に読み替え。オーナー承認 2026-10-10）
+//! - 今後 CLI が参考測定にバッチ API を使うときは `InferencePipeline::infer_batch_for_reference` を通し、
+//!   その記録 JSON に `"batch_prediction":true` と `"batch_prediction_notice":"<BATCH_PREDICTION_NOTICE>"`
+//!   （キー・注記は `fandhe_edge_runtime::prediction_provenance` の定数が SSOT）を出す。その変更で本テストが
+//!   落ちるので、規則に沿って期待値を更新する
+//!
+//! # 走査の方法
+//!
+//! `crates/cli/src` 配下の `.rs` を読み、コメント（`//`・入れ子の `/* */`）と文字列・文字リテラル
+//! （生文字列・バイト文字列を含む）を空白に置き換えてから識別子を拾う。対象名の識別子が完全一致で、
+//! 直後（空白を挟んでよい）が `(` または turbofish の `::<` のときだけ呼び出しと数える。
+//! そのため doc コメントや文字列中の言及、`emit_infer_batch(` のような別名、
+//! `crate::infer_batch::...` のモジュールパス、`fn infer_batch(` の定義は数えない。
+//! 走査器自体の誤検出・見逃しは本ファイルのユニットテストで固定する。証拠種別はテストハーネス。
 
 use std::path::{Path, PathBuf};
 

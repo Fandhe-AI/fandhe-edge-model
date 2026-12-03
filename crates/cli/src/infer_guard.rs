@@ -1,23 +1,58 @@
 //! `infer` の `--package` と `onnx_file` を経路の閉じ込めへ通す統合（REQ-39・PoC-20 ケース 1・TASK-39.4-2・TASK-39.2-4・TASK-39.6-1）。
 //!
-//! `main.rs` が引数解析の直後に [`check_infer_path_and_format`] を呼ぶ。拒否は [`ErrorReport`]（`invalid_input`=64 等。message は
-//! `path rejected: <reason_code>` の固定語彙で、パス・`onnx_file` の値・`artifact.json` の本文を含めない）として呼び出し側が出力する。
+//! # 呼び出し文脈
 //!
-//! 検査の順序（fail-closed。2〜4 はモデルのバイト列（ONNX）に触れる前で、5 で初めて読む）:
+//! `main.rs` が `infer` の引数解析に成功した直後に [`check_infer_path_and_format`] を呼ぶ。拒否は
+//! [`ErrorReport`]（`invalid_input`=64 等。message は `path rejected: <reason_code>` の固定語彙で、
+//! パス・`onnx_file` の値・`artifact.json` の本文を含めない）として呼び出し側が JSON 1 行で出力する。
 //!
-//! 1. `--package` を workspace（カレントディレクトリ）配下へ閉じ込め、ディレクトリであることを確認する。
-//! 2. パッケージ配下の `artifact.json` を、開いた fd から上限付きで読み、`onnx_file`・`kind`・`kind_version` を取り出す（`onnx_file`・`kind`
-//!    の欠落・型違い、`kind_version` の型違いは `artifact metadata is invalid`・64。`kind_version` の欠落は版 1）。
-//! 3. `kind` と `kind` ごとの `kind_version` を許可リスト（`KindAllowlist` / `KindVersionAllowlist`）で検査する（`kind rejected: <reason_code>` / `kind_version rejected: <reason_code>`・64）。
-//! 4. `--version-ledger L` があるときだけ、`artifact.json` のバイト列の sha256 を台帳の `(model, V)`（`V` は `--version-id`、省略時は最新 model 版）と
-//!    照合する（[`verify_against_ledger`]。前版復帰）。`L` は cwd 配下へ閉じ込め `MAX_VERSION_LEDGER_BYTES` 上限つきで読む。未記録は `version is not recorded`、
-//!    不一致は `package does not match version ledger`（64）。
-//! 5. `onnx_file` をパッケージ配下（かつ workspace 配下）で開き、拡張子 `.onnx` を確認し、保持した fd を `MAX_MODEL_FILE_BYTES` 上限付きで読み切って許可制の形式検査
-//!    （ONNX のみ。外部データを持つ `qwen2_lora` だけ外部参照付きも許す〔`format_allowlist_for`〕）を通す（形式不許可は 64、超過は `limit_exceeded`=20）。
+//! # 検査の順序（fail-closed）
 //!
-//! 未検証: 戻り値を「完全性まで検証済み」と扱ってはならない。sha256 照合は `--version-ledger` 指定時の `artifact.json` と台帳の照合だけ（台帳照合は TASK-39.6 で実装済み。ONNX・語彙・校正は `stages::infer` が `artifact.json` の記録との一致を確認するので台帳の 1 件で束縛される）で、指定しなければ外部台帳による照合は行わず、台帳ファイル自体の改変も検出しない。
-//! 未確定: パッケージ形式（sha256 の欄。TASK-28・TASK-32）、読み込み前のサイズ上限の正式値（TASK-39.5-3）、`train`・`register` への `kind` 検査の統合（#136。両工程は下位層へ接続済みだがガードの `KindAllowlist` は通しておらず、候補の `artifact.json` の `kind` 検査は `stages::candidate_artifact` が担う。統合時は学習ワーカー起動前に通す）。`--input-file`・`--out` の閉じ込めは範囲外（`stages::infer` が個別に行う）。
-//! [`PathFormatCheckedInputs::kind`] は `ModelKind::parse` へ写す（ガードの許可集合 `c1`・`c3`・`autoregressive`・`qwen2_lora` とは別の層の検査で将来ずれうる）。[`PathFormatCheckedInputs::onnx`] は閉じ込めつきで開いて形式検査のみを通した [`CheckedFile`] で、このバイト列（`as_bytes`・`Read`）をランタイムへ渡し、パスから開き直さない（検証後の差し替え〔TOCTOU〕が残るため）。
+//! 1. `--package` を workspace（カレントディレクトリ）配下へ閉じ込め、ディレクトリであることを確認
+//! 2. パッケージ配下の `artifact.json` を、開いた fd から上限付きで読む
+//! 3. `onnx_file`・`kind`・`kind_version` を取り出す（`onnx_file`・`kind` の欠落・型違い、`kind_version` の型違いは `artifact metadata is invalid`・64。`kind_version` の欠落は版 1 として扱う）
+//! 4. `kind` を許可リスト（`KindAllowlist::supported()`）で検査する。拒否は
+//!    `kind rejected: <reason_code>`・64。**モデルのバイト列に触れる前**に行う（fail-closed）
+//! 5. `kind_version` を `kind` ごとの許可リスト（`KindVersionAllowlist::supported()`）で検査する。
+//!    拒否は `kind_version rejected: <reason_code>`・64。**モデルのバイト列に触れる前**に行う
+//! 6. `--version-ledger L` があるときだけ、2 で読んだ `artifact.json` のバイト列の sha256 を台帳の
+//!    `(model, V)` の記録と照合する（[`verify_against_ledger`]。前版復帰。REQ-39・TASK-39.6・#491）。
+//!    `V` は `--version-id`、省略時は台帳の最新 model 版。`L` は cwd 配下へ閉じ込めて上限
+//!    （`MAX_VERSION_LEDGER_BYTES`）つきで読む。未記録は `version is not recorded`、不一致は
+//!    `package does not match version ledger`（いずれも 64）。ONNX を開く前に行う
+//! 7. `onnx_file` を、パッケージ配下（かつ workspace 配下）の ONNX ファイルを開き、
+//!    拡張子（`.onnx`）を確認し、保持した fd を上限（`MAX_MODEL_FILE_BYTES`）付きで読み切って
+//!    許可制の形式検査（ONNX のみ許可。pickle 偽装・非 ONNX は拒否）を通す
+//!    （形式不許可は `invalid_input`=64、超過は `limit_exceeded`=20。REQ-39）
+//!
+//! 監督層（`infer_supervisor`）は同じ経路で `kind` だけを先読みし（[`peek_checked_kind`]）、
+//! 種類別の安全上限（`safety_limits_for_kind`。#435）を選ぶ。
+//!
+//! # 未検証の項目（「検証済み」ではない）
+//!
+//! 本モジュールが行うのは経路の閉じ込め・形式の許可制と、指定時の版管理台帳との照合のみ。次は**まだ検査していない**ため、
+//! 戻り値を「完全性・版まで検証済み」と扱ってはならない。
+//!
+//! - 完全性（モデルの sha256 照合）: `--version-ledger` を指定したときだけ、`artifact.json` を台帳と照合する
+//!   （ONNX・語彙・校正は `artifact.json` の記録との一致を `stages::infer` が確認するので、台帳の 1 件で
+//!   束縛される。#491）。指定しなければ外部台帳による照合は行わない。台帳ファイル自体の改変は検出しない
+//! - 読み込み前のサイズ上限の正式値: #172（TASK-39.5-3）
+//!
+//! パッケージ形式のうち sha256 の欄は未定義で、形式の確定は TASK-28・TASK-32 で行う。`kind_version` の許可リスト検査は TASK-39.6-1（#174）で実装済み。
+//! `--input-file` と `--out` の閉じ込めは本関数の範囲外で、`stages::infer` が個別に行う
+//! （`--input-file` は `open_confined`、`--out` は `OutTarget::preflight`。#459）。
+//!
+//! # 推論への接続（#136。`stages::infer`）
+//!
+//! - 返す [`PathFormatCheckedInputs::kind`] は許可リスト検査済みの `kind`。ランタイムの
+//!   `ModelKind::parse` へ写すこと。ガードの許可集合（`c1`・`c3`・`autoregressive`・`qwen2_lora`）とランタイムの
+//!   対応（`ModelKind::parse`。`autoregressive` は #420 で対応）は別の層の検査で、将来ずれうる
+//! - `train`・`register` への `kind` 検査の統合は未了（#136）。両工程は下位層へ接続済みだが、
+//!   ガードの `KindAllowlist` は通していない（候補の `artifact.json` の `kind` 検査は
+//!   `stages::candidate_artifact` が担う）。`train` へ統合する際は学習ワーカー起動前に通すこと
+//! - 返す [`PathFormatCheckedInputs::onnx`] は閉じ込めつきで開いて形式検査のみを通した [`CheckedFile`]。推論への接続では、この
+//!   バイト列（`as_bytes`・`Read`）をランタイムへ渡す（`stages::infer` はそうしている）。パスから開き直すと検証後の差し替え
+//!   （TOCTOU）が残るため、パスを受け取って自前で開く読み込み API は使わない。
 
 use std::path::Path;
 
@@ -67,7 +102,7 @@ pub struct PathFormatCheckedInputs {
     pub onnx_stat: FileStat,
 }
 
-/// 閉じ込め → `artifact.json` の上限付き読み → 解析 → `kind` 許可リスト検査。`kind_version` の検査は含まない（`check_infer_path_and_format` が続けて行う）。
+/// 閉じ込め → `artifact.json` の上限付き読み → 解析 → `kind` 許可リスト検査（手順 1〜4）。
 /// モデルのバイト列に触れる前の共通部分で、`infer` の監督層（[`peek_checked_kind`]）と共有する。
 fn read_meta_and_kind(
     workspace: &Path,

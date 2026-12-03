@@ -1,13 +1,28 @@
-//! `select` 工程: 学習済みの候補から validation 正解率が最も高い候補を選ぶ（REQ-18・REQ-27・REQ-33・TASK-33.1-2）。
+//! `select` 工程: 学習済みの候補から validation 正解率が最も高い候補を選ぶ
+//! （REQ-18・REQ-27・REQ-33・TASK-33.1-2・#136）。
 //!
-//! - 各候補の `request.json`・`result.json` を再検証つきで読み戻し（[`super::train::load_trained`]）、学習ジョブが返した validation 予測を `train.jsonl` の正解ラベルと突き合わせて
-//!   正解率を出す（評価器を呼ぶだけ。[`fandhe_edge_train::stage_files::validation_accuracy`]）。最高正解率の候補を [`select_best`]（同率は宣言順で先。乱数なし）で選び、`selection_record.json`
-//!   へ記録する。学習済みの候補が 1 件も無ければ `pending`（12）。採点の前に `split.json` をデータから再現して照合し（[`super::train::verified_split`]）、各候補の保存済み `request.json` の
-//!   validation（id・input）が分割記録の validation 全体と一致することを確認する（不一致は `invalid_input`。部分集合での選定を防ぐ。REQ-27）。開始時（記録の書き込み前）に評価データの凍結ハッシュを確認し、
-//!   不一致・凍結記録の欠落は `invalid_input` で停止する（[`super::inspect::ensure_evaluation_frozen`]。REQ-17）。
-//! - 有意性判定（REQ-18・REQ-25・TASK-18.3）: 定義に `baseline_comparison` があるときだけ、選定候補が下限基準（train 分割の majority）を validation で有意に上回るかを McNemar・Holm
-//!   （族サイズ = 既定候補の総数。脱落候補を含む）で求め、stdout の `significance` と選定記録へ残す（[`super::baseline::selection_significance`]）。比べる候補は選定対象（学習済み・`Ok`・容量除外なし）だけ。
-//!   判定は記録・報告のみで、選定・終了コードには使わない。最終 test・評価データは使わない（REQ-27。validation のみ）。
+//! # 手順
+//!
+//! 各候補の `request.json`・`result.json` を再検証つきで読み戻し（[`super::train::load_trained`]）、
+//! 学習ジョブが返した validation 予測を、`train.jsonl` の正解ラベルと突き合わせて正解率を出す
+//! （評価器を呼ぶだけで再実装しない。[`fandhe_edge_train::stage_files::validation_accuracy`]）。
+//! 最高正解率の候補を [`select_best`]（同率は宣言順で先。乱数なし）で選び、`selection_record.json`
+//! へ記録する。学習済みの候補が 1 件も無ければ `pending`（12）。
+//!
+//! 採点の前に `split.json` をデータから再現して照合し（[`super::train::verified_split`]）、各候補の
+//! 保存済み `request.json` の validation（id・input）が分割記録の validation 全体と一致することを
+//! 確認する（不一致は `invalid_input`。記録の改変による部分集合での選定を防ぐ。REQ-27）。
+//!
+//! 開始時（記録の書き込み前）に評価データの凍結ハッシュを確認し、不一致・凍結記録の欠落は
+//! `invalid_input` で停止する（[`super::inspect::ensure_evaluation_frozen`]。REQ-17）。
+//!
+//! # 有意性判定（REQ-18・REQ-25・TASK-18.3・#481）
+//!
+//! 定義に `baseline_comparison` があるときだけ、選定候補が下限基準（train 分割の majority）を
+//! validation で有意に上回るかを McNemar・Holm（族サイズ = 既定候補の総数。脱落候補を含む）で求め、
+//! stdout の `significance` と選定記録へ残す（[`super::baseline::selection_significance`]）。比べる候補は
+//! 選定対象（学習済み・`Ok`・容量除外なし）だけ。判定は記録・報告のみで、選定・終了コードには使わない。
+//! 最終 test・評価データは使わない（REQ-27。validation のみ）。
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -408,14 +423,14 @@ fn vocab_exclusion_of(
     // 語彙の保持 fd 1 本を検証（ローダー内）と容量計測（fstat）の両方で使い、開き直さない。
     // 容量を超える語彙も同じ形式検証を通し済みで、不正なら除外にせず `invalid_input` で止まる。
     // tokenizer 表現は語彙の目安超過の除外（PoC-13・40 MB）を適用しない（`has_vocab_file=false`。
-    // tokenizer.json のバイト数は語彙・特徴量変換の区分に計上する。オーナー判断 2026-10-29）。
+    // tokenizer.json のバイト数は語彙・特徴量変換の区分に計上する。オーナー判断 2026-10-29・#662）。
     let has_vocab_file = !tokenizer_repr && handles.vocab.is_some();
     let mut files = measured_members(&handles)?;
     // 選択肢表（`package` は `definition.json` を LabelTable として合計に含める）。
     let (file, path) = project.open_file(DEFINITION_FILE)?;
     files.push((PackageComponent::LabelTable, path, file));
     // 計測の 1 ファイル上限は、shard を持つ tokenizer 表現だけ重み専用の上限（2 GiB）にする（fstat のみで
-    // アロケーションしない。REQ-39。オーナー判断 2026-10-29）。
+    // アロケーションしない。REQ-39。オーナー判断 2026-10-29・#662）。
     let file_limit = if tokenizer_repr {
         MAX_SHARD_FILE_BYTES
     } else {
