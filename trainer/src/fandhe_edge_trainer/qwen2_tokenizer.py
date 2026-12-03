@@ -1,22 +1,31 @@
 """Qwen2 系 `tokenizer.json`（byte-level BPE）の標準ライブラリのみの実装（学習ワーカー用）。
 
-REQ-41・TASK-41.5-2。`kinds/qwen2_lora.py` が使う。`qwen2_model.load_base_model` が sha256 を照合し
-た後のバイト列を `Qwen2Tokenizer.from_bytes` へ渡す。通信・`transformers`・`tokenizers` に依存せず
-（REQ-38）、mlx も import しない。PoC-26 の `tools/poc26/qwen2_tokenizer.py` の移植で、BPE・正規化・
-分割の挙動は同一に保つ（Rust 推論ランタイムの tokenizer〔#594〕とは golden 契約
-`fixtures/poc26/tokenizer_golden.json` で照合する）。
+REQ-41・TASK-41.5-2。追加学習の種類 `qwen2_lora`（`kinds/qwen2_lora.py`）が、利用者が
+ローカルに置いたベースモデルの `tokenizer.json` を読み、文字列と token id を相互変換するために使う。
+`qwen2_model.load_base_model` が sha256 を照合した後のバイト列を `Qwen2Tokenizer.from_bytes` へ渡す
+（ファイルの読み込みと完全性検査は loader 側の責務）。通信・`transformers`・`tokenizers` に
+依存しない（REQ-38）。mlx も import しない。PoC-26 の `tools/poc26/qwen2_tokenizer.py` の移植で、
+BPE・正規化・分割の挙動は同一に保つ（Rust 推論ランタイムの tokenizer〔#594〕との golden 契約。
+`fixtures/poc26/tokenizer_golden.json`）。チャット形式の id 列の組み立て（`build_chat_ids`）は
+選択肢の採点で扱うため、ここには移していない。
 
-処理: NFC 正規化（normalizer が NFC のときだけ）-> 前処理の正規表現で Isolated 分割 -> 各 piece を
-UTF-8 バイト列の GPT-2 風文字表（`bytes_to_unicode`）へ写す -> merges の順位で BPE。HF `tokenizers`
-との既知の差:
-- **特殊トークン文字列を本文で照合しない**: `encode()` は `<|im_start|>` 等を通常の文字として分割す
-  る（入力本文によるプロンプト注入を塞ぐため。REQ-39）。非 special の added_tokens も同様
-- `\\p{L}`・`\\p{N}` は `unicodedata`（3.12 は Unicode 15.0）に依存し、空白は Unicode White_Space
-  の明示集合（`\\s` は U+001C〜001F を含むため）。`(?i:...)` の畳み込みも異なりうる
-- `decode()` は special トークンを除去しない（HF 既定の skip_special_tokens=True と異なる）
-- merges の重複は拒否する（HF は後勝ちの可能性があり、挙動を推測しないため。fail-closed）
+処理: NFC 正規化（normalizer が NFC のときだけ。null・キー無しなら行わない）
+-> 前処理の正規表現で Isolated 分割 -> 各 piece を UTF-8 バイト列の
+GPT-2 風文字表（`bytes_to_unicode`）へ写す -> merges の順位で BPE（`ignore_merges=false`）。
 
-不正な構造・超過は `WorkerError("invalid_data" / "limit_exceeded", ...)`。入力値は載せない。
+HF `tokenizers` との既知の差:
+
+- **特殊トークン文字列を本文で照合しない**: `encode()` は `<|im_start|>` 等を通常の文字
+  として分割する。入力本文によるプロンプト注入を塞ぐため（REQ-39）。
+- `\\p{L}`・`\\p{N}` は Python の `unicodedata`（Python 3.12 は Unicode 15.0）のカテゴリに依存する。
+- 空白は Unicode White_Space の明示集合を使う（Python の `\\s` は U+001C〜001F を含むため）。
+- 非 special の added_tokens も本文では照合しない（注入防止のための意図的な差）。
+- `decode()` は special トークンを除去しない（HF 既定の skip_special_tokens=True と異なる）。
+- 前処理の `(?i:...)` の大文字小文字畳み込みは Python と Oniguruma で異なりうる。
+- merges の重複は拒否する（HF は後勝ちの可能性があり、挙動を推測しないため。fail-closed）。
+
+不正な構造は `WorkerError("invalid_data", ..., INVALID_INPUT)`、サイズ・長さ・件数の超過は
+`WorkerError("limit_exceeded", ..., LIMIT_EXCEEDED)` にする。メッセージに入力値を載せない。
 """
 
 from __future__ import annotations

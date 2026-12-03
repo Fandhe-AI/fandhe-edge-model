@@ -1,21 +1,28 @@
 """Qwen2 系ベースモデル（config・safetensors・tokenizer）の安全な読み込みと forward（MLX）。
 
-REQ-41・REQ-39・TASK-41.5-2。`kinds/qwen2_lora.py` が使う、ローカルのベースモデルの入口
-`load_base_model` と、選択肢採点用の logits `[B, L, vocab]` を返す `Qwen2Model`。PoC-26 の
-`tools/poc26/qwen2_model.py` から読み込みと forward だけを移植した。推論ランタイム・配布パッケージ
-には入らない（REQ-32）。通信しない・重みを自動取得しない（REQ-38）。mlx は import 時に読み込むため、
-選択口（`kinds/__init__.py`）からは遅延 import のまま呼ぶ。
+REQ-41・REQ-39・TASK-41.5-2。追加学習の種類 `qwen2_lora`（`kinds/qwen2_lora.py`）が、
+利用者がローカルに置いたベースモデルを読むための入口 `load_base_model` と、選択肢採点用の
+logits `[B, L, vocab]` を返す `Qwen2Model` を提供する。LoRA の付与と学習・選択肢の採点は
+本モジュールの上に載せる。PoC-26 の `tools/poc26/qwen2_model.py` から読み込みと forward
+だけを移植したもの（PoC は証跡として残す）。推論ランタイム・配布パッケージには入らない（REQ-32）。
+通信しない・重みを自動取得しない（REQ-38）。mlx はこのモジュールの import 時に読み込むため、
+選択口（`kinds/__init__.py`）からは遅延 import のまま呼ぶこと。
 
 読み込みの安全方針（REQ-39）:
+
 - 重みは `.safetensors` の名前だけを受け付け、`mx.load(format="safetensors")` でのみ解釈する
-  （`.bin`・`.pt` 等の pickle 系は名前の段階で拒否。偽装された中身は解析失敗で `invalid_data`）
+  （pickle 系の `.bin`・`.pt` は名前の段階で拒否。偽装された中身は解析失敗で `invalid_data`）。
 - 経路は `guard.confine` で閉じ込め、ディレクトリ fd 起点の `O_NOFOLLOW` でメンバーを開く
-  （検証後の差し替え対策。ディレクトリは列挙しない）
+  （検証後の差し替え対策。ディレクトリは列挙しない）。
 - 各ファイルは 1 度だけ読み、そのバイト列の sha256 を呼び出し側の期待値と照合してから解釈する
-  （期待値のない読み込み経路は持たない）
-- 読む前に fstat でサイズ（1 ファイル・合計・件数）とメモリ見積もりを `ResourceBudget` と比べる
+  （照合と使用の間で差し替えられない）。期待値のない読み込み経路は持たない。
+- 読む前に fstat でサイズ（1 ファイル・合計・件数）とメモリ見積もりを `ResourceBudget` と比べる。
 - 対応範囲外の設定（`_SUPPORTED`）は `invalid_config`、壊れたファイル・形状 / キーの不整合は
-  `invalid_data`、sha256 不一致は `integrity_check_failed`。メッセージにパス・内容を載せない
+  `invalid_data`、sha256 不一致は `integrity_check_failed` で止める。
+  メッセージにパス・内容を載せない。
+
+Rust 側の学習リクエストへ「ベースモデルのディレクトリと期待 sha256」を載せる配線は後続
+（本モジュールは引数で受け取るだけ）。
 """
 
 from __future__ import annotations

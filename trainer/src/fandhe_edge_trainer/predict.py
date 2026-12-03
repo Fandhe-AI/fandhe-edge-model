@@ -1,21 +1,24 @@
 """学習直後の validation 予測の振り分け（REQ-18・REQ-19・REQ-27）。
 
-`cli.py::run_worker_train` が、リクエストに `validation_inputs` がある場合だけ学習直後
-（同じプロセス内・メモリ上の `trained` を使う）に呼ぶ単一の入口。kind ごとの予測処理を
-1 箇所で振り分け、kind の追加時の変更を本モジュールだけに閉じる（`kinds/__init__.py::Kind`
-プロトコルには `predict` を含めない）。
+`cli.py::run_worker_train` が、リクエストに `validation_inputs` がある場合だけ
+学習直後（同じプロセス内・メモリ上の `trained` を使う）に呼ぶ単一の入口。
+kind ごとの予測処理を 1 箇所で振り分け、kind の追加時に変更箇所を本モジュール
+だけに閉じる（`kinds/__init__.py::Kind` プロトコルには `predict` を含めない。
+オーナー判断で振り分け関数を 1 つにまとめる方針）。
 
-- `qwen2_lora`: 選択肢スコアリング（`kinds/qwen2_lora.py::predict_records`。各選択肢の
-  条件付き対数尤度の argmax を対応づけ (b) で解決。REQ-41・TASK-41.5-4）。`scores` を除き、
-  理由別の件数だけを stderr へ 1 行出す
-- `c1`・`c3`: 学習時の順伝播（`TfidfLogReg.__call__`・`ByteCNN.__call__`）の argmax
-  （`kinds/c1.py::predict_labels`・`kinds/c3.py::predict_labels`）
-- `autoregressive`: `predict_records`（対応づけ (b)）から `scores` を除く。対応づけに
-  失敗したレコードは `status:"error"`（判定不能を含む。REQ-19b・TASK-19b.2）とし、全件を
-  消費した後に理由別の件数だけを stderr へ 1 行報告する（id・入力本文は出さない）
+- `qwen2_lora`: 選択肢スコアリング（`kinds/qwen2_lora.py::predict_records`。各選択肢の条件付き
+  対数尤度の argmax を対応づけ (b) で解決。REQ-41・TASK-41.5-4）。`autoregressive` と同じく
+  `scores` を除き、理由別の件数だけを stderr へ 1 行出す
+- `c1`・`c3`: 学習時の順伝播（`TfidfLogReg.__call__`・`ByteCNN.__call__`）の
+  argmax（`kinds/c1.py::predict_labels`・`kinds/c3.py::predict_labels`）
+- `autoregressive`: 既存の `predict_records`（対応づけ (b)）から `scores` を除く。
+  対応づけに失敗したレコードは `status:"error"`（判定不能を含む。REQ-19b・
+  TASK-19b.2）とし、全件を消費した後に理由別の件数だけを stderr へ 1 行報告する
+  （id・入力本文は出さない。c1・c3 は分類器の argmax で対応づけ失敗が起きない）
 
-**推論関数へ渡すのは `(id, input)` だけ**（REQ-27。正解ラベル・分割情報を受け取らない）。
-予測時間もジョブ全体の `resource_budget`（学習の壁時計上限）の対象になる。
+**推論関数へ渡すのは `(id, input)` だけ**（REQ-27。正解ラベル・分割情報を
+受け取らない）。予測時間もジョブ全体の `resource_budget`（学習の壁時計上限）の
+対象になる（Rust 側 `run_train` の締め切りが予測も覆う）。
 """
 
 from __future__ import annotations

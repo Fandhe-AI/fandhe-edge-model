@@ -1,21 +1,27 @@
 """成果物（モデルパッケージ）の書き出し・完全性検証。
 
 Rust 側 `Artifact` 構造体（PoC-16。`docs/spec/03-poc/core-cli-vertical-slice/core/src/
-artifact.rs`）とフィールド名・型を揃える。本ワーカーは学習・ONNX 書き出しまでを担い、
-複数候補からの選定（TASK-18.x）は行わないため、`candidate_label` には学習した種類の
-名前（例: "c3"）を入れる（選定処理が複数候補を比較する際にこの値を上書きする）。
+artifact.rs`）とフィールド名・型を揃える。本ワーカーは C3 の学習・ONNX 書き出しまでを
+担い、複数候補（C1・C3 等）からの選定（TASK-18.x）は行わないため、`candidate_label`
+には学習した種類の名前（例: "c3"）を入れる（将来 TASK-18.x 側の選定処理が複数候補の
+成果物を比較する際、この値を選定結果で上書きする）。
 
-**`onnx_sha256`**（PoC-16 の構造体からの拡張。REQ-39）: `model.onnx` に書いたバイト列の
-SHA-256（小文字 16 進数）。`verify_output` は書いた直後の自己整合性（主張するバイト列と
-実際に読めるバイト列の一致）だけを確認する。暗号学的な改ざん検知ではなく、同じ信頼
-境界内の自己矛盾の検出に留まる。読み込み時の検証は推論ランタイム・パッケージ層
-（TASK-28・TASK-30.x）の責務で、本モジュールは記録までを担う。
+**`onnx_sha256`（PoC-16 の `Artifact` 構造体からの拡張フィールド）**: `model.onnx`
+に書き込んだ厳密なバイト列の SHA-256（小文字 16 進数）を記録する（AGENTS.md
+ガード層「完全性と版」・REQ-39）。`verify_output` はワーカーが書いた直後に
+自己整合性（「書いたと主張するバイト列」と「実際に読めるバイト列」が一致するか）
+だけを確認する。これは暗号学的な改ざん検知（署名等）ではなく、ワーカー・
+スーパーバイザーという同じ信頼境界内での自己矛盾の検出に留まる。配布パッケージを
+実際に読み込む側（推論ランタイム・パッケージ層。REQ-39 の完全性・TASK-28・
+TASK-30.x）が、読み込み時にこの `onnx_sha256` を検証する契約は別途そちら側の
+責務とする（本モジュールはハッシュを記録するところまでを担う）。
 
-**自己完結パッケージ**（`qwen2_lora`。REQ-41・TASK-41.6-3）: `artifact.json`・`model.onnx`・
-外部データ shard（`weights-NNNNN.bin`）・`tokenizer.json` をベースモデル無しで揃える。
-`artifact.json` に追加欄（`input_representation`・`tokenizer_file`・`tokenizer_sha256`・
-`external_data`・`scoring`・`base_model`）を足し、`verify_output` が tokenizer と全 shard の
-sha256 も照合する。追加ファイルは `open_new_member`（`Kind.export_onnx` の `open_member`）で作る。
+**自己完結パッケージ（`qwen2_lora`。REQ-41・TASK-41.6-3）**: 成果物ディレクトリは
+`artifact.json`・`model.onnx`・外部データ shard（`weights-NNNNN.bin`）・`tokenizer.json`
+で、推論に必要なものがベースモデルのディレクトリ無しで揃う。`artifact.json` に追加欄
+（`input_representation: tokenizer`・`tokenizer_file`・`tokenizer_sha256`・`external_data`・
+`scoring`・`base_model`）を足し、`verify_output` が tokenizer と全 shard の sha256 も照合する。
+追加ファイルは `open_new_member`（`Kind.export_onnx` の `open_member`）で作る。
 """
 
 from __future__ import annotations

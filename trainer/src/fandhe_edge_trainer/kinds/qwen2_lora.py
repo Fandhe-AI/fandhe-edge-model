@@ -1,22 +1,30 @@
 """追加学習の種類 `qwen2_lora`（ベースモデル Qwen2 系＋LoRA）の学習（REQ-41・TASK-41.5-3）。
 
-選択口（`kinds/__init__.py::_registry`）から呼ばれる。ローカルのベースモデル
-（`qwen2_model.load_base_model`）に LoRA を付け、選択肢のラベル文字列を chat template 形式で生成する
-損失で MLX 学習する。出力は選択肢の採点だけで自由生成はしない（REQ-19b の対応づけ (b) と同じ）。既定
-候補には入れず、明示時だけ使う。
+学習ワーカーの選択口（`kinds/__init__.py::_registry`）から呼ばれる。利用者がローカルに置いた
+ベースモデル（`qwen2_model.load_base_model`）に LoRA を付け、選択肢のラベル文字列を
+chat template 形式で生成する損失で MLX 学習する。出力は選択肢の採点だけで、自由生成はしない
+（REQ-19b の対応づけ (b) と同じ考え方）。既定候補には入れず、利用者が明示したときだけ使う。
 
 ベースモデルの所在は種類固有の `config` で受ける（トップレベルの入出力契約は変えない）:
-- `base_model_dir`（必須）: `request.root` からの相対パス（`guard.confine` が root 配下へ閉じ込
-  める）、または絶対パス（CLI の `train --base-model-dir` が cwd 配下へ閉じ込めて正準化したもの。
-  `guard.resolve_external_dir` が別の root として開く）。どちらも `..`・symlink は拒否
-- `base_model_sha256`（必須）: {ファイル名: sha256}（照合は `load_base_model`）
-- `base_model_name`（必須）: 来歴の名前。`base_model_license`・`base_model_origin` は任意（無ければ
-  `null`）
 
-seed は Python・NumPy・MLX それぞれに設定し、時間予算に達したら打ち切らず `limit_exceeded`（20）で止
-める。予測は選択肢の条件付き対数尤度（長さ正規化なし）の argmax を対応づけ (b) で選択肢 ID に解
-決し、解決できなければ `status:"error"`。`export_onnx` は `open_member` で shard と `tokenizer.json`
-を作り、`artifact.json` の追加欄を返す（自己完結。TASK-41.6-3）。mlx は関数内で遅延 import する。
+- `base_model_dir`: `request.root` からの相対パス、または絶対パス（必須）。相対は `guard.confine` が
+  `request.root` 配下へ閉じ込め、絶対（CLI の `train --base-model-dir` が cwd 配下へ閉じ込めて
+  正準化したもの）は `guard.resolve_external_dir` が別の root として開く。どちらも `..`・
+  symlink は拒否
+- `base_model_sha256`: {ファイル名: sha256}（必須。照合は `load_base_model`）
+- `base_model_name`: 来歴の名前（必須）。`base_model_license`・`base_model_origin`: 任意
+
+seed は Python・NumPy・MLX のそれぞれで明示的に設定する（バッチ順は seed 付き permutation、
+LoRA の初期化は `mx.random.key(seed)`）。時間予算に達したら打ち切らず `limit_exceeded`（20）
+で止める。予測は選択肢の条件付き対数尤度の採点（`predict_records`。長さ正規化なし）で、
+argmax を対応づけ (b)（`autoregressive.map_scores_to_choice`）で選択肢 ID に解決し、解決できない
+ものは `status:"error"`（判定不能）にする。ONNX の採点グラフと shard の書き出しは
+`qwen2_onnx.export_scoring_onnx`。`export_onnx`（Kind 契約）は `open_member` で shard と
+`tokenizer.json` を成果物ディレクトリへ作り、`artifact.json` へ足す追加欄（tokenizer・shard の
+sha256・選択肢表・ベースモデルの来歴）を返す（自己完結パッケージ。TASK-41.6-3）。
+来歴の `base_model_name`（必須）・`base_model_license`・`base_model_origin`（任意。無ければ
+`null`。捏造しない）は種類固有の `config` で受ける。
+mlx は関数内で遅延 import する（選択口の import を軽く保つ）。
 """
 
 from __future__ import annotations

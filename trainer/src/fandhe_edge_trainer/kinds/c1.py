@@ -1,22 +1,47 @@
 """kind="c1"（バイト n-gram TF-IDF + 多クラスロジスティック回帰。REQ-19・TASK-19.2）。
 
-C3（`kinds/c3.py`）と並ぶ既定候補。PoC（文字 n-gram + scikit-learn）から意図的に変えた点: (1) 入力表
-現はバイトのみ（`encoding.py`。C3 と同じトークン化から得たバイト値の n-gram）、(2) 依存は mlx・
-numpy・onnx のみ（scikit-learn・scipy は未承認。dependency-policy.md）で、TF-IDF・L2 正規化・
-ロジスティック回帰を自前実装し、ONNX 側も `TfIdfVectorizer` を手組みのグラフへ組み込む。
+C3（`kinds/c3.py`）と並ぶ既定候補のもう一つ。PoC は文字 n-gram + scikit-learn を
+使っていたが、本実装は以下の 2 点を意図的に変更している。
 
-**詰め物トークン（id=0）を含む n-gram は語彙に入れない**: `TfIdfVectorizer` は入力行の全長（バッチ内
-最長に合わせた詰め物を含む）で照合するため、id=0 を含む n-gram があると、他系列由来の詰め物と単独系
-列末尾の詰め物とで結果が変わりうる（REQ-28 の一致契約が崩れる）。語彙構築は入力行の実長だけから
-抽出し、書き出し直前に pool に 0 が無いことも検証して、違反は fail-closed で拒否する。
+1. **入力表現はバイトのみ**（README「入力方針（要点）」・`encoding.py`）。
+   文字 n-gram ではなく、C3 と同じトークン化（`encode_bytes`。バイト値 +1、
+   0 は詰め物）から得たバイト値の n-gram を特徴量にする。PoC との差異は
+   spec 側の Issue（fandhe-edge-model-spec#1）で記録済み。
+2. **依存は mlx・numpy・onnx のみ**（scikit-learn・scipy は未承認。
+   dependency-policy.md）。TF-IDF の語彙構築・重み計算・L2 正規化・
+   ロジスティック回帰の学習をすべて numpy・MLX で自前実装し、ONNX 側も
+   `TfIdfVectorizer` 演算子を手組みのグラフへ組み込む。
 
-**TF-IDF に標準の `mode="TFIDF"` は使わない**: 線形の `tf * idf` では sklearn 互換の sublinear TF
-（`1 + ln(tf)`）を表せない。`mode="TF"` の出力に sublinear 変換・idf 乗算・L2 正規化を手組みし
-（`_export_c1_onnx`）、学習側 `_build_sparse_features` も同じ式にする。
+**詰め物トークン（id=0）を含む n-gram は語彙に絶対に入れない**（C3 の
+docstring 2〜3 番と同種の理由）。ONNX の `TfIdfVectorizer` は入力行の
+全長（バッチ内で最も長い系列に合わせて 0 で埋められた列も含む）に対して
+n-gram 照合を行うため、語彙が id=0 を含む n-gram を 1 つでも持つと、
+その n-gram がバッチ内の他系列由来の詰め物と単独系列末尾の詰め物とで
+異なる形で照合されうる（REQ-28 の一致契約が崩れる）。本実装は語彙構築
+段階で入力行の実長（詰め物より前の部分）だけから n-gram を抽出することで
+そもそも id=0 を含む n-gram を生成しない。書き出し直前にも pool に 0 が
+無いことを検証し、違反があれば fail-closed で拒否する。
 
-**`ngram_counts`/`pool_int64s` のレイアウト**（`onnx.reference` で検証済み）: `ngram_counts[i]` は長
-さ `i+1` の n-gram の開始位置で、サイズ 1 から `ngram_max` まで隙間なく数える。`ngram_min > 1` でも
-要素数は `ngram_max` とし、`ngram_min` 未満のサイズは要素数 0 にする。
+**TF-IDF の重み付けは ONNX 標準の `mode="TFIDF"` を使わない**。標準モードは
+`tf * idf`（線形）のみで、sklearn 互換の sublinear TF（`1 + ln(tf)`）を
+表現できないため、`mode="TF"`（生カウント）の出力に対して sublinear
+変換・idf 乗算・L2 正規化を後続ノードとして手組みする（本モジュールの
+docstring 末尾・`_export_c1_onnx` 参照）。学習側の numpy 特徴量計算
+（`_build_sparse_features`）もまったく同じ式を使う（数値一致がテスト
+`tests/test_c1_mlx_onnx_parity.py` の前提）。
+
+**`TfIdfVectorizer` の `ngram_counts`/`pool_int64s` レイアウト**: ONNX の
+リファレンス実装（`onnx/reference/ops/op_tfidf_vectorizer.py`）を確認した
+結果、`ngram_counts[i]` は「長さ `i+1` の n-gram が `pool_int64s` 内で
+始まる要素位置」を表し、**サイズ 1 から `ngram_max` までを隙間なく数える**
+（`min_gram_length` はどのサイズを実際に照合対象にするかを決めるだけで、
+`ngram_counts` の添字とサイズの対応 `i -> i+1` そのものはずらさない）。
+そのため `ngram_min > 1` の場合、`ngram_counts` の要素数は
+`ngram_max`（`ngram_max - ngram_min + 1` ではない）とし、`ngram_min` 未満の
+サイズには要素数 0（開始位置を進めない）を割り当てる。この挙動は
+`onnx.reference.ReferenceEvaluator` で実際に検証済み（`tests/test_c1_batch_parity.py`・
+`tests/test_c1_mlx_onnx_parity.py` が n-gram レンジ 1..1 以外のケースでも
+一致することを確認する）。
 """
 
 from __future__ import annotations
@@ -234,16 +259,31 @@ def _build_vocabulary(
 ) -> _Vocabulary:
     """学習データ全体から語彙（列順固定）を構築する（1 パス目: 文書頻度の計数）。
 
-    - 方式: 文書頻度は「その n-gram を含む文書数」なので、文書ごとに `np.unique` で一意化してから
-      数える。集計はチャンク単位の `np.concatenate` → `np.unique(..., return_counts=True)` →
-      既存の集計との再マージで行い、相異なる `(n, key)` ごとに Python の辞書操作を挟まない
-    - メモリ上限（REQ-39）: 1 文書あたりの窓数は実列幅 `max_len`（`request.max_bytes` 以下）から
-      `max_len * (ngram_max - ngram_min + 1)` で頭打ちにでき、`MAX_C1_VOCAB_CHUNK_WINDOW_ELEMENTS`
-      をこれで割った件数を `chunk_size` とする。1 チャンクの一時配列の合計要素数を目標上限
-      （int64 換算で既定約 32 MiB）程度に抑える。「これまでに見た相異なる `(n, key)`」配列
-      （`running_keys`/`running_counts`）は `MAX_C1_VOCAB_CANDIDATES` 件を超えたら打ち切る
-      （1 件 16 bytes なので上限でも 1 GiB 未満）
-    - チャンク間で `resource_budget.check()`（壁時計・RSS）を呼ぶ
+    numpy で完結させる（Python dict のキーごとのループは使わない）: 1 文書分の
+    n-gram 抽出・文書内の重複除去（`np.unique`。文書頻度は「その n-gram を
+    含む文書数」であり文書内の出現回数ではないため、文書ごとに一意化してから
+    数える）は文書ごとの `numpy` 呼び出しで行うが、文書頻度の集計そのものは
+    チャンク単位で `np.concatenate` → `np.unique(..., return_counts=True)` →
+    既存の集計と `np.unique(..., return_inverse=True)` で再マージする形で
+    行い、相異なる `(n, key)` の対 1 つごとに Python の辞書操作を挟まない。
+
+    メモリの最悪値の見積もり（チャンクサイズを固定値
+    にせず、1 チャンクの一時配列サイズが確保前に見積もった上限を超えないよう
+    動的に決める）: 1 文書あたりの候補 n-gram 数（窓の総数）は `ids_arr` の
+    実際の列幅 `max_len`（`request.max_bytes` 以下）を用いて
+    `max_len * (ngram_max - ngram_min + 1)` で頭打ちにできる（各サイズごとに
+    高々 `max_len` 個の窓）。1 チャンクあたりの窓要素数の目標上限
+    `MAX_C1_VOCAB_CHUNK_WINDOW_ELEMENTS` をこの 1 文書あたり上限で割った件数を
+    `chunk_size`（1 チャンクに含める文書数）とすることで、1 チャンク分の
+    一時配列（`doc_key_arrays`・`chunk_all`・`chunk_keys`/`chunk_counts`）の
+    合計要素数を `MAX_C1_VOCAB_CHUNK_WINDOW_ELEMENTS` 程度（int64 換算で
+    既定値約 32 MiB）に抑える。集計後に保持する「これまでに見た相異なる
+    `(n, key)`」配列（`running_keys`/`running_counts`）は
+    `MAX_C1_VOCAB_CANDIDATES` 件を超えたら打ち切る（REQ-39。1 件あたり
+    int64 2 本 = 16 bytes なので上限でも高々 1 GiB 未満）。
+
+    文書を `chunk_size` 件ごとのチャンクに分けて処理し、チャンク間で
+    `resource_budget.check()`（壁時計・RSS）を呼ぶ。
     """
     n_docs = ids_arr.shape[0]
     max_len = int(ids_arr.shape[1]) if ids_arr.ndim == 2 and ids_arr.shape[1] > 0 else 1
