@@ -1,30 +1,21 @@
 //! ベースモデルのディレクトリ内ファイルを開く入口（REQ-41・REQ-39・TASK-41.2-2・#398）。
 //!
-//! 追加学習（REQ-41）で利用者がローカルパスで渡すベースモデルのディレクトリ
-//! （`model.safetensors`・`tokenizer.json` 等）を、読む前にガード層で検査する。役割は
-//! 「名前の字句検査 → 閉じ込め付き open → 読み込み前のサイズ確認 → 内容の形式照合」だけで、
+//! 追加学習（REQ-41）で利用者がローカルパスで渡すベースモデルのディレクトリ（`model.safetensors`・`tokenizer.json` 等）を、
+//! 読む前に「名前の字句検査 → 閉じ込め付き open → 読み込み前のサイズ確認 → 内容の形式照合」の順で検査する。
 //! 経路・サイズ・形式の判定は [`crate::package`]・[`crate::file_size`]・[`crate::format`] に委譲する。
 //!
-//! - ディレクトリの受付は [`crate::package::confine_package`] をそのまま使う。root は呼び出し側
-//!   （CLI 配線時。TASK-41.5・#425）が決める。ディレクトリ自身に閉じ込めるなら
-//!   `confine_package(dir, Path::new("."))`
-//! - メンバーは保持 fd 起点の `O_NOFOLLOW` で開く。`..`・絶対パス・symlink（末尾も親も）は拒否し、
-//!   パスを開き直さない（検証後の差し替え対策）。このため HF cache の `snapshots/<rev>/`
-//!   （blobs への symlink）は拒否される。実ファイルとして置いたディレクトリを渡すこと
-//! - 検査順序は 名前 → 経路 → サイズ（fstat。1 バイトも読まない）→ 形式。名前と内容が食い違う
-//!   もの（pickle 偽装を含む）は `format_not_allowed` で拒否する
-//! - 利用者由来のパス・ファイル名・内容はエラーの値（Debug・source を含む）にもメッセージにも含めない。
-//!   経路・形式の拒否は終了コードと理由コードだけに畳む
-//!
-//! - サイズ上限は重み（safetensors）が 5 GiB（[`MAX_BASE_MODEL_FILE_BYTES`]。パッケージ側の shard 上限 2 GiB とは別。#655）、
+//! - 前提: ディレクトリの受付は [`crate::package::confine_package`]。root は呼び出し側（TASK-41.5・#425）が決める
+//! - メンバーは保持 fd 起点の `O_NOFOLLOW` で開き、パスを開き直さない。`..`・絶対パス・symlink（末尾も親も）は拒否するため、
+//!   HF cache の `snapshots/<rev>/`（blobs への symlink）は拒否される。実ファイルとして置いたディレクトリを渡すこと
+//! - サイズは fstat で確かめ（1 バイトも読まない）、名前と内容が食い違うもの（pickle 偽装を含む）は `format_not_allowed` で拒否する
+//! - 利用者由来のパス・ファイル名・内容はエラーの値（Debug・source を含む）にもメッセージにも含めない。経路・形式の拒否は終了コードと理由コードだけに畳む
+//! - サイズ上限は重み（safetensors）が 5 GiB（[`MAX_BASE_MODEL_FILE_BYTES`]。パッケージ側の shard 上限 2 GiB とは別）、
 //!   `tokenizer.json` が 1 GiB（`MAX_READ_FILE_BYTES`）
+//! - `train --kind qwen2_lora` の起動前照合は [`verify_base_model_sha256`]（#628）。定義の `base_model.sha256` の全ファイルを開いて
+//!   sha256 を比べる。`config.json` は形式の許可リストに無い（JSON の解釈は学習ワーカー）ため、名前・経路・サイズ（64 KiB。
+//!   学習ワーカーの `MAX_BASE_MODEL_CONFIG_BYTES` と同値）だけを確かめてストリームでハッシュする。重みはヘッダーだけ検査して
+//!   本体を固定長バッファで、`tokenizer.json` は [`open_base_model_file`] の検査を通したバイト列をハッシュする（#672）
 //!
-//! - `train --kind qwen2_lora` の起動前照合（#628）は [`verify_base_model_sha256`]。定義の `base_model.sha256` の
-//!   全ファイルを開いて sha256 を比べる。`config.json` は形式の許可リストに無い（JSON の解釈は学習ワーカー）ため、
-//!   名前・経路・サイズ（64 KiB。学習ワーカーの `MAX_BASE_MODEL_CONFIG_BYTES` と同値）だけを確かめてストリームで
-//!   ハッシュする。重み・`tokenizer.json` は [`open_base_model_file`] の検査を通したバイト列をハッシュする
-//!
-//! 起動前照合の重み（safetensors）はヘッダーだけ検査して本体を固定長バッファでハッシュする（#672）。
 //! ponytail: `tokenizer.json` と [`open_base_model_file`] は上限（1 GiB・重み 5 GiB）までメモリへ読み切る。
 //! ハードリンクで外部ファイルを指すメンバーは経路では検出できない（必要なら `st_nlink > 1` を拒否）。
 

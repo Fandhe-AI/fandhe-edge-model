@@ -1,28 +1,20 @@
 //! パッケージ単位の経路の閉じ込め（REQ-39・PoC-20 ケース 1・TASK-39.4-2・#159）。
 //!
-//! CLI の `infer --package <dir>` と、パッケージ内メタデータ `artifact.json` の `onnx_file`
-//! を、二段の境界で閉じ込める。CLI・MCP・TUI が同じ検査を通れるよう、JSON の解釈を持たない
-//! ガード層に置く（REQ-33・REQ-36・REQ-37）。
+//! CLI の `infer --package <dir>` と、パッケージ内メタデータ `artifact.json` の `onnx_file` を、二段の境界で閉じ込める。
+//! CLI・MCP・TUI が同じ検査を通れるよう、JSON の解釈を持たないガード層に置く（REQ-33・REQ-36・REQ-37）。
 //!
 //! # 二段の境界
 //!
-//! 1. パッケージディレクトリは workspace（呼び出し側が渡すルート。CLI ではカレント
-//!    ディレクトリ）配下でなければならない（[`confine_package`]）
-//! 2. パッケージ内のメンバー（`artifact.json`・`onnx_file`）はパッケージ配下でなければ
-//!    ならず、加えて開いた fd の実パスが workspace 配下であることを再確認する
-//!    （[`ConfinedPackage::open_member`]）。`confine_package` は検証したパッケージの
-//!    ディレクトリ fd を `O_NOFOLLOW` で開いて保持し（実パスが検証結果と一致しなければ拒否）、
-//!    メンバーはその fd を起点に開く。検証後にパッケージのパスが別ディレクトリ（symlink 等）へ
+//! 1. パッケージディレクトリは workspace（呼び出し側が渡すルート。CLI ではカレントディレクトリ）配下でなければならない（[`confine_package`]）
+//! 2. パッケージ内のメンバー（`artifact.json`・`onnx_file`）はパッケージ配下でなければならず、加えて開いた fd の実パスが workspace 配下であることを
+//!    再確認する（[`ConfinedPackage::open_member`]）。`confine_package` は検証したパッケージのディレクトリ fd を `O_NOFOLLOW` で開いて保持し
+//!    （実パスが検証結果と一致しなければ拒否）、メンバーはその fd を起点に開く。検証後にパッケージのパスが別ディレクトリ（symlink 等）へ
 //!    差し替えられても、検証済みのパッケージ以外は読めない
 //!
 //! # 呼び出し元の義務
 //!
-//! 返した [`File`] だけを読み、パスから開き直さない（開き直すと TOCTOU が残る）。
-//! 検査の順序は「経路 → サイズ → 形式」（[`crate::path`] のモジュール文書）。
-//!
-//! # 判定（fail-closed）
-//!
-//! Linux・macOS 以外では [`PathRejection::UnsupportedPlatform`]（`open_member` 側）で拒否する。
+//! 返した [`File`] だけを読み、パスから開き直さない（開き直すと TOCTOU が残る）。検査の順序は「経路 → サイズ → 形式」（[`crate::path`]）。
+//! Linux・macOS 以外では [`PathRejection::UnsupportedPlatform`]（`open_member` 側）で拒否する（fail-closed）。
 
 use std::fs::File;
 use std::path::Path;

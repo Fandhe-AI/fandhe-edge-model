@@ -2,24 +2,20 @@
 //! PoC-20 ケース 3・C-16）。
 //!
 //! 暫定上限 [`MAX_READ_FILE_BYTES`]（1 GiB）を超えるファイルを、中身を 1 バイトも読まずに拒否する。
-//! 本実装は模擬ではなく、開いたハンドルへの `fstat`（[`File::metadata`]）による実際のサイズ確認である。
-//! この暫定値は推論経路（ガード層）向けで、学習ワーカーの上限（`trainer` の `limits.py`）とは別。
+//! 開いたハンドルへの `fstat`（[`File::metadata`]）による実際のサイズ確認で、値は推論経路（ガード層）向け。
+//! 学習ワーカーの上限（`trainer` の `limits.py`）とは別。
 //!
 //! # 設計上の要点
 //!
-//! - 検査は**ハンドル基準**。PoC のパス基準の確認と違い、[`crate::path::open_confined`] が返した
-//!   ハンドルを開き直さないため、確認と読み込みの間の差し替え（TOCTOU）を再び開かない
+//! - 検査は**ハンドル基準**。[`crate::path::open_confined`] が返したハンドルを開き直さないため、確認と読み込みの間の差し替え（TOCTOU）を再び開かない
 //! - 検査順序は 経路 → サイズ → 形式。通常ファイル以外（FIFO・デバイス等）も拒否する
-//! - 天井 [`MAX_READ_FILE_BYTES`] は [`effective_read_limit`] で `format`・`version_ledger` の
-//!   読み込み口にも適用され、呼び出し側は 1 GiB を超える上限を渡せない
-//! - 確認後にファイルが伸びても頭打ちになるよう、[`SizeCheckedFile`] は生の `File` を返さず、
-//!   上限内読み込み（[`SizeCheckedFile::read_to_end_bounded`]・
-//!   [`SizeCheckedFile::read_to_end_bounded_with_path`]）だけを公開する。実効上限 + 1 バイトで
-//!   打ち切り、超過は `Result` のエラーで返すため、切り詰めた内容を正常入力として渡せない
+//! - 天井 [`MAX_READ_FILE_BYTES`] は [`effective_read_limit`] で `format`・`version_ledger` の読み込み口にも適用され、呼び出し側は 1 GiB を超える上限を渡せない
+//! - 確認後にファイルが伸びても頭打ちになるよう、[`SizeCheckedFile`] は生の `File` を返さず、上限内読み込み
+//!   （[`SizeCheckedFile::read_to_end_bounded`]・[`SizeCheckedFile::read_to_end_bounded_with_path`]）だけを公開する。
+//!   実効上限 + 1 バイトで打ち切り、超過は `Result` のエラーで返すため、切り詰めた内容を正常入力として渡せない
 //! - 拒否メッセージにパス・ファイル内容を含めない（size・limit の数値のみ）
 //!
 //! 複数ファイル（shard）の合計上限は [`crate::split_files`]（TASK-41.2-5・#580）。
-//!
 //! CLI の `infer --input-file` への配線と `ToErrorReport` 写像は #136 の範囲。
 
 use crate::path::{ConfinedPath, PathRejection, open_confined};

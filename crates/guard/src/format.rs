@@ -1,35 +1,23 @@
 //! 許可リストによるファイル形式判定基盤（REQ-39「形式・種別の検査」・TASK-39.2-1・#153）。
 //!
-//! 読み込もうとするファイルの形式を、拡張子ではなく先頭バイトの構造から判定し、
-//! 許可リストに含まれる形式だけを通す。許可済みの証明は
-//! [`open_checked_file`] が実ファイルの内容を検査して返す [`CheckedFile`] だけが持ち、バイト列と形式を切り離せない。
-//! 検査したバイト列はメモリに保持して [`CheckedFile`] で渡し、検査後の書き換えを防ぐ。許可リスト方式のため、判定できない
-//! 内容（[`FileFormat::Unknown`]）は常に拒否する（fail-closed）。
+//! ファイルの形式を拡張子ではなく先頭バイトの構造から判定し、許可リストに含まれる形式だけを通す。許可済みの証明は [`open_checked_file`] が実ファイルの内容を
+//! 検査して返す [`CheckedFile`] だけが持ち、バイト列と形式を切り離せない（検査したバイト列をメモリに保持して渡し、検査後の書き換えを防ぐ）。
+//! 判定できない内容（[`FileFormat::Unknown`]）は常に拒否する（fail-closed）。
 //!
 //! # 責務境界
 //!
-//! - ファイルは呼び出し側が指定する上限（`max_bytes`）以内でメモリへ読み切り、そのバイト列で判定する。
-//!   ONNX は top-level の tag と長さだけをたどり、LEN の中身は解釈しない。
-//!   pickle 等の中身は解釈・展開・実行しない
-//! - ONNX の判定は ModelProto と `graph`（GraphProto）の top-level 構造の「形の検査」であり、
-//!   意味の検証ではない（空の graph・output の無い graph は拒否）。node / initializer の中身は検査しない。
-//!   最終的な解析の成否は読み込み時の ONNX Runtime に委ねる。
-//!   一方、テンソルの外部データ参照（`external_data`・`data_location`）は graph・サブグラフ・functions・
-//!   training_info 内の TensorProto をすべて降りて検出し、1 件でもあれば拒否する（参照先は追わない）
-//! - 経路の閉じ込め（TASK-39.4）は本モジュールの責務外。サイズ上限は呼び出し側（CLI の統合は TASK-39.2-4・#156）が渡し、
-//!   ガード層の天井 `MAX_READ_FILE_BYTES`（1 GiB。TASK-39.5-3・#172）で丸めて強制する
-//! - 拡張子と内容の照合による偽装拒否は `model_file` モジュール（TASK-39.2-2・#154）で上に重ねた
-//!
-//! pickle プロトコル 0/1（テキスト opcode 始まり）は誤検出が多いため固定シグネチャでは
-//! 判定せず、ONNX の構造検査にも通らないので `Unknown` として拒否される。
+//! - ファイルは呼び出し側が指定する上限（`max_bytes`）以内でメモリへ読み切って判定する。pickle 等の中身は解釈・展開・実行しない。
+//!   pickle プロトコル 0/1（テキスト opcode 始まり）は誤検出が多く固定シグネチャで判定しないため、`Unknown` として拒否される
+//! - ONNX は ModelProto と `graph` の top-level の tag と長さだけをたどる「形の検査」で、意味の検証ではない（空の graph・output の無い graph は拒否。
+//!   node / initializer の中身は検査せず、解析の成否は読み込み時の ONNX Runtime に委ねる）。テンソルの外部データ参照（`external_data`・`data_location`）は
+//!   graph・サブグラフ・functions・training_info 内の TensorProto をすべて降りて検出し、1 件でもあれば拒否する（参照先は追わない）
+//! - 経路の閉じ込め（TASK-39.4）は責務外。サイズ上限は呼び出し側（TASK-39.2-4・#156）が渡し、天井（1 GiB。TASK-39.5-3・#172）で丸める。偽装拒否は `model_file`（TASK-39.2-2・#154）
 //!
 //! # ベースモデル形式（REQ-41・TASK-41.2-1・#397）
 //!
-//! 判定順は safetensors（pickle シグネチャとの衝突回避のため先頭）→ 固定シグネチャ → ONNX → tokenizer JSON → `Unknown`。safetensors はヘッダーの形
-//! （データ部は解釈しない）、tokenizer JSON は `model.type` を持つ object の形だけを見る
-//! （検査本体は `fandhe_edge_core::base_model_format`。ガード層に serde を入れないため）。
-//! `.bin`・`.pt` の実体は pickle か zip で、固定シグネチャにより `Pickle`・`Zip` となり
-//! [`FormatAllowlist::base_model`] に入らず拒否される（中身は解釈しない）。
+//! 判定順は safetensors（pickle シグネチャとの衝突回避のため先頭）→ 固定シグネチャ → ONNX → tokenizer JSON → `Unknown`。safetensors はヘッダーの形、
+//! tokenizer JSON は `model.type` を持つ object の形だけを見る（検査本体は `fandhe_edge_core::base_model_format`。ガード層に serde を入れないため）。
+//! `.bin`・`.pt` の実体は `Pickle`・`Zip` となり、[`FormatAllowlist::base_model`] に入らず拒否される。
 
 use crate::file_size::effective_read_limit;
 use fandhe_edge_core::base_model_format;

@@ -1,32 +1,22 @@
 //! 版管理台帳（REQ-39・TASK-39.3-1・#167。PoC-20 ケース 7 の `manifest_add_version` 相当）。
 //!
-//! モデル・データ・実験の版ごとに、版 ID・sha256 ハッシュ・作成時刻を記録して取り出す。
-//! ガード層の「完全性と版」（親 TASK-39.3・#166）のうち、本モジュールは記録と取得だけを担う。
+//! モデル・データ・実験の版ごとに、版 ID・sha256 ハッシュ・作成時刻を記録して取り出す。ガード層の「完全性と版」（親 TASK-39.3・#166）のうち、
+//! 記録と取得、ロールバック対象の検証を担う。追記のみで、同じ `(種別, 版 ID)` の再記録は拒否し、記録済みハッシュの差し替えを防ぐ（完全性）。
 //!
-//! # 責務境界
+//! # 契約
 //!
-//! - 前版へのロールバック対象の検証（成果物のハッシュ再計算・台帳記録との一致検証）は
-//!   実装済み（TASK-39.3-2・#168。[`VersionLedger::verify_rollback_to`]・[`VersionLedger::verify_rollback_to_previous`]）。
-//!   検証機能であり、復元操作そのもの（配置先への書き込み・現在版の切り替え）ではない。
-//!   PoC-20 ケース 7 は台帳から記録を引くだけでファイルからは再計算していないため、本実装は
-//!   対象版の成果物を閉じ込め検証付きで開いて上限付きでメモリへ読み込み、そのバイト列から
-//!   sha256 を再計算して、一致したときだけ検証に使ったバイト列ごと [`VerifiedVersion`] を返す（不一致は [`LedgerError::HashMismatch`] で fail-closed）。
-//!   配置先への物理コピー・現在版ポインタは未実装（台帳は追記のみで可変状態を持たない）。CLI 配線は
-//!   `package` が `version_ledger.json` を記録し `infer --version-ledger`・`--version-id` で照合する（#518）
-//! - 永続化は [`VersionLedger::to_file`]・[`VersionLedger::from_file`]（#491）。直列化の形は共通コアの
-//!   `version_ledger_record`（ガード層に `serde` を入れない）で、読み戻しは既存の [`VersionId::new`]・
-//!   [`CreatedAt::from_unix_seconds`]・[`VersionLedger::record`]（重複・件数の検査）を通す。台帳ファイル自体の
-//!   改変（読み取り専用を外して全体を書き直すこと）は検出しない（#491 の契約で範囲外）
-//! - [`VersionLedger::record_file`] は `(root, candidate)` を受け取り、[`crate::path::open_confined`]
-//!   で閉じ込め検証と open を一体で行う。返されたハンドルだけからサイズ上限付きでハッシュを
-//!   計算し、パスを開き直さない（`../`・絶対パス・symlink によるルート外参照と、検証後の差し替え
-//!   〔TOCTOU〕を拒否する。同一 inode の in-place 改変は防げないため、利用側が使う内容は
-//!   検証に使ったバイト列に固定する。REQ-39）。CLI への組み込みは TASK-39.4-2・#159
+//! - ロールバック対象の検証（TASK-39.3-2・#168。[`VersionLedger::verify_rollback_to`]・[`VersionLedger::verify_rollback_to_previous`]）は、
+//!   対象版の成果物を閉じ込め検証付きで開いて上限付きでメモリへ読み込み、そのバイト列から sha256 を再計算する（PoC-20 ケース 7 は台帳記録を引くだけだった）。台帳記録と一致したときだけ、
+//!   検証に使ったバイト列ごと [`VerifiedVersion`] を返す（不一致は [`LedgerError::HashMismatch`] で fail-closed）。復元操作（配置先への書き込み・現在版の切り替え）は持たない
+//! - 永続化は [`VersionLedger::to_file`]・[`VersionLedger::from_file`]（#491）。直列化は共通コアの `version_ledger_record`（ガード層に `serde` を入れない）で、
+//!   読み戻しは [`VersionId::new`]・[`CreatedAt::from_unix_seconds`]・[`VersionLedger::record`]（重複・件数の検査）を通す。台帳ファイル自体の改変
+//!   （読み取り専用を外して全体を書き直すこと）は検出しない。CLI は `package` が `version_ledger.json` を記録し、`infer --version-ledger`・`--version-id` で照合する（#518）
+//! - [`VersionLedger::record_file`] は `(root, candidate)` を受け取り、[`crate::path::open_confined`] で閉じ込め検証と open を一体で行い、返されたハンドルだけから
+//!   サイズ上限付きでハッシュを計算してパスを開き直さない（`../`・絶対パス・symlink によるルート外参照と検証後の差し替え〔TOCTOU〕を拒否する。同一 inode の
+//!   in-place 改変は防げないため、利用側が使う内容は検証に使ったバイト列に固定する。REQ-39）。CLI への組み込みは TASK-39.4-2・#159
 //! - ファイルサイズ上限の値は TASK-39.5 が決め、本モジュールは渡された値を強制する
-//! - 追記のみ。同じ `(種別, 版 ID)` の再記録は拒否し、記録済みハッシュの差し替えを防ぐ（完全性）
 //!
-//! 時刻は共通コア・データ契約の型を流用せず本モジュールの [`CreatedAt`] で持つ
-//! （ガード層は共通コアのみに依存する方針のため。REQ-32）。
+//! 時刻は共通コアの型を流用せず本モジュールの [`CreatedAt`] で持つ（ガード層は共通コアのみに依存する方針のため。REQ-32）。
 
 use crate::file_size::effective_read_limit;
 use crate::path::{ConfinedPath, PathRejection, open_confined};
