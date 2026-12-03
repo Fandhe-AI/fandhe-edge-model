@@ -3,7 +3,7 @@
 schema_version 1 の形（`__main__.py` の `train` サブコマンドが `--request <path>` で
 受け取る JSON ファイルの中身。スーパーバイザー〔`supervisor.py`〕はこのファイルを
 1 回だけ読み、検証済みの同じバイト列を子プロセス〔`_worker`〕の標準入力へ渡す。
-`_worker` はファイルパスからの再読込を行わない。P1）:
+`_worker` はファイルパスからの再読込を行わない）:
 
 ```json
 {
@@ -47,8 +47,8 @@ schema_version 1 の形（`__main__.py` の `train` サブコマンドが `--req
 `validation_inputs` は任意項目（学習ジョブ内での採点用 validation 入力。
 `[{"id": str, "input": str}, ...]`。**正解ラベルは受け取らない**〔REQ-27。要素に
 他のキーがあれば拒否する〕。検証は `_validate_validation_inputs`。あれば学習直後に
-同じプロセス内で予測し、結果の `validation_predictions` として返す。issue #84
-PR #238）。リクエスト全体が `MAX_REQUEST_BYTES` で縛られるため、運べる量の実効上限は
+同じプロセス内で予測し、結果の `validation_predictions` として返す）。
+リクエスト全体が `MAX_REQUEST_BYTES` で縛られるため、運べる量の実効上限は
 そちらで決まる。
 
 `time_limit_seconds`・`rss_limit_bytes` は任意項目（省略時は `limits.py` の
@@ -71,14 +71,14 @@ Rust 側 CLI（呼び出し元）が担う設計だが、本ワーカーは単�
 時点）と使用（実際の読み書き・`mkdir`・`rename`）を同じ fd に束縛することで、
 検証後に経路の途中がシンボリックリンクへ差し替えられる TOCTOU を防ぐ。
 
-**`out_dir` の所有権はスーパーバイザーに一元化する**（P0-1・P0-2 の見直し）:
+**`out_dir` の所有権はスーパーバイザーに一元化する**:
 `prepare_out_dir`・`finalize_out_dir`・`cleanup_reservation` は
 **スーパーバイザー（`supervisor.py`）だけが呼ぶ**。`_worker` は `out_dir` の
 予約・確定・後始末のいずれにも関与しない。理由: `_worker` は壁時計・RSS 超過で
 いつ強制終了されてもおかしくない別プロセスであり、強制終了された時点で
 `_worker` が持っていた fd はすべて失われる。強制終了後に「経路の名前を頼りに
 予約の後始末を再構築する」設計は、名前が一致するというだけの根拠で別物を
-消してしまう TOCTOU を生む（実際に P0-1 として指摘された）。スーパーバイザーは
+消してしまう TOCTOU を生む。スーパーバイザーは
 `_worker` を監視するだけで自身は強制終了されない前提のプロセスなので、
 予約に使った fd（`parent_fd`・`tmp_fd`）をジョブの最初から最後まで手放さずに
 持ち続けられる。強制終了は `_worker` だけに afflict する。キャンセル
@@ -324,7 +324,7 @@ def read_request_bytes(path: Path) -> bytes:
 
     **`supervisor.py::run_supervised_train` はファイルをここで 1 回だけ読み、
     その同じバイト列を `parse_request_bytes` でパース・検証したうえで、子プロセス
-    （`_worker`）の標準入力へそのまま渡す**（P1: リクエストファイルへの経路を
+    （`_worker`）の標準入力へそのまま渡す**（リクエストファイルへの経路を
     スーパーバイザーと子プロセスがそれぞれ再読込すると、検証後にファイルが
     書き換えられた場合、両者が異なる内容を見てしまう TOCTOU になる。検証済みの
     バイト列を固定して子へ渡すことでこれを防ぐ）。
@@ -370,7 +370,7 @@ def load_request(path: Path) -> TrainRequest:
 
     `_worker` は本関数を使わず、標準入力から読んだバイト列を
     `parse_request_bytes` → `validate_request` へ直接渡す（`cli.py::run_worker_train`
-    参照。ファイルパスから読み直さない。P1）。
+    参照。ファイルパスから読み直さない）。
     """
     raw = read_request_bytes(path)
     parsed = parse_request_bytes(raw)
@@ -383,13 +383,13 @@ def validate_request(raw: Any) -> TrainRequest:
     unknown = set(raw) - _REQUEST_FIELDS
     if unknown:
         # フィールド名はリクエスト JSON の全体サイズ上限（MAX_REQUEST_BYTES）まで
-        # 利用者が自由に長くできるため、切り詰めてから埋め込む（P1-1）。
+        # 利用者が自由に長くできるため、切り詰めてから埋め込む。
         raise _invalid(f"request has unknown fields: {truncate_list_for_message(sorted(unknown))}")
 
     schema_version = raw.get("schema_version")
     # `bool` は `int` のサブクラスであり、`True == 1` が成り立つ（`True !=
     # SCHEMA_VERSION` は False になり、`bool` を素通りさせてしまう）。
-    # `type(v) is int` で明示的に除外してから比較する（P1）。文字列等の場合は
+    # `type(v) is int` で明示的に除外してから比較する。文字列等の場合は
     # 値そのものを埋め込まない（無制限の長さになりうるため。型名だけ示す）。
     if type(schema_version) is not int:
         raise _invalid(
@@ -456,7 +456,7 @@ def validate_request(raw: Any) -> TrainRequest:
     max_result_bytes = MAX_RESULT_BYTES
     if validation_inputs is not None:
         # 結果の上限をリクエストごとに正確に計算し、天井を超えるなら学習を始める前に
-        # 拒否する（正常な結果が上限で弾かれる状況を作らない。P1 指摘対応。
+        # 拒否する（正常な結果が上限で弾かれる状況を作らない。
         # `crates/train/src/request.rs::with_validation_inputs` と同じ）。
         max_result_bytes = validation_result_bytes_bound(
             label_order, [rid for rid, _text in validation_inputs]
@@ -534,7 +534,7 @@ def validation_result_bytes_bound(label_order: list[str], ids: list[str]) -> int
     `MAX_RESULT_BYTES` ＋ 配列の余裕 ＋ Σ（予測 1 件の固定部分 ＋ その `id` の
     エスケープ後の最大長 ＋ ラベル集合のうちエスケープ後に最長のラベルの長さ）。
     Rust 側 `validation_result_bytes_bound` と同じ式（共有 fixture
-    `result_cap_cases.json` で一致を確認する。issue #84 PR #238 レビュー）。
+    `result_cap_cases.json` で一致を確認する）。
     """
     longest_label = max((_json_escaped_len_bound(label) for label in label_order), default=0)
     total = MAX_RESULT_BYTES + _VALIDATION_PREDICTIONS_ARRAY_SLACK_BYTES
@@ -628,8 +628,8 @@ def load_train_examples(
     備え、実際に読んだ量でも判定する）、(3) 検証を通過した examples の件数。
 
     `resource_budget` を渡すと、`check_every` 行ごと（既定 1024）に
-    `resource_budget.check()`（壁時計・RSS。`budget.py` 参照）を呼ぶ（P0-1:
-    最大 64 MiB・20 万件の学習データを読み込む処理自体も、学習ジョブ全体の
+    `resource_budget.check()`（壁時計・RSS。`budget.py` 参照）を呼ぶ
+    （最大 64 MiB・20 万件の学習データを読み込む処理自体も、学習ジョブ全体の
     資源上限の対象にする。呼び出し元〔`cli.py`〕が学習ループ・ONNX 書き出しと
     **同じ** `ResourceBudget` インスタンスを渡すことで、リクエスト全体を通じた
     単一の予算として扱う）。
@@ -728,11 +728,10 @@ class OutDirReservation:
 
     **本予約の全ライフサイクル（作成・子プロセスへの fd 引き渡し・確定・
     後始末）はスーパーバイザー（`supervisor.py`）が一貫して保持する**
-    （P0-1・P0-2 の見直し。以前はワーカー〔`_worker`〕がこれを保持していたが、
-    ワーカーは強制終了されうる別プロセスであり、その場合ワーカー内の
-    `tmp_fd`・`OutDirReservation` は失われる。そのため、強制終了後の後始末を
-    「経路の名前を頼りに再構築する」処理が必要になり、名前が一致するというだけで
-    他人のディレクトリを消してしまう TOCTOU が残っていた。fd を最初から
+    （ワーカー〔`_worker`〕は強制終了されうる別プロセスであり、その場合ワーカー内の
+    `tmp_fd`・`OutDirReservation` は失われる。強制終了後の後始末を
+    「経路の名前を頼りに再構築する」と、名前が一致するというだけで
+    他人のディレクトリを消してしまう TOCTOU になる。fd を最初から
     最後まで手放さないスーパーバイザーだけがこの予約を扱うことで、
     「経路を再構築して後始末する」処理自体が丸ごと不要になる。ワーカーは
     `--out-fd <n>` で渡された一時ディレクトリの fd へ書き込むだけで、
@@ -758,7 +757,7 @@ def _tmp_name_prefix(name: str) -> str:
 
 
 # --------------------------------------------------------------------------
-# macOS 拡張 ACL 検査（Codex レビュー再指摘・オーナー承認 2026-09-27）。
+# macOS 拡張 ACL 検査（オーナー承認 2026-09-27）。
 # `out_dir` の親ディレクトリへの書き込みが「所有者のみ」に限られていることを、
 # POSIX パーミッションビットに加えて macOS の拡張 ACL（`chmod +a` 等で
 # `group:everyone allow ...` のように付与される追加の許可）についても検査する。
@@ -776,7 +775,7 @@ def _tmp_name_prefix(name: str) -> str:
 #   `finally` で必ず 1 回だけ解放する（リーク・二重解放のいずれもしない）。
 # - `ctypes` は stdlib のため、本検査を追加しても学習ワーカー側の依存方針
 #   （dependency-policy.md）・`supervisor.py` の mlx・onnx・numpy 非依存
-#   （P0-2）を崩さない。
+#   を崩さない。
 # --------------------------------------------------------------------------
 
 _ACL_TYPE_EXTENDED = 0x00000100
@@ -964,7 +963,7 @@ def _reject_extended_acl_allow(fd: int) -> None:
     POSIX ACL の名前付きエントリ（`_reject_posix_acl_write_grant` 参照）を
     検査する。macOS の拡張 ACL・Linux の POSIX ACL は、いずれも POSIX の
     パーミッションビットに現れないため、uid/mode 検査だけでは検出
-    できない（Codex レビュー再指摘。オーナー承認 2026-09-27）。macOS の
+    できない（オーナー承認 2026-09-27）。macOS の
     deny エントリのみ（例: Finder が既定で `~/Documents` 等に付与する
     `group:everyone deny delete` 等）は追加の書き込み許可を与えないため
     合格とする。
@@ -1042,7 +1041,7 @@ def _assert_parent_dir_exclusive(parent_fd: int) -> None:
     確認する（POSIX の uid/mode 検査 + 拡張 ACL 検査。macOS は拡張 ACL、
     Linux は POSIX ACL を検査する）。`prepare_out_dir`
     （予約前）・`finalize_out_dir`（`os.rename` 直前）の 2 箇所から同じ検査を
-    呼ぶ（P0。Codex レビュー再指摘。オーナー承認 2026-09-27）。
+    呼ぶ（オーナー承認 2026-09-27）。
 
     親ディレクトリに書き込めるのは所有者（実行ユーザー）と root のみである
     ことを、呼び出し側が保持し続けている fd を使って予約時と rename 直前の
@@ -1092,7 +1091,7 @@ def prepare_out_dir(entry: guard.ConfinedEntry) -> OutDirReservation:
     ディレクトリを `os.rename` で置き換える（本モジュールの docstring も参照）。
 
     **予約前に親ディレクトリが排他的（実行ユーザーのみ書き込み可能）であることを
-    確認する**（P0。`os.mkdir`・`os.rename` はいずれも `dir_fd` の指す実体
+    確認する**（`os.mkdir`・`os.rename` はいずれも `dir_fd` の指す実体
     そのものへは書き込むが、その親ディレクトリに他ユーザーが書き込める場合、
     `finalize_out_dir` の `stat` から `os.rename` までの間に、同じ親
     ディレクトリ配下で `tmp_name`（予約した一時ディレクトリと同名）を
@@ -1164,7 +1163,7 @@ def prepare_out_dir(entry: guard.ConfinedEntry) -> OutDirReservation:
 def finalize_out_dir(reservation: OutDirReservation) -> None:
     """予約済みの `out_dir`（空ディレクトリ）を一時ディレクトリの内容で確定させる。
 
-    確定前に 2 つの実体を確認する（P0-2: `rename` は名前しか受け取らないため、
+    確定前に 2 つの実体を確認する（`rename` は名前しか受け取らないため、
     fd を握っているだけでは名前の差し替えを防げない。直前に必ず名前と fd の
     実体を突き合わせる）:
     1. `tmp_name` が今も自分の `tmp_fd` と同じ実体を指しているか
@@ -1183,7 +1182,7 @@ def finalize_out_dir(reservation: OutDirReservation) -> None:
     扱う）。
 
     **`os.rename` の直前に、親ディレクトリの排他性（uid/mode + 拡張 ACL）を
-    保持中の `parent_fd` で再検査する**（P0。Codex レビュー再指摘。オーナー
+    保持中の `parent_fd` で再検査する**（オーナー
     承認 2026-09-27）: `prepare_out_dir` での予約時点から本関数が呼ばれる
     までの間に、親ディレクトリの状態（所有者・パーミッション・ACL）が
     変わっている可能性がある。`_assert_parent_dir_exclusive` を rename 直前に
@@ -1193,8 +1192,8 @@ def finalize_out_dir(reservation: OutDirReservation) -> None:
     `cleanup_reserved_out_dir` で解放してから `output_conflict` とする
     （まだ何も rename していないので、`out_dir` を安全に片付けられる）。
 
-    **`os.rename` の成功後にも、公開した実体が検証した実体と同一かを再確認する**
-    （P0）: 親ディレクトリの排他性を直前に再検査した時点で、`rename` の瞬間に
+    **`os.rename` の成功後にも、公開した実体が検証した実体と同一かを再確認する**:
+    親ディレクトリの排他性を直前に再検査した時点で、`rename` の瞬間に
     `tmp_name` を差し替えられるのは実行ユーザー自身（プロセスの信頼境界と
     同じであり、本モジュールの検査対象外。`_assert_parent_dir_exclusive`
     docstring 参照）と root だけである。post-rename の inode 照合は、この
@@ -1248,13 +1247,13 @@ def finalize_out_dir(reservation: OutDirReservation) -> None:
             ExitCode.INVALID_INPUT,
         )
 
-    # P0: rename 直前に親ディレクトリの排他性を再検査する（本関数の
+    # rename 直前に親ディレクトリの排他性を再検査する（本関数の
     # ドキュメントコメント参照）。この時点までに out_dir が自分の予約と
     # 一致することは確認済み（直前のブロック）なので、失敗時は out_dir 自体を
     # 安全に片付けてよい（`cleanup_reserved_out_dir` は reserved_id 一致・
     # 空の場合にのみ rmdir するため、二重に安全）。`WorkerError` に限らず
     # あらゆる例外（`BaseException`。ACL API 呼び出し・ctypes 境界で
-    # 想定外の例外が起きた場合を含む）で予約を残置しない（監査指摘 P2）。
+    # 想定外の例外が起きた場合を含む）で予約を残置しない。
     try:
         _assert_parent_dir_exclusive(parent_fd)
     except BaseException:
@@ -1273,7 +1272,7 @@ def finalize_out_dir(reservation: OutDirReservation) -> None:
             ExitCode.INVALID_INPUT,
         ) from e
 
-    # P0: rename 成功後、公開された実体が検証済みの tmp_fd と同一かを再確認する
+    # rename 成功後、公開された実体が検証済みの tmp_fd と同一かを再確認する
     # （本関数のドキュメントコメント参照。検証していない実体を成功扱いにしない）。
     try:
         published_st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
@@ -1350,7 +1349,7 @@ def cleanup_reserved_out_dir(entry: guard.ConfinedEntry, reserved_id: ReservedId
 def _release_tmp(reservation: OutDirReservation) -> bool:
     """作業用一時ディレクトリ（中身を含む）を解放する。`out_dir` 側には触れない。
 
-    P0-2: 中身の削除は保持している `tmp_fd`（名前ではなく実体に束縛された fd）
+    中身の削除は保持している `tmp_fd`（名前ではなく実体に束縛された fd）
     経由でのみ行い、名前を再解決しない（`_cleanup_tmp_contents_via_fd`）。
     `rmdir` の直前にだけ `tmp_name` が今も同じ実体（`tmp_id`）を指しているかを
     確認する。この stat→rmdir の間隙は残るが、`cleanup_reserved_out_dir` と
@@ -1380,7 +1379,7 @@ def _release_tmp(reservation: OutDirReservation) -> bool:
 def _cleanup_tmp_contents_via_fd(tmp_fd: int) -> None:
     """既に開いている一時ディレクトリの fd から中身を列挙して削除する。
 
-    P0-2: 名前で再オープンしない（`tmp_fd` を閉じた後に同名で開き直すと、
+    名前で再オープンしない（`tmp_fd` を閉じた後に同名で開き直すと、
     その間に別プロセスがその名前を別のディレクトリへ差し替えていた場合、
     無関係なディレクトリの中身を削除してしまう TOCTOU になる）。
     渡された `tmp_fd` はここでは閉じない（呼び出し元が管理する）。

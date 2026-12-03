@@ -3,7 +3,7 @@
 `supervisor.py` の `_current_child_status`（darwin 分岐）から呼ばれ、`_worker` の
 RSS とゾンビ状態を **外部プロセスを起動せずに** 取得する。macOS の `/bin/ps` は
 setuid root のため `sandbox-exec` 下では exec が EPERM になり、監視が不能になって
-`runtime_error` で終わっていた（#327。REQ-38 の sandbox 下の完走・REQ-39 の資源
+`runtime_error` で終わる（REQ-38 の sandbox 下の完走・REQ-39 の資源
 上限監視）。libproc の呼び出しは setuid に依存せず、sandbox の内外で同じ結果を返す
 ことを実機（Apple M4 Max・macOS 27.0・Python 3.12）で確認している（証拠種別: 実機）。
 
@@ -31,13 +31,13 @@ setuid root のため `sandbox-exec` 下では exec が EPERM になり、監視
 - `PROC_FLAG_INEXIT = 0x4`: `bsd/sys/proc_info.h`。終了処理中を示す `pbsi_flags` のビット。
 - `SZOMB = 5`: `bsd/sys/proc.h`。
 
-終了処理中の子（#327）: ゾンビになる直前は `pbsi_status` が SRUN のまま `pbsi_flags` に
+終了処理中の子: ゾンビになる直前は `pbsi_status` が SRUN のまま `pbsi_flags` に
 `PROC_FLAG_INEXIT` が立ち、TASKINFO は失敗する（実機で観測。証拠種別: 実機）。これを
 「読めない」とすると正常終了しかけの子を監視不能と誤判定するため、`(0, False)` で返す。
 終了処理中で TASKINFO が取れない間は RSS を観測できないため 0 として返す。INEXIT の
 まま居座る子を止める手段は `monitor_child` の締め切り（時間上限）とキャンセルだけで
 あり、締め切り判定を変更する際はこの経路を考慮すること。`(0, False)` を返しても回収は
-しない（#178 の不変条件）。次のポーリングでゾンビとして検知される。
+しない（上記の回収しない不変条件）。次のポーリングでゾンビとして検知される。
 """
 
 from __future__ import annotations

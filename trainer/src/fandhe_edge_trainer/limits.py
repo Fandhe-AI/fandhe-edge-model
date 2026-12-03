@@ -36,7 +36,7 @@ from __future__ import annotations
 MAX_REQUEST_BYTES = 1 * 1024 * 1024
 
 #: 学習ジョブ内での採点用 validation 入力（リクエストの `validation_inputs`。
-#: REQ-18・REQ-27。issue #84 PR #238・選択肢 2）の上限。値は Rust 側の
+#: REQ-18・REQ-27）の上限。値は Rust 側の
 #: `crates/train/src/limits.rs` および `fandhe_edge_core`（`MAX_INFER_INPUT_BYTES`・
 #: `judgment::MAX_INPUT_ID_BYTES`）と揃え、共有 fixture
 #: （`fixtures/train_contract/limits.json`）で照合する。
@@ -63,7 +63,7 @@ MAX_RESULT_BYTES = 1 * 1024 * 1024
 #: `contract.py::validation_result_bytes_bound`（許可するラベル・id から正確に
 #: 計算。Rust 側 `validation_result_bytes_bound` と同じ式。共有 fixture
 #: `result_cap_cases.json` で照合）で決め、この天井を超えるリクエストは
-#: `validate_request` が `limit_exceeded` で拒否する（issue #84 PR #238 レビュー）。
+#: `validate_request` が `limit_exceeded` で拒否する。
 MAX_RESULT_BYTES_WITH_VALIDATION = 64 * 1024 * 1024
 
 #: 現行値: 64 MiB（累積読み取りバイト数で判定する）。根拠: 仮置き（実運用データ
@@ -146,7 +146,7 @@ MAX_TRAIN_RSS_BYTES = 8 * 1024 * 1024 * 1024
 #: 証拠種別: 実機（Apple M5・32 GiB の PoC）。
 #: 値は Rust `crates/train/src/limits.rs::MAX_QWEN2_LORA_TRAIN_RSS_BYTES` と同値
 #: （fixtures/train_contract/limits.json で照合）。
-#: 上限緩和はオーナー判断 2026-11-04・#689（先の 12 GiB は 2026-10-27・#665）。REQ-39・REQ-41。
+#: 上限緩和はオーナー判断 2026-11-04・#689。REQ-39・REQ-41。
 MAX_QWEN2_LORA_TRAIN_RSS_BYTES = 24 * 1024 * 1024 * 1024
 
 
@@ -168,7 +168,7 @@ MAX_TRAIN_SAMPLE_STEPS = 20_000_000
 #: 現行値: 50,000,000（学習データ全体を数値トークン列へエンコードした際の
 #: 総トークン数〔examples 件数 × max_bytes の見積もり〕の上限）。エンコード
 #: 結果を Python のリストのリストとして保持すると、この見積もりを経ずに際限
-#: なくメモリを確保してしまうため、エンコード前に検査する（P0-1）。検査の
+#: なくメモリを確保してしまうため、エンコード前に検査する。検査の
 #: 仕組み自体はセキュリティレビュー由来だが、`50_000_000` という具体的な数値
 #: を導く計算式はコメントに無い。根拠: 仮置き。証拠種別: 仮置き。
 #: 状態: オーナー確認済み（2026-09-27。Issue #11。現行値のまま確定）。
@@ -189,8 +189,8 @@ MAX_MODEL_BYTES = 40 * 1024 * 1024
 #: 追加学習の種類 `qwen2_lora` の書き出しモデル上限（20 GiB。REQ-39・REQ-41・
 #: TASK-41.6-6・#582・#654）。LoRA 統合後の bf16 書き出しはベース重みとほぼ同じ大きさに
 #: なるため、40 MiB（`MAX_MODEL_BYTES`）とは両立しない（#430）。
-#: 根拠: 7B（Qwen2.5-7B）の bf16 重み 15,231 MB の約 1.4 倍（オーナー判断 2026-10-25・#654。
-#: 当初の 8 GiB は 1.5B の 3087 MB の約 2.8 倍だった。#582）。Rust ガード層
+#: 根拠: 7B（Qwen2.5-7B）の bf16 重み 15,231 MB の約 1.4 倍（オーナー判断 2026-10-25・#654）
+#: 。Rust ガード層
 #: `MAX_PACKAGE_TOTAL_BYTES`・`MAX_BASE_MODEL_TOTAL_BYTES` と同値で、推論側で読めない大きさは
 #: 書き出させない。証拠種別: 推定。
 MAX_QWEN2_LORA_MODEL_BYTES = 20 << 30
@@ -255,8 +255,7 @@ MAX_C3_WEIGHT_DECAY = 1.0
 # は具体的な数値を導く計算式を持たないため証拠種別=仮置き（根拠=仮置き）。
 # `MAX_C1_C` は `MIN_C1_C` と対で並べているが、下限のような有限性からの計算式は
 # 持たない（`l2_coef = 0.5 / (C * n_examples)` は C が大きいほど 0 に近づく
-# だけで非有限にはならないため、上限を導く計算根拠にはならない。レビュー
-# 指摘〔codex, Issue #11 PR #15〕）。
+# だけで非有限にはならないため、上限を導く計算根拠にはならない）。
 # --------------------------------------------------------------------------
 
 #: n-gram の n の許容上限。base-257 キー化（`kinds/c1.py::_ngram_keys`）は
@@ -285,8 +284,7 @@ MAX_C1_MAX_FEATURES = 2_000_000
 #: 持たない（正則化が実質ゼロに近づく設定を許容し続けてよいかという妥当性の
 #: 論点であり、有限性の論点ではない）。現行値 1.0e6 は具体的な数値を導く
 #: 計算式を持たない暫定値。根拠: 仮置き。証拠種別: 仮置き。
-#: 状態: オーナー確認済み（2026-09-27。Issue #11。レビュー指摘
-#: 〔codex, PR #15〕により証拠種別を「推定」から「仮置き」へ訂正した上で、
+#: 状態: オーナー確認済み（2026-09-27。Issue #11。証拠種別は「仮置き」。
 #: 現行値のまま確定）。
 MIN_C1_C = 1.0e-6
 MAX_C1_C = 1.0e6
@@ -308,13 +306,12 @@ MAX_C1_VOCAB_CANDIDATES = 5_000_000
 
 #: 疎特徴量（列インデックス・値の対）を文書ごとに固定幅へ詰め物する際の、
 #: 全文書分の要素総数（`examples 件数 × 詰め物後の疎行の幅`）の上限。
-#: `check_total_tokens` と同様に、確保前の見積もりで検査する（P0-1 の考え方の
-#: 準用）。
+#: `check_total_tokens` と同様に、確保前の見積もりで検査する。
 MAX_C1_SPARSE_ELEMENTS = 200_000_000
 
 #: ミニバッチのフォワード（`TfidfLogReg.__call__` の `mx.take` による gather
 #: `(B, nnz, K)` とそれに続く要素積）が確保しうる要素数（`batch_size × max_nnz
-#: × n_classes`）の上限（セキュリティ監査 P0）。`MAX_C1_SPARSE_ELEMENTS`・
+#: × n_classes`）の上限。`MAX_C1_SPARSE_ELEMENTS`・
 #: `check_model_bytes`・`check_sample_steps`・`check_total_tokens` はいずれも
 #: 「学習データ全体」を縛るが、1 ミニバッチが確保する 3 次元テンソルの
 #: ピークサイズは別の変数の積（`batch_size`・`max_nnz`・`n_classes`）で決まり、
@@ -329,8 +326,9 @@ MAX_C1_SPARSE_ELEMENTS = 200_000_000
 #: 1.5 GiB 程度）に収まる水準。
 MAX_C1_BATCH_ELEMENTS = 200_000_000
 
-#: `_build_vocabulary` が 1 チャンクあたりに生成する n-gram 窓要素数の目標上限
-#: （セキュリティ監査 P2-1）。実際のチャンク件数（文書数）はこの値を
+#: `_build_vocabulary` が 1 チャンクあたりに生成する n-gram 窓要素数の目標上限。
+#: 実際のチャンク件数（文書数）
+#: はこの値を
 #: 「1 文書あたりの窓数の上限」（`ids_arr` の実際の列幅 × n の種類数）で
 #: 割って動的に決める。値が小さいほど 1 チャンクの一時配列のピークメモリは
 #: 下がるが、チャンク数（Python ループの反復回数）は増える。既定値は
@@ -375,7 +373,7 @@ MAX_AR_WARMUP_STEPS = 100_000
 #: ATTN_RETAINED_TENSORS`＝2 は `scores`・`softmax` 出力の 2 テンソルが
 #: 逆伝播用に残ることの見積もり。`kinds/autoregressive.py::
 #: _AR_TRAIN_ATTN_RETAINED_TENSORS` docstring 参照）の上限
-#: （`MAX_C1_BATCH_ELEMENTS` と同じ考え方。セキュリティ監査 P0 相当）。
+#: （`MAX_C1_BATCH_ELEMENTS` と同じ考え方）。
 #: 学習ループ開始前（1 バッチも確保する前）にこの上限で fail-closed に
 #: 拒否する（`limit_exceeded`・exit 20）。
 #:
@@ -385,9 +383,8 @@ MAX_AR_WARMUP_STEPS = 100_000
 #: 含まない `batch_size × heads × L^2`）は `layers=32`・`heads=dims=64`・
 #: `batch_size=1`・`max_bytes≈1700` のような設定を通過させてしまい、
 #: attention テンソルの保持だけで `MAX_TRAIN_RSS_BYTES`（8 GiB。ar は qwen2_lora ではない）を超える
-#: 実例があった（Codex P0 指摘。`kinds/autoregressive.py::
-#: AutoregressiveKind.train` 参照。REQ-39）。値そのもの（200,000,000）は
-#: 変更せず、見積もり式のみを是正した。
+#: 実例がある（`kinds/autoregressive.py::
+#: AutoregressiveKind.train` 参照。REQ-39）。
 MAX_AR_ATTENTION_ELEMENTS = 200_000_000
 
 #: 推論 1 件（バッチ N=1）あたりで ONNX グラフが確保しうる、選択肢領域の
@@ -400,9 +397,7 @@ MAX_AR_ATTENTION_ELEMENTS = 200_000_000
 #: `MAX_AR_INFER_BATCH_N` の説明を参照）として算出し、ONNX グラフ内へ埋め込んだ固定長テーブルの
 #: `Gather`（`_export_ar_onnx` の `n_guard_table` 参照）で fail-closed に
 #: 検査する（推論時の実際の N がこの `n_max` を超えると Gather が範囲外
-#: 参照で失敗する。オーナー判断 2026-09-28。PR #222 レビュー指摘を受けて
-#: グラフ内で完結させる方針に変更。以前は推論ランタイム・ガード層側の
-#: 将来対応としていたが、ガード層は未実装のため空隙が残っていた）。
+#: 参照で失敗する。オーナー判断 2026-09-28）。
 #: ガード層（REQ-39・`crates/guard`）でも、同じ条件を `invalid_input`
 #: として拒否すべき（グラフ内の失敗は `runtime_error`/exit 70 にしかならず、
 #: 機械可読な入力エラーにはならないため）。現状、1 回の ONNX グラフ実行に渡す N の上限
@@ -413,25 +408,24 @@ MAX_AR_EXPORT_CHOICE_LOGPROB_ELEMENTS = 200_000_000
 
 #: decoder の attention が確保しうる要素数（`N × K × heads × layers × L^2`。
 #: `L = T + 1 + M`）の上限（`kinds/autoregressive.py::
-#: _ar_export_attention_elements` 参照。PR #222 レビュー指摘。REQ-39）。
+#: _ar_export_attention_elements` 参照。REQ-39）。
 #: 書き出す ONNX グラフは `ids: INT64 ["N","T"]` の `N`・`T` を動的軸として
 #: 受け取るため、いずれも書き出し時点では未確定である。
 #:
 #: `_export_ar_onnx` が組み込む `Slice(ids, 0, max_bytes, axis=1)`
 #: （`kinds/autoregressive.py` モジュール docstring 6 番）により、グラフ内で
 #: 実際に計算へ使われる `T` は、PAD の有無に関わらず学習時の `max_bytes` が
-#: 厳密な上限になる（以前は密な入力かつ PAD なしという限定的な近似
-#: だったが、Slice の導入でこの限定が外れた。PR #222 レビュー指摘）。
+#: 厳密な上限になる。
 #: 書き出し時点（`_check_ar_export_resources`）では `N=1`・`T=max_bytes`
 #: の 1 ケースを検査する。`N > 1` 分の上限は、モデル固有の `n_max`（算出は下の
 #: `MAX_AR_INFER_BATCH_N` の説明を参照。本定数の N=1 相当値も分母に使う）を
 #: 通じて、ONNX グラフ内へ埋め込んだ固定長
 #: テーブルの `Gather` で fail-closed に検査する（オーナー判断
-#: 2026-09-28。PR #222 レビュー指摘）。
+#: 2026-09-28）。
 MAX_AR_EXPORT_ATTENTION_ELEMENTS = 200_000_000
 
 #: 推論バッチ件数 `N` の書き出し時ハードシーリング（モデル構成に依らない
-#: 固定上限。REQ-39。オーナー判断 2026-09-28・PR #222 レビュー指摘への対応）。
+#: 固定上限。REQ-39。オーナー判断 2026-09-28）。
 #: `_export_ar_onnx` は、この値と `MAX_AR_EXPORT_ATTENTION_ELEMENTS`・
 #: `MAX_AR_EXPORT_CHOICE_LOGPROB_ELEMENTS`（いずれも N=1 相当の見積もりから
 #: 逆算した N の上限）の最小値を「このモデル固有の n_max」として ONNX
@@ -449,14 +443,13 @@ MAX_AR_EXPORT_ATTENTION_ELEMENTS = 200_000_000
 MAX_AR_INFER_BATCH_N = 4096
 
 #: `predict_records`（#80 の学習ワーカー内確認用推論経路。PoC-24 `predict`
-#: 相当）が 1 回の呼び出しで受け付ける行数（`rows`）の上限（REQ-39。Codex
-#: レビュー指摘 P0。PR #234）。`predict_records` は `chunk_size` ごとに
+#: 相当）が 1 回の呼び出しで受け付ける行数（`rows`）の上限（REQ-39）。`predict_records` は
+#: `chunk_size` ごとに
 #: `_score_choices_mlx` を呼ぶため 1 チャンクあたりの計算量は
 #: `MAX_AR_BATCH_SIZE` で抑えられるが、`rows`（呼び出し元がまとめて渡す
 #: 全入力）自体の件数には別途上限が無く、`rows = list(rows)` での一括
 #: リスト化は件数に比例してメモリを消費する。`predict_records` はチャンク
-#: ごとに予測レコードを `yield` する設計（全件を `list[dict]` へ蓄積しない。
-#: Codex レビュー指摘 P0・PR #234）に変更済みだが、`rows` 自体の一括
+#: ごとに予測レコードを `yield` する設計（全件を `list[dict]` へ蓄積しない）が、`rows` 自体の一括
 #: リスト化は残るため、本定数による件数上限は引き続き必要（`chunk_size` は
 #: モデル計算の単位を制限するだけで、この一括リスト化側の RSS 上限は
 #: 保証しない。security.md「ガード層: 資源の上限」）。

@@ -47,7 +47,7 @@ def check_sample_steps(n_examples: int, epochs: int) -> None:
 
 def check_total_tokens(n_examples: int, max_bytes: int) -> None:
     """`examples 件数 × max_bytes`（エンコード後の総トークン数の見積もり）が
-    `MAX_TRAIN_TOTAL_TOKENS` を超えないことを、エンコード開始前に検査する（P0-1）。
+    `MAX_TRAIN_TOTAL_TOKENS` を超えないことを、エンコード開始前に検査する。
 
     エンコード結果を Python のリストのリストとして保持すると、この見積もりを
     経ずに際限なくメモリを確保してしまう（`kinds/c3.py` はこの検査を通過した
@@ -65,7 +65,7 @@ def check_total_tokens(n_examples: int, max_bytes: int) -> None:
 
 def check_model_bytes(param_count: int) -> None:
     """モデルパラメータ数から見積もった float32 換算の総バイト数が
-    `MAX_MODEL_BYTES` を超えないことを、モデルの実体を作る前に検査する（P0-2）。
+    `MAX_MODEL_BYTES` を超えないことを、モデルの実体を作る前に検査する。
     """
     model_bytes = param_count * 4  # float32 = 4 bytes/要素
     if model_bytes > MAX_MODEL_BYTES:
