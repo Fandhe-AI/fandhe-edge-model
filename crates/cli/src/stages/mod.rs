@@ -10,7 +10,7 @@
 //!   推論待ち時間 p95 を計測して照合する（REQ-31。超過は公開せず exit 20）。省略可能な合否基準 `acceptance.min_accuracy_bp` を評価記録の正解率と Wilson 95% 区間で照合して
 //!   pass（exit 0）・fail（exit 10）・undeterminable（exit 12）を返す。基準が無ければ `judgment:null`・`acceptance_defined:false`（`pass` を出さない）。容量内訳・p95 値は stdout の JSON 末尾へ載せる。
 //! - `infer --out` は結果行をファイルへ書き、stdout に要約 JSON を出す（契約は [`infer`] 参照）。
-//! - 未検証・暫定: 外部台帳による sha256 完全性（TASK-39.3-2）と読み込み上限の正式値（#172・TASK-39.5-3）は暫定値のまま。版管理台帳による前版への復帰（TASK-39.6-1）は `infer` の `--version-ledger` 指定時だけ照合する。
+//! - 未検証・暫定（「検証済み」ではない）: 外部台帳による sha256 完全性（#168・TASK-39.3-2）は未検証（未実装）、読み込み上限の正式値（#172・TASK-39.5-3）は暫定値のまま。版管理台帳による前版への復帰（TASK-39.6-1）は実装済みで、`infer` の `--version-ledger` 指定時だけ照合する。
 
 use std::io::{self, Write};
 use std::path::Path;

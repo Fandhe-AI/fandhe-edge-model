@@ -15,9 +15,9 @@
 //! 5. `onnx_file` をパッケージ配下で開き、拡張子 `.onnx` を確認し、保持した fd を `MAX_MODEL_FILE_BYTES` 上限付きで読み切って許可制の形式検査
 //!    （ONNX のみ）を通す（形式不許可は 64、超過は `limit_exceeded`=20）。
 //!
-//! 未検証: 戻り値を「完全性まで検証済み」と扱ってはならない。sha256 照合は `--version-ledger` 指定時の `artifact.json` と台帳の照合だけで（ONNX・語彙・
-//! 校正は `stages::infer` が `artifact.json` の記録との一致を確認する）、台帳ファイル自体の改変は検出しない。パッケージ形式（sha256 の欄）の確定は TASK-28・TASK-32、読み込み前のサイズ上限の正式値は TASK-39.5-3、台帳照合は TASK-39.6 の範囲。`train`・`register` への `kind` 検査の統合は未了（#136。`train` へ統合する際は学習ワーカー起動前に通す）。
-//! `--input-file`・`--out` の閉じ込めは範囲外。[`PathFormatCheckedInputs::kind`] はランタイムの `ModelKind::parse` へ写し、[`PathFormatCheckedInputs::onnx`] の [`CheckedFile`] の fd をそのまま渡す（TOCTOU 回避）。
+//! 未検証: 戻り値を「完全性まで検証済み」と扱ってはならない。sha256 照合は `--version-ledger` 指定時の `artifact.json` と台帳の照合だけ（台帳照合は TASK-39.6 で実装済み。ONNX・語彙・校正は `stages::infer` が `artifact.json` の記録との一致を確認する）で、台帳ファイル自体の改変は検出しない。
+//! 未確定: パッケージ形式（sha256 の欄。TASK-28・TASK-32）、読み込み前のサイズ上限の正式値（TASK-39.5-3）、`train`・`register` への `kind` 検査の統合（#136。統合時は学習ワーカー起動前に通す）。`--input-file`・`--out` の閉じ込めは範囲外。
+//! [`PathFormatCheckedInputs::kind`] は `ModelKind::parse` へ写す（ガードの許可集合 `c1`・`c3`・`autoregressive`・`qwen2_lora` とは別の層の検査で将来ずれうる）。[`PathFormatCheckedInputs::onnx`] の [`CheckedFile`] の fd はそのまま渡す（TOCTOU 回避）。
 
 use std::path::Path;
 
@@ -67,7 +67,7 @@ pub struct PathFormatCheckedInputs {
     pub onnx_stat: FileStat,
 }
 
-/// 閉じ込め → `artifact.json` の上限付き読み → 解析 → `kind` 許可リスト検査（手順 1〜4）。
+/// 閉じ込め → `artifact.json` の上限付き読み → 解析 → `kind` 許可リスト検査（モジュール doc の手順 1〜3）。
 /// モデルのバイト列に触れる前の共通部分で、`infer` の監督層（[`peek_checked_kind`]）と共有する。
 fn read_meta_and_kind(
     workspace: &Path,

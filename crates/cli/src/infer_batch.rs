@@ -13,8 +13,8 @@
 //! - 資源上限（REQ-39・暫定）: 1 行は `MAX_INFER_INPUT_BYTES + 2` で `read_until` を切り、入力全体は `MAX_INFER_BATCH_TOTAL_BYTES + 1`、
 //!   件数は `MAX_INFER_BATCH_LEN`、総出力は `MAX_INFER_BATCH_OUTPUT_BYTES` で拒否する。
 //! - 時間: 読み取り開始から出力開始までを `MAX_INFER_BATCH_DURATION` の 1 期限で数え、計算は専用スレッドで行う。超過は `limit_exceeded`
-//!   （exit 20）。書き出しの停止は CLI 経路のウォッチドッグ（`MAX_INFER_BATCH_OUTPUT_DURATION`）が exit 20 で終える（`ErrorReport` は
-//!   書けず終了コードだけが根拠）。ウォッチドッグの起動失敗は exit 70。
+//!   （exit 20）。書き出しの停止は CLI 経路のウォッチドッグ（`MAX_INFER_BATCH_OUTPUT_DURATION`）が exit 20 で終える（既知の制限: 途中までの行が残りうる。
+//!   `ErrorReport` は書けず終了コードだけが根拠）。ウォッチドッグの起動失敗は exit 70。
 //! - 回収（REQ-39）: 停止した計算スレッドは止められず、`ErrorReport` を flush した直後の `process::exit` で回収する。公開の
 //!   [`emit_infer_batch`]・[`emit_infer_batch_with_limits`] は常にこのモード（1 呼び出し 1 プロセス専用）で動き、`StallPolicy::Leak` と
 //!   止まりうる同期処理の直接実行は crate 内部に限る。長く動くプロセス（REQ-36・REQ-37）は CLI を子プロセスで起動して隔離する。

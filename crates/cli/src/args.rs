@@ -10,7 +10,7 @@
 //! - `--text` と `--input-file` の排他は [`InferSource`] の enum で型に表す。
 //! - argv 経路では `unwrap` / `expect` / 添字アクセスを使わない。パス値は `OsString` から損失なく
 //!   `PathBuf` へ変換し、それ以外は UTF-8 を要求する。
-//! - [`ArgsError`] の `Display` は固定の英語文で、利用者が渡したトークンや値を含めない。
+//! - [`ArgsError`] の `Display` は固定の英語文で、利用者が渡したトークンや値を含めない（例外は表に載る既知のオプション名・サブコマンド名のみ）。
 
 use crate::project::DEFAULT_SEED;
 use fandhe_edge_core::exitcode::{ErrorReport, ExitCode};

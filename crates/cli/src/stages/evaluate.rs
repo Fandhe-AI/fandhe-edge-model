@@ -9,11 +9,11 @@
 //! - 適用権を消費した後はやり直せない: `apply_once` がロックを取った後の失敗では、その候補は二度と評価できない（fail-closed）。そのため失敗しうる処理（成果物の検証・バックエンドの試し組み立て・評価データの事前検査・
 //!   下限基準 majority と必要件数の確定・台帳の用意と事前登録・記録ファイルの不在確認）は `apply_once` の前に済ませる。1 件でも推論に失敗したら評価全体を失敗とし、完了記録を書かない。
 //! - 記録: 成功時に `candidates/<N>/evaluation_record.json`（[`EvaluationRecord`]）を新規に書く（`package` が記録・モデル・評価データ・定義のハッシュの一致と台帳の適用完了を確認してから公開する。記録ファイル自体は書き込める主体なら
-//!   作り直せるので外部台帳 TASK-39.3-2 の代替ではない）。記録は台帳へ完了を記録する前（[`fandhe_edge_eval::final_test_once::apply_once_then`] の `finish`）に書き、失敗しても記録の無い完了を作らない。評価器へ渡すモデル・評価データは
+//!   作り直せるので外部台帳 #168・TASK-39.3-2 の代替ではない）。記録は台帳へ完了を記録する前（[`fandhe_edge_eval::final_test_once::apply_once_then`] の `finish`）に書き、失敗しても記録の無い完了を作らない。評価器へ渡すモデル・評価データは
 //!   閉じ込めつきで読み検証したバイト列を私用の一時ディレクトリ（0700）へ複製したパスだけで（REQ-39）、台帳は保持 fd 起点の [`crate::held_ledger_dir::HeldLedgerDir`]・[`super::ledger::HeldLedger`] 越しに読み書きする。
 //! - 予測と結果の保存（REQ-27・REQ-41・REQ-33・REQ-35）: 同じ候補ディレクトリへ `evaluation_predictions.jsonl`（`{id,status,predicted_label,scores}`。[`PredictionLine`]。PoC-26 の `fandhe-edge-score` が読む）を新規に書き
 //!   （既存なら適用権を取る前に `invalid_input`）、成功（`status:"ok"`）時のみ stdout と同一バイト列を `evaluation_report.json` へ保存する（凍結 test は 1 回限りで出し直せないため）。
-//! - 診断（REQ-29・TASK-29.1）: stdout 末尾の `diagnostics`（[`super::diagnostics`]）に基礎統計・混同しやすい組（上位 10）・ラベル数の変化の注記・データ量水準を出す。評価記録・終了コード・合否には使わない。
+//! - 診断（REQ-29・TASK-29.1）: stdout 末尾の `diagnostics`（[`super::diagnostics`]）に基礎統計・混同しやすい組（上位 10）・ラベル数の変化の注記（`--previous-project-dir` のときだけ）・データ量水準を出す。基礎統計は適用権を取る前に求め、混同しやすい組は同じ 1 回の適用の混同行列から求める。評価記録・終了コード・合否には使わない。
 //! - 校正（REQ-22・REQ-27）: 温度 T・保留しきい値 τ は **validation 分割だけ** から決め（[`calibrate_on_validation`]）、凍結 test の結果は影響せず、適用権を取る前に確定する。`calibration:null` は validation が 0 件のときだけ。
 //!   校正の失敗は `runtime_error`（`calibration failed`。適用権は消費しない。オーナー決定 2026-10-09）。最小件数は設けず件数は `n_validation` で示す（REQ-22 に基準なし。オーナー判断 2026-10-09）。
 //! - 保留と対象外（REQ-22・REQ-27）: 校正があるとき、凍結 test の各行に T・τ を適用して保留・対象外を数え、`abstention` と評価記録へ出す（[`count_abstention`]）。対象外は定義の `out_of_scope_label` で判定し「答えた」側に数える
