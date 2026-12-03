@@ -1,4 +1,4 @@
-//! `infer --text` の判定履歴を手元の `history.jsonl` へ追記する（issue #711。REQ-33・REQ-38・REQ-39）。
+//! `infer --text` の判定履歴を手元の `history.jsonl` へ追記する（REQ-33・REQ-38・REQ-39）。
 //!
 //! # 役割と呼び出し文脈
 //!

@@ -1,5 +1,4 @@
-//! `infer`・`evaluate`・`package` の時間・RSS の安全上限を子プロセス境界で強制する監督層（REQ-39・TASK-39.5-3・#577。
-//! 親 issue #576 の二層化のうち「安全上限」側。`evaluate`・`package` は追加学習の GiB 級 shard を読むため、#662 で対象に加えた）。
+//! `infer`・`evaluate`・`package` の時間・RSS の安全上限を子プロセス境界で強制する監督層（REQ-39・TASK-39.5-3。`evaluate`・`package` は追加学習の GiB 級 shard を読む）。
 //!
 //! # 役割と呼び出し文脈
 //!

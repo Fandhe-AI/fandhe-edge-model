@@ -25,7 +25,8 @@
 //!    あわせて、公開前に `infer` と同じ検証（ガード層の形式許可リスト・ONNX の読み込み。
 //!    [`super::infer::load_backend`]）を通す
 //!    `train --smoke` の結果は `--allow-smoke`（検証専用）が無ければ拒否する（REQ-27）。
-//!    `--allow-smoke` の検証専用パッケージは最終 test を適用できないため、評価完了の確認を行わない
+//!    `--allow-smoke` が緩めるのは smoke 拒否だけで評価完了の確認は緩めない（smoke 候補は `evaluate` が拒否するため、
+//!    評価データのあるプロジェクトでは公開できない）
 //! 4. 定義の `limits.max_infer_p95_us` があるときだけ、`train` 分割の入力（[`latency_inputs`]）で
 //!    推論待ち時間 p95 を計測し（warmup 20・iters 1000 固定）、上限と照合する（REQ-31。#338）。
 //!    ステージングを作る前に行う。計測の失敗（推論失敗・時計の逆行・タイムアウト）は `runtime_error`（70）
@@ -72,7 +73,7 @@
 //!
 //! exit 0・10・12・20 の stdout JSON の末尾に `capacity`（常に。5 構成要素の内訳・合計・上限〔未設定は
 //! `null`〕・`exceeded`・目安 `guideline_bytes`〔40MB〕・`over_guideline`）と
-//! `infer_p95`（`limits.max_infer_p95_us` があるときだけ。µs へ切り上げ。無ければ `null`。目標 `guideline_us`〔250ms〕・`over_guideline` つき）を載せる。
+//! `infer_p95`（`limits.max_infer_p95_us` があるときだけ。µs へ切り上げ。無ければ `null`。目標 `guideline_us`〔250ms〕・`over_guideline` つき。64・70 では載らない）を載せる。
 //! 値は [`PackageRunResult::metrics`] で返し、`exceeded` は runtime の照合結果から写す（[`capacity_report`]・
 //! [`infer_p95_report`]。写像の不整合は公開前に `runtime_error`）。p95 は上限が無いとき計測しない。
 //! 目安・目標の超過（`over_guideline`。容量・p95 とも）は警告で、終了コード・`package/` の公開に影響しない（REQ-30）。
@@ -86,7 +87,7 @@
 //! 同じ `id`（`v<n>`。n は台帳の model 件数＋1）の 3 件を記録する: model ＝ 配布用 `package/artifact.json` の
 //! バイト列、data ＝ `data/train.jsonl`、experiment ＝ `selection_record.json`（[`next_version_ledger`]）。
 //! 既存の台帳があれば `package/` の有無によらず `version ledger already exists`（64）で止める（上書きしない）。
-//! `--previous-project-dir OLD` は OLD の台帳を読み（無い・不正は 64）、OLD の最新 model 版を、OLD の保持 fd
+//! `--previous-project-dir OLD` は OLD の台帳を読み（無い・不正は 64、2 MiB 超は 20）、OLD の最新 model 版を、OLD の保持 fd
 //! 起点で読んだ `package/artifact.json` のバイト列の sha256 と照合し（不一致・欠落は 64
 //! `previous package does not match its version ledger`）、OLD の全件に今回の 3 件を足す。台帳は合否・容量の
 //! 確定後、`package/` の公開の直前に原子的に新規作成（一時名＋fsync＋NOREPLACE）して読み取り専用にし、

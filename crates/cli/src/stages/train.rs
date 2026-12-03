@@ -25,19 +25,19 @@
 //! 開始前・成功後の失敗では、その呼び出しで作った `candidates/<N>/` だけを保持 fd 起点で片付ける。
 //!
 //! 開始時に `candidates/<N>/` が既にあれば [`discard_failed_candidate`] の規則で扱う: `result.json` あり・
-//! `succeeded`・記録なしは `candidate directory already exists`、`running`・`cancelling` は `job is running`
+//! `succeeded`・記録なしは `candidate directory already exists`、`queued`・`running`・`cancelling` は `job is running`
 //! （いずれも 64）、`failed`・`cancelled`（記録が `running` のまま所有者が消えたものは、状態確認が `failed`＋
 //! `owner_lost` へ書き戻してから）は丸ごと消して新規に学習する（チェックポイントからの再開は提供しない）。
 //! 判定は保持した候補ディレクトリの fd 起点で行い、削除は名前が今も同じ実体を指すことを確かめてから
 //! 保持 fd 起点で行う（symlink は辿らない。差し替えられていれば何も消さず 70）。`train --all` の開始時も
-//! 同じ規則で既存の候補ディレクトリを扱う。
+//! 同じ規則で既存の候補ディレクトリを扱う（全候補がやり直せる場合だけ消す）。
 //!
 //! # 中断時の報告（REQ-21・REQ-33・REQ-34・TASK-34.3・#486）
 //!
 //! ジョブの開始後に終わった失敗（ワーカー失敗・クラッシュ・壁時計超過・キャンセル）は、従来の
 //! `{"code","message"}` に `step`・`candidate`・`job`（ジョブ記録の状態）・`restart`（やり直し案内。
 //! `resumable` は常に `false`）を足した [`TrainInterruptedReport`] で返す（[`TrainError::Interrupted`]）。
-//! 終了コード・`code`・`message` は従来の写像のまま。ジョブ開始前の失敗は従来の 2 キー。`--all` では探索を
+//! 終了コード・`code`・`message` は従来の写像のまま。ジョブの開始前・成功後の失敗は従来の 2 キー。`--all` では探索を
 //! 中断した候補の失敗（プロセス失敗・キャンセル）だけがこの形で、探索が続く候補のワーカー失敗は従来どおり。
 //! 再開の口（`--resume` 等）は作らない（チェックポイントからの再開は提供しない。REQ-34）。
 //!
@@ -85,8 +85,10 @@
 //! 片付ける（選定対象にしない）。探索記録はプロジェクト直下の `search_record.json`（#483）。
 //!
 //! 終了コード: `evaluated` が 1 件以上なら 0。0 件で予算到達があれば `limit_exceeded`（20）、予算到達が
-//! 無ければ宣言順で最初の失敗候補のワーカー失敗コードの写像（単発の `train` と同じ）。探索自体の失敗は
-//! `runtime_error`（70。候補の準備・子プロセスの起動失敗は単発の `train` と同じ写像）。探索が完了していれば
+//! 無ければ宣言順で最初の失敗候補のワーカー失敗コードの写像（単発の `train` と同じ。採点の失敗は 70）。探索自体の失敗は
+//! `search_error_report` で元のエラーコードへ写す（リクエスト構築の失敗は `TrainRequestError` の写像で、`ConfigTooLarge` は 20。
+//! 候補の準備の失敗はそのエラーのまま、学習プロセスの起動・実行の失敗は単発の `train` と同じ写像）。キャンセルとそれ以外の探索の失敗は
+//! `runtime_error`（70）。探索が完了していれば
 //! 失敗時も `search_record.json` は残す。
 //!
 //! # ベースモデルの所在（`--base-model-dir`。REQ-41・REQ-39・REQ-40・#628）
@@ -1711,7 +1713,7 @@ pub fn build_train_request(
         .map_err(|e| e.to_error_report())
 }
 
-/// 保存済みの学習リクエストが、期待する学習リクエストと（`epochs`・`time_limit_seconds` を除いて）完全に一致するかを返す
+/// 保存済みの学習リクエストが、期待する学習リクエストと（`epochs` と、`qwen2_lora` の `base_model_dir` を除いて）完全に一致するかを返す
 /// （`select`・`package` が、別の構成・別の場所の学習結果を候補 N として扱わないための照合。
 /// REQ-27・REQ-39）。
 ///
@@ -1728,7 +1730,7 @@ pub fn build_train_request(
 ///
 /// **例外は `epochs` と `base_model_dir` の 2 か所だけ**: `epochs` は `train --smoke` が 1 へ上書きする項目のため、
 /// 期待値の `epochs` を保存済みリクエストの値に揃えてから比べる（smoke かどうかは別に
-/// [`request_is_smoke_trained`] で判定する）。`base_model_dir`（`qwen2_lora` の候補に限る。#628）は
+/// [`request_is_smoke_trained`] で判定する）。`base_model_dir`（`qwen2_lora` の候補に限る。文字列でない値は写さず不一致になる。#628）は
 /// ベースモデルの場所で、同一性ではない（同一性の `base_model_sha256`・`base_model_name` 等は定義から
 /// 組んで厳密に比べる）。例外に加えてよいのは同一性に関わらない項目だけ。
 /// `time_limit_seconds` は除外しない: `allotted_time_limit` が `Some`（`train --all` の候補。

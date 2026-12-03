@@ -1,4 +1,4 @@
-//! `serve --stop`: 動いている常駐（[`crate::serve`]）を止める側（#728。親 #726。REQ-21・REQ-33・REQ-38・REQ-39）。
+//! `serve --stop`: 動いている常駐（[`crate::serve`]）を止める側（REQ-21・REQ-33・REQ-38・REQ-39）。
 //!
 //! # 役割と呼び出し文脈
 //!

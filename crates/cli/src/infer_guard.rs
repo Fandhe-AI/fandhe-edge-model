@@ -1,5 +1,4 @@
-//! `infer` の `--package` と `onnx_file` を経路の閉じ込めへ通す統合（REQ-39・PoC-20 ケース 1・
-//! TASK-39.4-2・#159・`kind` の許可リスト検査は TASK-39.2-4・#156・`kind_version` は TASK-39.6-1・#174）。
+//! `infer` の `--package` と `onnx_file` を経路の閉じ込めへ通す統合（REQ-39・PoC-20 ケース 1・TASK-39.4-2・TASK-39.2-4・TASK-39.6-1）。
 //!
 //! # 呼び出し文脈
 //!

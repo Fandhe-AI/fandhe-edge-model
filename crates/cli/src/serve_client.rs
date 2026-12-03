@@ -1,4 +1,4 @@
-//! `infer --text` を常駐プロセス（[`crate::serve`]）へ委ねる側（#708・#709。REQ-21・REQ-33・REQ-38・REQ-39）。
+//! `infer --text` を常駐プロセス（[`crate::serve`]）へ委ねる側（REQ-21・REQ-33・REQ-38・REQ-39）。
 //!
 //! # 呼び出し文脈
 //!

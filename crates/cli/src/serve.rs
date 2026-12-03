@@ -1,4 +1,4 @@
-//! 常駐プロセス `fandhe-edge serve`（#708・#709。親 #707 の (A)。REQ-21・REQ-28・REQ-33・REQ-38・REQ-39）。
+//! 常駐プロセス `fandhe-edge serve`（REQ-21・REQ-28・REQ-33・REQ-38・REQ-39）。
 //!
 //! # 役割と呼び出し文脈
 //!

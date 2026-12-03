@@ -37,7 +37,7 @@
 //! `ErrorReport` へ変換するだけの薄い関数で、`message` の生成規則自体は
 //! 各エラー型の実装に委ねる（`InferInputError`／`JudgmentError` は
 //! `Display`、`DefinitionError` はパス・利用者指定値を含まない
-//! `public_message`。PR #217 レビュー指摘・P0）。
+//! `public_message`）。
 //!
 //! # 容量内訳（TASK-30.1-2・#123）
 //!
@@ -71,7 +71,7 @@ use std::io::{self, Write};
 /// 合）は `out` へ何も書かずに `io::Error` を返す（stdout に不完全な JSON
 /// を残さない。REQ-21「出力は 1 呼び出しにつき JSON 1 つ」）。
 ///
-/// # 部分書き込み失敗時の方針（PR #202 レビュー指摘・P1）
+/// # 部分書き込み失敗時の方針
 ///
 /// `Write::write_all` は `out` の実装によっては、行の一部を書き込んだ後に
 /// エラーを返すことがある（例: パイプの相手側が先に閉じた stdout）。この
@@ -266,8 +266,7 @@ pub fn judgment_error_report(err: &JudgmentError) -> ErrorReport {
 /// `message` には `DefinitionError::Display`（パス・`UnsupportedSchema` の
 /// 値・`DuplicateOptionId` の ID 等、秘密情報混入防止の対象になりうる値を
 /// 含む内部診断表現）ではなく、[`DefinitionError::public_message`]（バリ
-/// アントごとの固定文のみ）を使う（PR #217 レビュー指摘・P0。
-/// security.md「秘密情報の混入防止（P0）」）。
+/// アントごとの固定文のみ）を使う（security.md「秘密情報の混入防止（P0）」）。
 #[must_use]
 pub fn definition_error_report(err: &DefinitionError) -> ErrorReport {
     ErrorReport::new(err.exit_code(), err.public_message())
@@ -529,8 +528,7 @@ mod tests {
 
     /// 部分書き込み後に失敗する `Write` を渡した場合でも、`out` には途中
     /// までの不完全なバイト列以上のものが書かれず（リトライ・上書きをし
-    /// ない）、`flush` が呼ばれないこと（PR #202 レビュー指摘・P1: 部分
-    /// 書き込み失敗の経路を確認できていなかった）。
+    /// ない）、`flush` が呼ばれないこと。
     ///
     /// `write_all` は内部で複数回 `write` を呼びうるため、このテストは
     /// 「最初の `write` 呼び出しで成功して一部バイトを書き、2 回目の
@@ -790,8 +788,7 @@ mod tests {
 
     /// TASK-21.2: `definition_error_report` が `code`／`message` を
     /// `DefinitionError` から正しく写すこと（`message` は
-    /// `DefinitionError::public_message`。PR #217 レビュー指摘後は
-    /// `Display` と一致しないため、`Display` との比較はしない）。
+    /// `DefinitionError::public_message`。`Display` と一致しないため、`Display` との比較はしない）。
     #[test]
     fn req21_definition_error_report_maps_code_and_message() {
         let err = DefinitionError::EmptyOptions;
@@ -803,7 +800,7 @@ mod tests {
     /// security.md「秘密情報の混入防止（P0）」: `definition_error_report`
     /// の `message` に、`DefinitionError::Display` が含みうるパス・利用者
     /// 指定値（`UnsupportedSchema` のスキーマ値・`DuplicateOptionId` の
-    /// ID）が混入しないこと（PR #217 レビュー指摘）。
+    /// ID）が混入しないこと。
     #[test]
     fn req21_definition_error_report_does_not_leak_path_or_user_values() {
         let secret_path = "/home/alice/.ssh/secret-definition.json";
