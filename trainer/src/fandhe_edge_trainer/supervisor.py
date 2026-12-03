@@ -1,177 +1,27 @@
-"""学習ワーカーのスーパーバイザー（`train`。公開サブコマンドの実体。P0-2）。
+"""学習ワーカーのスーパーバイザー（`train` の実体。流れは `run_supervised_train`）。
 
-`onnx.checker.check_model`・`SerializeToString`・単一の MLX 演算のような「1 回の
-呼び出しが長時間かかりうる同期呼び出し」の最中は、ワーカー内の協調的な資源チェック
-（`budget.py::ResourceBudget.check`）は次に Python コードへ制御が戻るまで実行され
-ない。そのため、壁時計・RSS の強制打ち切りはプロセス境界の外側から行う必要がある。
+長時間の同期呼び出し中は協調チェックが働かないため、壁時計・RSS の強制打ち切り（REQ-39）は本モジュ
+ールが行う。**mlx・onnx・numpy を import しない**（`test_supervisor_module_does_not_import_mlx`）。
 
-**本モジュールは意図的に mlx・onnx・numpy を import しない**（学習の実行に必要な
-重い依存が無くても、別プロセス〔`_worker`〕の起動・監視・強制終了・異常終了時の
-出力後始末だけなら本モジュールだけで完結する設計）。`tests/test_supervisor.py::
-test_supervisor_module_does_not_import_mlx` で検証する。
+**`out_dir` の所有権は本モジュールに一元化する**: `_worker` は強制終了されうる別プロセスで、終了後に
+名前から後始末を再構築すると無関係なディレクトリを消す TOCTOU を生む。予約の fd を保持し続け、
+`out_dir` 関連で `_worker` へ渡すのは一時ディレクトリの fd 番号（`--out-fd <n>`）だけ。
 
-**`out_dir` の所有権は本モジュールに一元化する**（P0-1・P0-2 の見直し。
-`contract.py`・`OutDirReservation` のモジュール/クラス docstring も参照）。
-`_worker` は強制終了されうる別プロセスであり、強制終了後に「経路の名前を
-頼りに後始末を再構築する」設計は、名前が一致するというだけの根拠で無関係な
-ディレクトリを消してしまう TOCTOU を生む。本モジュールは `_worker` を監視する
-側であり自身は強制終了されない前提のため、予約に使った fd
-（`OutDirReservation.entry.parent_fd`・`tmp_fd`）をジョブの最初から最後まで
-手放さずに持ち続けられる。`_worker` には `pass_fds` で一時ディレクトリの fd
-番号だけを渡し（`--out-fd <n>`）、`_worker` はその fd への書き込みしかしない
-（`out_dir` の名前・予約・確定・後始末のいずれにも関与しない）。
+**協調キャンセル**（REQ-34・TASK-34.1-2）: Rust 側（`process.rs`）が `train --cancel-on-stdin-eof`
+の stdin を閉じると、本プロセスは EOF を `cancel_event` にして worker を止め、予約を解放する（最終判
+定は Rust 側）。**公開されている ⇔ exit 0 と ok JSON を返した**: 確定の直前までキャンセルを確認し、
+確定後に届いたものは無視する。本プロセス自身が SIGKILL された場合（猶予超過で Rust 側が送る場合を含
+む）は後始末が走らず、空の予約済み `out_dir`・tmp が主に残りうる（Rust は検査して報告するだけで掃除
+しない。TASK-34.3）。exit 70 は暫定（写像は TASK-33.x で未決。Rust は依存しない）。
 
-流れ:
-1. リクエスト JSON ファイルを `contract.read_request_bytes` で 1 回だけ読み、
-   その生バイト列を `contract.parse_request_bytes`・`contract.validate_request`
-   で完全に検証する（`_worker` と同じ検証・同じエラーメッセージ。ここで失敗
-   すれば子プロセスは起動しない）。検証のうち `train_path`・`root` の fd は
-   ここでは使わない（`_worker` が独立に開き直す）ので閉じる。`out_dir` の fd
-   （`ConfinedEntry`）だけは、直後の予約のために保持し続ける。**読み取り済みの
-   生バイト列（`raw`）は手元に保持し、後続の子プロセスへそのまま渡す**（P1:
-   ファイルパスを子へ渡して再読込させると、検証後にファイルが書き換えられた
-   場合、スーパーバイザーと子プロセスが異なる内容を見てしまう。検証済みの
-   内容を固定して渡すことでこれを防ぐ）。
-2. `contract.prepare_out_dir` で `out_dir` を排他的に予約し、作業用の一時
-   ディレクトリを作る（`OutDirReservation`。`tmp_fd` を含む）。
-3. `<sys.executable> -I <trainer/launch.py の絶対パス> _worker --out-fd <tmp_fd>
-   --lifeline-fd <n>`（`worker_argv` が組み立てる argv。Issue #12: `-I`
-   〔隔離モード〕で呼び出し元の `PYTHONPATH` 等に依存せず `trainer/src` を
-   解決する）を、**常に新しいセッション**（`start_new_session=True`）で
-   子プロセスとして起動する。`_worker` はこの新しいプロセスグループ W の
-   リーダーになる。`pass_fds=(tmp_fd, lifeline_read_fd)` で一時ディレクトリの
-   fd と lifeline パイプの読み取り端だけを引き継がせる（`lifeline_read_fd`
-   は下記「lifeline」節参照）。リクエストの内容は `--request <path>` では
-   渡さない。代わりに `raw` を `tempfile.TemporaryFile()`（作成直後に
-   unlink 済みの無名一時ファイル。stdlib のみで完結し、`supervisor.py` が
-   mlx・onnx・numpy を import しない設計を崩さない）へ書き込み、`seek(0)`
-   してから子プロセスの標準入力（`stdin=`）として渡す（P1）。
-4. 子プロセスの標準出力を、監視と並行して別スレッドで上限
-   （`_MAX_WORKER_STDOUT_BYTES`）まで保持しつつ読み進める（P1-1: 監視ループが
-   `stdout=PIPE` を読み出さないと、子プロセスがパイプを書き切れずに
-   ブロックし、実際には正常に進んでいるのに `limit_exceeded` と誤判定しうる）。
-5. 0.1 秒間隔でポーリングする: 壁時計（`time.monotonic`）が
-   `time_limit_seconds` ＋ 猶予（`_TIME_LIMIT_GRACE_SECONDS`）を超えたか、
-   子プロセスの RSS が `rss_limit_bytes` を超えたかを見る。RSS・ゾンビ状態の
-   取得方式は OS ごとに異なる: macOS は libproc の `proc_pidinfo` を ctypes で呼び
-   （`procinfo_darwin.py`。setuid の `/bin/ps` は `sandbox-exec` 下で起動できない
-   ため。#327）、それ以外は `ps`（絶対パス `/bin/ps`）を使う。取得自体に失敗したら
-   （`ps` の起動失敗・libproc の読み込み失敗等）「監視ができない」ことを
-   fail-closed に扱い、子プロセスを強制終了して `runtime_error` とする
-   （安全側に倒す。上限を検査できないまま野放しにしない）。
-6. 超過を検出したら `_terminate_worker` で `_worker` のプロセスグループ W
-   全体を `os.killpg` で終了させ（孫プロセスまで含めて掃除する）、予約
-   （一時ディレクトリとその中身・空の予約済みディレクトリ）を
-   `contract.cleanup_reservation` で解放する（本モジュールが保持し続けている
-   fd だけを使う。名前を再解決しない）。
-7. `_worker` が自分で終了した場合も、**回収（reap）より必ず先に**
-   `_terminate_worker`（`killpg`）を呼ぶ（`_current_child_status`・
-   `_terminate_and_reap` 参照。issue #178 PR #233 レビュー
-   再指摘 P0「worker が先に終了すると子孫プロセスが残る」。`_worker` が
-   何かの理由で孫プロセスを残したまま正常終了したケースを取りこぼさない
-   ため）。**`_worker` の状態自体を確認できない場合（`ps` の失敗等）も
-   正常終了として扱わず、同じく `killpg` してから `monitor_failed` とする**
-   （issue #178 PR #233 レビュー再々指摘 P0。回収を伴う `poll()`／`wait()`
-   を代替の確認手段として使わない）。回収後、標準出力が「ちょうど 1 つの
-   妥当な JSON オブジェクトである」ことを確認し、終了コードが 7 種の
-   いずれかであることも確認する。
-   いずれかを満たさない、またはシグナルによる終了なら `runtime_error`
-   （exit 70）とし、予約を解放する。終了コードが 0 以外（7 種のいずれかの
-   エラー）なら、そのコード・JSON をそのまま使い、予約は解放する（出力を
-   確定させない）。終了コードが 0（成功）なら、確定の前に
-   `artifact.verify_output` で `model.onnx` の SHA-256 が `artifact.json` の
-   記録と一致するかを確認し（P0: AGENTS.md ガード層「完全性と版」・REQ-39。
-   不一致・欠落は予約を解放して確定させない）、一致すれば
-   `contract.finalize_out_dir` で確定させたうえで、そのまま出力する。
+**lifeline**: worker 自身が supervisor の死を検知して自己終了する。本プロセスは `os.pipe()` の**読み
+取り端だけ**を `_worker` へ渡し、`_worker`（`cli.py::_start_lifeline_thread`）の daemon スレッドが
+block read する。本プロセスがどう終了しても EOF になり、`_worker` は自分のプロセスグループ W（孫を
+含む）へ `SIGKILL` を送る。孫が `setsid` 等で別セッションへ抜けた場合は対象外（限界）。
 
-**協調キャンセルと責務分担（REQ-34・TASK-34.1-2・issue #145）**: Rust 側
-ジョブ管理（`crates/train/src/process.rs`）は `train --cancel-on-stdin-eof` で
-本プロセスを `stdin` パイプ付きで起動し、キャンセル時にその書き込み端を閉じる
-（EOF）。本プロセスは EOF を `cli.py::_start_cancel_watch` の daemon スレッドで
-検知して `cancel_event` を立て、`monitor_child` が `_terminate_and_reap`
-（`killpg` → 回収）で worker を止めたうえで、保持中の fd だけで予約を解放する
-（`cleanup_reservation`。名前は再解決しない）。
-
-- 予約・確定・解放（`out_dir` の所有権）: 本モジュールのみ
-- キャンセル要求の伝達（stdin を閉じる）・猶予の管理・猶予超過時の `SIGKILL`:
-  Rust 側 `process.rs`
-- `Completed`／`Cancelled` の最終判定: Rust 側 `process.rs`（本プロセスの
-  終了状態と結果 JSON に従う）
-- **公開されている ⇔ 本プロセスが exit 0 と ok JSON を返した**: 確定
-  （`finalize_out_dir`）の直前までキャンセルを確認し、確定した後に届いた
-  キャンセルは無視して成功を報告する。これで「公開済みなのに `Cancelled`」
-  「未公開なのに成功」が起きない
-- Rust 側の猶予内に本プロセスが終了しなければ Rust が `SIGKILL` する
-  （フォールバック）。この場合だけ、後始末が走らず空の予約済み `out_dir`・
-  tmp が残りうる（安全側の残置。Rust は削除せず読み取り専用で検査して報告
-  するだけで、やり直しの案内は Rust 側 `restart` が行い、自動では掃除しない。TASK-34.3）
-- 協調キャンセル時の終了コード（exit 70・`runtime_error`）は暫定で、Rust 側は
-  依存しない。キャンセルの写像は TASK-33.x で決める
-
-`--cancel-on-stdin-eof` が無い単独起動では標準入力を監視しない
-（`cancel_event` は `None`）。
-
-**lifeline（issue #178 PR #233 レビュー: Rust 側でのプロセスグループ管理
-〔`process_group(0)`・`/bin/kill` 呼び出し・`kill -0` 確認〕からの全面移行）**:
-Rust 側 `run_train` が `_worker`（＝ Rust から見た孫プロセス）を直接把握・
-終了させる設計（`process_group(0)`・`kill(-pgid)`）は、次のような構造的な
-欠陥が収束しなかった: 回収済み（reap 済み）pgid への誤送出・環境変数だけで
-単独起動時の掃除を無効化できてしまう・回収前のゾンビがグループに残るため
-`kill -0` が常に「生存している」と誤判定する・`WallTimeout` が別のエラー
-（`GroupCleanupUnconfirmed`）に化ける、等。これらは「Rust 側が worker の
-プロセスグループを外部から観測・操作する」という設計そのものに起因する
-ため、代わりに **worker 自身が supervisor（本プロセス）の死を検知して
-自己終了する** 方式（lifeline）へ全面移行した。
-
-- 本プロセスは `os.pipe()` を作り、**読み取り端だけ**を `pass_fds` で
-  `_worker` へ渡す。**書き込み端は本プロセスが保持し続け、`_worker` には
-  一切渡さない**（`_spawn_worker_and_finalize` 参照）。
-- `_worker`（`cli.py::_start_lifeline_thread`）は起動直後から daemon
-  スレッドで読み取り端を block read する。本プロセスがどのような形で
-  終了しても（正常終了・内部タイムアウトによる `killpg`・Rust 側からの
-  `SIGKILL` を含む）、カーネルが書き込み端の最後の複製を自動的に閉じるため、
-  read は必ず EOF（0 バイト）で返る。
-- EOF を観測した `_worker` は、自分自身のプロセスグループ W
-  （`start_new_session=True` で起動されているため pgid は `_worker` 自身の
-  pid）へ `SIGKILL` を送り（`os.killpg(os.getpgrp(), signal.SIGKILL)`）、
-  自分自身とその孫プロセスをまとめて終了させる。
-- この設計により、**Rust 側は直接の子（本プロセス）だけを把握すればよい**
-  （`crates/train/src/process.rs` モジュール doc 参照）。孫プロセス
-  （`_worker` とその子）に至るまでの確実な掃除は、Rust 側の関与なしに
-  worker 自身が担う。孫プロセスがさらに `start_new_session`／`setsid` で
-  別セッションへ抜けた場合（lifeline の読み取り端を引き継がない独自の
-  子プロセスを作った場合）は、この方式でも対象外である（限界として
-  正直に記録する）。
-
-**不変条件: `_worker` のプロセスグループ掃除（`killpg`）は回収（reap）
-より必ず先に行う**（issue #178 PR #233 レビュー再指摘 P0「worker が先に
-終了すると、子孫プロセスが残る」）: `_worker` は `start_new_session=True`
-で起動されるため pgid は `_worker` 自身の pid と一致する。`_worker` が
-まだ回収されていない（ゾンビとして存在する）間は、この pgid は OS に
-返却されず、他のセッションへ再利用されることもない。回収（`Popen.wait()`
-等）を先に行ってしまうと、この保証が失われ、`killpg` が理論上は
-無関係な別プロセスグループを巻き込みうる。
-
-`monitor_child` は `_worker` の終了を **回収せずに** 検知する
-（`_current_child_status` の `is_zombie`）: 素直な実装は
-`os.waitid(..., os.WNOWAIT)` だが、CPython は macOS でこの関数を提供
-しない（`Modules/posixmodule.c` が `HAVE_WAITID && !defined(__APPLE__)`
-でガードしている。issue #178 PR #233 レビュー再指摘の中で確認した）ため
-使えない。代わりに、既存の RSS 監視が使う `ps -p <pid>` 呼び出しへ
-`stat=`（プロセス状態）を相乗りさせ、`Z`（ゾンビ）かどうかで判定する
-（ゾンビはプロセス表から消えないため `ps` に引き続き表示される。
-新しい依存・子プロセス起動は増やさない。macOS は `ps` の代わりに libproc の
-SHORTBSDINFO〔`arg=1` で未回収のゾンビも見える〕の状態が `SZOMB` かで同じ判定を
-する。`procinfo_darwin.py`・#327）。`_terminate_worker`
-（`killpg`）を呼んでから初めて `Popen.wait()` で回収する
-（`_terminate_and_reap`。**`monitor_child` はこの関数だけを通じて `proc`
-を回収し、他の箇所で `poll()`／`wait()`／`communicate()` を直接呼ばない**。
-issue #178 PR #233 レビュー再々指摘 P0「`_current_child_status()` が
-`None` を返す場合に `proc.poll()` が worker を回収してしまい `killpg` を
-経由しない」への対応）。この順序は、正常終了・`RLIMIT_CPU` 自己終了・
-タイムアウト・RSS 超過・監視失敗のいずれの経路でも例外なく守る。`ps`
-自体が使えない・対象を見つけられない場合は、安全に検知する手段が無いため
-リトライせず 1 回の失敗で `monitor_failed` として fail-closed に扱う。
+**不変条件: W の掃除（`killpg`）は回収（reap）より必ず先に行う**: 回収するまで pgid は再利用されず、
+先に回収すると無関係な別プロセスグループを巻き込みうる。終了は回収せずに検知し
+（`_current_child_status` の `is_zombie`）、`proc` は `_terminate_and_reap` だけが回収する。
 """
 
 from __future__ import annotations
@@ -388,9 +238,8 @@ def _current_child_status(
 
     ゾンビはプロセス表から消えないため（回収されるまで pid・
     プロセスグループ ID が OS に返却されない）、`ps` に引き続き表示される。
-    これを利用して「回収せずに終了を検知する」手段とする（issue #178
-    PR #233 レビュー再指摘 P0「worker が先に終了すると、子孫プロセスが
-    残る」。本来は `os.waitid(..., os.WNOWAIT)` が素直だが、CPython は
+    これを利用して「回収せずに終了を検知する」手段とする（本来は `os.waitid(..., os.WNOWAIT)`
+    が素直だが、CPython は
     macOS でこの関数を提供しない〔`Modules/posixmodule.c` が `HAVE_WAITID
     && !defined(__APPLE__)` でガードしている〕ため使えない。既存の RSS
     監視が使う `ps` 呼び出しへ相乗りすることで、新しい依存・子プロセス
@@ -440,9 +289,8 @@ def _terminate_worker(proc: subprocess.Popen) -> None:
     より先に呼ぶこと。`_worker` がまだ回収されていない（ゾンビとして存在
     する）間は pgid が OS に返却されず再利用もされないため安全に
     `killpg` できるが、先に回収してしまうと pgid が理論上は別のプロセス
-    グループへ再利用されうる（issue #178 PR #233 レビュー再指摘 P0
-    「回収より前に kill するのは、pgid が再利用されて別のプロセスを kill
-    しないため」）。対象が既に存在しない（`ProcessLookupError`）場合は
+    グループへ再利用されうる（回収より前に kill するのは、pgid が再利用
+    されて別のプロセスを kill しないため）。対象が既に存在しない（`ProcessLookupError`）場合は
     無視してよい。
 
     `proc.kill()`（保険）は内部で `self.poll()` を呼ぶため、まだ回収されて
@@ -475,7 +323,7 @@ def _classify_self_exit(
 ) -> str | None:
     """子プロセスが自分で終了した直後に、それが `RLIMIT_CPU`（ワーカー自身が
     `cli.py::_apply_rlimit_cpu_backstop` で設定するソフト上限）による自己終了か
-    どうかを判定する（P1）。
+    どうかを判定する。
 
     ソフト上限到達時の既定動作は `SIGXCPU` によるプロセスの終了なので、通常は
     `returncode == -signal.SIGXCPU` で検出できる。ワーカーが `SIGXCPU` を
@@ -506,10 +354,9 @@ def _classify_self_exit(
 
 def _terminate_and_reap(proc: subprocess.Popen) -> bool:
     """`_terminate_worker`（`killpg`）を呼んでから `Popen.wait()` で回収
-    する、**`proc` を回収する唯一の経路**（issue #178 PR #233 レビュー
-    再々指摘 P0「`_current_child_status()` が `None` を返す場合に
-    `proc.poll()` が worker を回収してしまい、`killpg` を通らず子孫が
-    残る」）。
+    する、**`proc` を回収する唯一の経路**（`_current_child_status()` が `None` を返す場合に
+    `proc.poll()` が worker を回収してしまうと、`killpg` を通らず子孫が
+    残るため）。
 
     `monitor_child` は `proc` を `poll()`／`wait()`／`communicate()` 等で
     直接回収してはならず、**すべての回収呼び出しを本関数に一元化する**。
@@ -560,13 +407,13 @@ def monitor_child(
     前提にせず、本関数が確実に終了させてから返る）。
 
     **`RLIMIT_CPU`（`cli.py::_apply_rlimit_cpu_backstop`）による自己終了は
-    `"cpu"` として返す**（P1）: ワーカー内の kernel レベルの CPU 時間上限は
+    `"cpu"` として返す**: ワーカー内の kernel レベルの CPU 時間上限は
     `time_limit_seconds` と同じ値をソフト上限に使っているため、これに達して
     ワーカーが自ら終了した場合も「資源上限超過」（`limit_exceeded`）として扱う
     べきで、外部からの予期しない終了（`runtime_error`）と区別する
     （`_classify_self_exit` 参照）。
 
-    **本関数は `proc.stdout` を一切読まない**（P1-1: 標準出力の読み出しは
+    **本関数は `proc.stdout` を一切読まない**（標準出力の読み出しは
     呼び出し元が別スレッドで並行して行う。本関数が読み出しを兼ねると、
     `stdout=PIPE` のバッファが埋まった子プロセスがブロックし、実際には
     正常に進んでいるだけなのに監視が「反応しない」ように見えてしまう）。
@@ -576,16 +423,14 @@ def monitor_child(
     起動せずに監視ロジックを検証する。
 
     **`_worker` の終了検知は回収せずに行う**（`_current_child_status` の
-    `is_zombie`。モジュール docstring「不変条件」節参照。issue #178
-    PR #233 レビュー再指摘 P0）。**状態を確認できない（`None`）場合は
+    `is_zombie`。モジュール docstring「不変条件」節参照）。**状態を確認できない（`None`）場合は
     正常終了として扱わず、`_terminate_and_reap` → `monitor_failed` に
-    fail-closed する**（issue #178 PR #233 レビュー再々指摘 P0。`ps` の
+    fail-closed する**（`ps` の
     一時的な失敗であっても、区別する安全な手段が無いため 1 回の失敗で
     打ち切る〔既存の「監視できないこと自体を fail-closed に扱う」方針を
     踏襲し、リトライで猶予を与えない〕）。
 
-    **ゾンビ検知は「締め切り内に終了した」ことを意味しない**（issue #178
-    PR #233 レビュー再々々指摘 P1）: `ps` のポーリング間隔・
+    **ゾンビ検知は「締め切り内に終了した」ことを意味しない**: `ps` のポーリング間隔・
     `_current_child_status` 自体の所要時間により、実際には壁時計の
     締め切りを過ぎてから初めてゾンビ状態に気づく場合がある。この場合、
     終了理由（自発的な正常終了・`RLIMIT_CPU` 自己終了のいずれであっても）
@@ -625,8 +470,7 @@ def monitor_child(
             return reason if reaped else "reap_failed"
         rss, is_zombie = status
         if is_zombie:
-            # issue #178 PR #233 レビュー再々々指摘 P1: ゾンビ（終了済み）を
-            # 検知しても、それだけで「締め切り内に正常終了した」とは限らない。
+            # ゾンビ（終了済み）を検知しても、それだけで「締め切り内に正常終了した」とは限らない。
             # `ps` の呼び出し自体の所要時間により、締め切りを過ぎてから初めて
             # ゾンビだと気づく場合がある。この場合は成果物を確定させず壁時計
             # 超過（`"time"`）として fail-closed に扱う（REQ-39）。締め切り内なら
@@ -717,8 +561,7 @@ def _report_cancelled(reservation: contract.OutDirReservation) -> ExitCode:
 
 
 def _drain_stdout(pipe: Any, result: dict[str, Any], cap: int = _MAX_WORKER_STDOUT_BYTES) -> None:
-    """子プロセスの標準出力を、上限 `cap` バイトまで保持しつつ最後まで読み進める
-    （P1-1）。
+    """子プロセスの標準出力を、上限 `cap` バイトまで保持しつつ最後まで読み進める。
 
     `subprocess.Popen(stdout=PIPE)` はパイプに OS のバッファ容量（環境依存だが
     数十 KiB 程度）分しか溜め込めない。監視ループ（`monitor_child`）が読み出しを
@@ -755,7 +598,7 @@ def _drain_stdout(pipe: Any, result: dict[str, Any], cap: int = _MAX_WORKER_STDO
     finally:
         # パイプは reader 自身が閉じる。別スレッドから `close()` を呼ぶと、
         # バッファ付きストリームの読み取りロック待ちで停止しうる（子孫が書き込み端を
-        # 保持している場合。#145 PR #286 レビュー）ため、他スレッドは閉じない。
+        # 保持している場合）ため、他スレッドは閉じない。
         with contextlib.suppress(OSError, ValueError):
             pipe.close()
     result["data"] = b"".join(chunks)
@@ -796,7 +639,7 @@ def run_supervised_train(
     try:
         # リクエストファイルはここで 1 回だけ読む。パース前の生バイト列
         # （raw_request）を手元に残し、検証後もそのまま子プロセスへ渡す
-        # （P1: ファイルパスを子へ渡して再読込させない。モジュール docstring 参照）。
+        # （ファイルパスを子へ渡して再読込させない）。
         raw_request = contract.read_request_bytes(request_path)
         parsed = contract.parse_request_bytes(raw_request)
         request = contract.validate_request(parsed)
@@ -853,8 +696,7 @@ def worker_argv(out_fd: int, lifeline_fd: int) -> list[str]:
     経由することで、呼び出し元の `PYTHONPATH` の設定漏れ・汚染に左右されず
     `trainer/src` を解決できる（`launch.py` のモジュール docstring 参照）。
     `lifeline_fd` は本モジュールが `pass_fds` で引き継いだ lifeline パイプの
-    読み取り端の fd 番号（`_spawn_worker_and_finalize` 参照。issue #178
-    PR #233 レビュー）。テスト（`tests/test_cli.py` の
+    読み取り端の fd 番号（`_spawn_worker_and_finalize` 参照）。テスト（`tests/test_cli.py` の
     `test_worker_rejects_non_regular_stdin_without_blocking`）も本関数を
     再利用し、実際の起動経路と同じ argv で検証する。
     """
@@ -879,11 +721,7 @@ def _spawn_worker_and_finalize(
     stdout_cap: int = _MAX_WORKER_STDOUT_BYTES,
     cancel_event: threading.Event | None = None,
 ) -> ExitCode:
-    # lifeline（issue #178 PR #233 レビュー: Rust 側でのプロセスグループ管理
-    # 〔`process_group(0)`・`/bin/kill` 呼び出し・`kill -0` 確認〕は PID
-    # 再利用・ESRCH 誤判定・reap 済み pgid への誤送出等の構造的な欠陥が
-    # 収束しなかったため全面撤去し、代わりに worker 自身が「親（本プロセス）
-    # の死」を検知して自己終了する lifeline 方式へ移行した）。
+    # lifeline: worker 自身が「親（本プロセス）の死」を検知して自己終了する。
     #
     # `os.pipe()` の読み取り端だけを `pass_fds` で worker へ渡す。書き込み端
     # （`lifeline_write_fd`）は本プロセスが本関数の最後まで（＝worker の
@@ -896,7 +734,7 @@ def _spawn_worker_and_finalize(
     # ため pgid は worker 自身の pid）へ `SIGKILL` を送り、worker 自身と
     # その孫プロセスをまとめて終了させる。
     # `os.pipe()` はファイルディスクリプタ数の上限超過等で `OSError` を
-    # 送出しうる（issue #178 PR #233 レビュー再々指摘 P1）。この時点で
+    # 送出しうる。この時点で
     # 既に `out_dir` の予約（`reservation`）は確保済みのため、ここで
     # 送出された場合も他の起動失敗（`Popen` 失敗）と同様に
     # `cleanup_reservation` で解放してから `runtime_error` を返す
@@ -916,13 +754,13 @@ def _spawn_worker_and_finalize(
 
     try:
         argv = worker_argv(reservation.tmp_fd, lifeline_read_fd)
-        # P1: 検証済みのリクエスト（raw_request）を、作成直後に unlink 済みの
+        # 検証済みのリクエスト（raw_request）を、作成直後に unlink 済みの
         # 無名一時ファイル（stdlib のみ。mlx・onnx・numpy を import しない設計を
         # 崩さない）へ書いて子プロセスの標準入力として渡す。`--request <path>` は
         # 使わない（検証後のファイル書き換えによる TOCTOU を防ぐ。モジュール
         # docstring 参照）。
         #
-        # セキュリティ監査指摘: `tempfile.TemporaryFile()`・`write`・`seek` は
+        # `tempfile.TemporaryFile()`・`write`・`seek` は
         # （ENOSPC 等で）例外を送出しうるが、この時点で `out_dir` の予約
         # （空の予約済みディレクトリ・一時ディレクトリ）は既に確保済みである。
         # ここで送出されたあらゆる例外（`BaseException`）を外側の `try` で捕捉し、
@@ -998,7 +836,7 @@ def _monitor_worker_and_finalize(
     呼び出し元が lifeline パイプの書き込み端を `finally` で確実に閉じられる
     よう、本体を別関数へ切り出した）。
     """
-    # P1-1: 監視（proc.wait を繰り返す）と並行して、別スレッドで標準出力を
+    # 監視（proc.wait を繰り返す）と並行して、別スレッドで標準出力を
     # 溜めずに読み進める。子プロセスがパイプを埋めてブロックするのを防ぐ。
     stdout_result: dict[str, Any] = {}
     reader_thread = threading.Thread(
@@ -1123,7 +961,7 @@ def _monitor_worker_and_finalize(
         _emit(_forward_worker_error(payload))
         return ExitCode(returncode)
 
-    # P0: 確定（rename）の直前に、保持し続けている tmp_fd（名前を再解決しない）
+    # 確定（rename）の直前に、保持し続けている tmp_fd（名前を再解決しない）
     # に対して model.onnx の SHA-256 が artifact.json の記録と一致するかを
     # 確認する（AGENTS.md ガード層「完全性と版」・REQ-39。artifact.py の
     # モジュール docstring 参照）。不一致・欠落は出力を確定させない。

@@ -4,21 +4,22 @@ Rust 側 CLI（`docs/spec/03-poc/core-cli-vertical-slice/core/src/subprocess.rs`
 `run_logged` 相当。本実装では TASK-34.x のジョブ管理から呼ばれる）が子プロセスとして
 `<venv の python> -I trainer/launch.py train --request <path> [--cancel-on-stdin-eof]`
 を起動する契約
-（Issue #12。`trainer/launch.py` のモジュール docstring 参照。`trainer/` は
+（`trainer/launch.py` のモジュール docstring 参照。`trainer/` は
 `package = false` のため `python -m fandhe_edge_trainer ...` は呼び出し元が
 `PYTHONPATH` を自前で設定しない限り解決できない。`-m fandhe_edge_trainer` 形式は
 `__main__.py` 経由の開発時の内部利用としては残すが、外部からの公開契約では
 `trainer/launch.py` を必ず経由する）。
 
-**`train`（公開サブコマンド）はスーパーバイザー、実体は内部サブコマンド `_worker`**
-（P0-2）: `onnx.checker.check_model`・`SerializeToString`・単一の MLX 演算のような
+**`train`（公開サブコマンド）はスーパーバイザー、実体は内部サブコマンド `_worker`**:
+`onnx.checker.check_model`・
+`SerializeToString`・単一の MLX 演算のような
 「1 回の呼び出しが長時間かかりうる同期呼び出し」の最中は、ワーカー内の協調的な
 資源チェック（`budget.py::ResourceBudget.check`）が働かない（呼び出しが返るまで
 Python コードへ制御が戻らないため）。そのため、壁時計・RSS の強制打ち切りは
 プロセス境界の外側（`supervisor.py`。mlx・onnx・numpy を import しない）から行う。
 `_worker` は公開契約ではない（`--help` 自体を提供しないため文書化もしない）。
 
-**`_worker` はリクエスト JSON を標準入力から受け取る**（P1: ファイルパスを
+**`_worker` はリクエスト JSON を標準入力から受け取る**（ファイルパスを
 `--request <path>` で渡すと、スーパーバイザーが検証してから `_worker` が
 再読込するまでの間にファイルが書き換えられうる。スーパーバイザーは検証済みの
 バイト列を固定して子プロセスの標準入力へ渡す。`supervisor.py` モジュール
@@ -81,7 +82,7 @@ def _emit(payload: dict) -> None:
 
 
 def _apply_rlimit_cpu_backstop(time_limit_seconds: int) -> None:
-    """CPU 時間の kernel レベルの上限（`RLIMIT_CPU`）を設定する（P0-2）。
+    """CPU 時間の kernel レベルの上限（`RLIMIT_CPU`）を設定する。
 
     壁時計・RSS の強制打ち切りは `supervisor.py` がプロセス境界の外側から
     行うが、CPU 律速の長い同期呼び出し（`onnx.checker.check_model` 等）は
@@ -107,8 +108,7 @@ def _apply_rlimit_cpu_backstop(time_limit_seconds: int) -> None:
 
 def _lifeline_watch_loop(pipe: BinaryIO) -> None:
     """lifeline 読み取りループの本体（`_start_lifeline_thread` から
-    テスト可能な形で切り出したもの。issue #178 PR #233 レビュー
-    再々指摘 P0）。
+    テスト可能な形で切り出したもの）。
 
     `pipe` を block read し続け、EOF（supervisor の終了。正常終了・
     内部タイムアウトによる `killpg`・Rust 側からの `SIGKILL` を含め、
@@ -139,17 +139,15 @@ def _lifeline_watch_loop(pipe: BinaryIO) -> None:
 
 def _start_lifeline_thread(lifeline_fd: int) -> None:
     """lifeline（supervisor の生死監視）の daemon スレッドを起動する
-    （issue #178 PR #233 レビュー: Rust 側でのプロセスグループ管理から
-    worker 自身が親の死を検知する方式へ全面移行した。
+    （worker 自身が親の死を検知する方式。
     `supervisor.py` モジュール docstring「lifeline」節参照）。
 
     起動直後に、supervisor が `pass_fds` で引き継いだ読み取り専用の pipe fd
     （`lifeline_fd`）を検証し、別スレッドで block read する
     （`_lifeline_watch_loop` 参照）。
 
-    **`lifeline_fd` を学習開始前に検証する**（issue #178 PR #233 レビュー
-    再々指摘 P0「lifeline fd が無効な場合、`_worker` が監視なしで学習を
-    続けてしまう」）: `os.fstat` で取得できること・パイプ（`S_ISFIFO`）で
+    **`lifeline_fd` を学習開始前に検証する**（無効なまま
+    監視なしで学習を続けないため）: `os.fstat` で取得できること・パイプ（`S_ISFIFO`）で
     あることを確認し、`os.fdopen` で開けることも確認する。いずれかに
     失敗した場合は `WorkerError`（`invalid_request`・exit 64。
     `_read_request_from_stdin` の標準入力検証と同じ扱い）を送出し、
@@ -233,7 +231,7 @@ def _start_cancel_watch() -> threading.Event:
 
 
 def _read_request_from_stdin() -> bytes:
-    """標準入力からリクエストの生バイト列を読む（P1。`_worker` 専用）。
+    """標準入力からリクエストの生バイト列を読む（`_worker` 専用）。
 
     スーパーバイザー（`supervisor.py::_spawn_worker_and_finalize`）は検証済みの
     バイト列を無名一時ファイルへ書いて `stdin=` として渡す（通常ファイルなので
@@ -241,9 +239,9 @@ def _read_request_from_stdin() -> bytes:
     読み取り量そのもので縛る（`+1` バイトまで読み、超過を検出できるようにする。
     `contract.parse_request_bytes` 側でも同じ上限を再検査する）。
 
-    **標準入力が通常ファイルであることを検査する**（セキュリティ監査指摘・
-    REQ-39）: `_worker` は本来スーパーバイザーの子プロセスとしてのみ起動される
-    契約だが、`_worker` は「公開契約ではない」内部サブコマンドであるため、
+    **標準入力が通常ファイルであることを検査する**（REQ-39）:
+    `_worker` は本来スーパーバイザーの子プロセスとしてのみ起動される契約だが、
+    `_worker` は「公開契約ではない」内部サブコマンドであるため、
     仮に何者かがパイプ・端末（TTY）を標準入力に接続して直接起動した場合、
     書き手が現れない・EOF が来ない標準入力に対する `read()` は無期限に
     ブロックしうる（無制限待ちを作らない。REQ-39）。`os.fstat` で
@@ -278,8 +276,8 @@ def _read_request_from_stdin() -> bytes:
 def run_worker_train(out_fd: int) -> ExitCode:
     """`_worker` サブコマンドの本体（実際の学習・書き出し）。戻り値は終了コード。
 
-    **`out_dir` の名前・予約・確定・後始末には一切関与しない**（P0-1・P0-2 の
-    見直し。`contract.py` モジュール docstring・`OutDirReservation` のクラス
+    **`out_dir` の名前・予約・確定・後始末には一切関与しない**（`contract.py` モジュール docstring・
+    `OutDirReservation` のクラス
     docstring 参照）。それらはすべてスーパーバイザー（`supervisor.py`）が担い、
     本関数には `--out-fd` で「学習・書き出しの成果物を書き込んでよい、既に
     予約済みの一時ディレクトリ」の fd 番号だけが渡される。`artifact.json`・
@@ -287,7 +285,7 @@ def run_worker_train(out_fd: int) -> ExitCode:
     新規作成するだけで、`out_dir` の名前を組み立てる経路は本関数のどこにも
     無い。
 
-    **リクエストはファイルパスではなく標準入力から受け取る**（P1: スーパーバイザーが
+    **リクエストはファイルパスではなく標準入力から受け取る**（スーパーバイザーが
     検証してから本関数が独自にファイルを再読込すると、検証後にファイルが
     書き換えられた場合、両者が異なる内容を見てしまう。スーパーバイザーが
     検証済みのバイト列を固定して渡す。`_read_request_from_stdin` 参照）。
@@ -301,7 +299,7 @@ def run_worker_train(out_fd: int) -> ExitCode:
     `resource_budget`（`budget.py::ResourceBudget`）はリクエストの検証直後に
     1 つだけ生成し、学習データの読み込み（`contract.load_train_examples`）・
     学習（`kind_impl.train`）・ONNX 書き出し（`kind_impl.export_onnx`）の
-    すべてで同じインスタンスを使い回す（P0-1: 64 MiB・20 万件までの学習データを
+    すべてで同じインスタンスを使い回す（64 MiB・20 万件までの学習データを
     読み込む処理自体も、学習ジョブ全体の資源上限の対象にする）。
     """
     raw = _read_request_from_stdin()
@@ -349,7 +347,7 @@ def run_worker_train(out_fd: int) -> ExitCode:
             out_fd, artifact_mod.ONNX_FILE_NAME
         ) as onnx_file:
             # HashingWriter: model.onnx へ書き込んだ厳密なバイト列の SHA-256 を、
-            # export_onnx 側を変更せずに計算する（P0: artifact.py モジュール
+            # export_onnx 側を変更せずに計算する（artifact.py モジュール
             # docstring・AGENTS.md ガード層「完全性と版」参照）。
             hashing_writer = artifact_mod.HashingWriter(onnx_file)
             extra = kind_impl.export_onnx(
@@ -404,14 +402,14 @@ def _build_parser() -> argparse.ArgumentParser:
     # opt-in の協調キャンセル（REQ-34・TASK-34.1-2・#145。`_start_cancel_watch`
     # 参照）。無い場合は標準入力を見ず、単独起動の挙動は変えない。
     p_train.add_argument("--cancel-on-stdin-eof", action="store_true")
-    # `_worker`: 公開契約ではない内部サブコマンド（P0-2 のモジュール docstring参照）。
+    # `_worker`: 公開契約ではない内部サブコマンド（モジュール docstring 参照）。
     # `train`（supervisor.py）が子プロセスとして起動する実体。`--out-fd` は
     # スーパーバイザーが `pass_fds` で引き継いだ、出力用一時ディレクトリの fd 番号
     # （`contract.py::OutDirReservation` 参照。`_worker` はこの fd 番号以外の
     # 経路で `out_dir` を扱わない）。`--lifeline-fd` は同じく `pass_fds` で
     # 引き継いだ lifeline パイプの読み取り端の fd 番号（`_start_lifeline_thread`
-    # 参照。issue #178 PR #233 レビュー）。リクエストの内容は `--request <path>`
-    # では受け取らず標準入力から読む（P1: `_read_request_from_stdin` 参照）。
+    # 参照）。リクエストの内容は `--request <path>`
+    # では受け取らず標準入力から読む（`_read_request_from_stdin` 参照）。
     p_worker = sub.add_parser("_worker", add_help=False, exit_on_error=False)
     p_worker.add_argument("--out-fd", required=True, type=int)
     p_worker.add_argument("--lifeline-fd", required=True, type=int)
