@@ -1,102 +1,23 @@
 //! 評価入力（gold・pred の JSONL）の異常系処理（REQ-23・TASK-23.1-1）。
-//!
-//! 現行の `evaluate` 工程（`stages::evaluate`）は本モジュールを使わず、本モジュールは PoC-26 の採点入口
-//! （`fandhe-edge-score`。#445）から呼ばれる。`evaluate` 工程への配線は未実装。ガード層を通過済みの
-//! gold（正解）・pred（予測）JSONL 本文を受け取って呼ばれることを想定する。
-//! 本モジュールが担うのは「異常な入力・空の入力をどう扱うか」（停止する／
-//! 警告して除外する／警告して含める、のいずれか）を固定することだけであり、
-//! 正解率・混同行列・Macro-F1・Wilson 信頼区間などの指標計算は行わない
-//! （評価器は TASK-24.1（#58/#59/#60）の 1 つに集約する方針のため、本 crate に
-//! 指標計算を持ち込まない）。[`prepare_evaluation_input`] が返す
-//! [`EvalInputOutcome::active`] を評価器（TASK-24.1）が受け取り、指標を
-//! 計算する想定である。
-//!
-//! # なぜ [`inspect`] を再利用しないか
-//!
-//! [`inspect::inspect_records`] とはレコードの形も方針も異なる。
-//! `inspect` は学習データ（`{id,input,output.intent,tags?,group_id?}`）を
-//! 対象に、重複 `id` の 2 行目を除外して処理を続ける。本モジュールが扱う
-//! gold（`{id,label}` または `{id,output:{intent}}`）・pred
-//! （`{id,status,predicted_label}`）は形が異なるうえ、`id` が重複した場合は
-//! gold と pred を一意に突き合わせられないため停止する（[`EvalInputStop::DuplicateId`]）。
-//! 方針が正反対のため、共通化せず別モジュールとして実装する。
-//!
-//! # 出典・PoC-9 との差分
-//!
-//! 挙動は PoC-9（`docs/spec/03-poc/evaluation-contract/`。private submodule）の
-//! `evaluator/metrics.py`・`evaluator/records.py` の v1.1 既定挙動と、
-//! `fixtures/known/single-select`・`fixtures/anomaly/01`〜`12`
-//! （本リポには `fixtures/evaluation_contract/` として移植済み。出典は
-//! `fixtures/evaluation_contract/PROVENANCE.md`）の実測に基づいて固定した。
-//! ケース 7〜12（矛盾・ラベル順序・未出現クラス・不正なスコア・全件保留・
-//! 全件失敗）は TASK-23.1-2（issue #56）で追加した。PoC-9 との既知の差分:
-//!
-//! - PoC-9 の評価器は終了コード `2` で停止を表すが、本リポの 7 種終了コード
-//!   契約（REQ-21）に `2` は無い。本モジュールは [`EvalInputStop`] という
-//!   enum を返すだけにとどめ、`ExitCode`（`invalid_input`=64 等）への対応付けは
-//!   CLI 側（TASK-21.2・TASK-33.x）の責務とする。本 crate は終了コードの
-//!   数値をハードコードしない
-//! - PoC-9 は `excluded_ids` 等をレコードの `id` の値で列挙するが、本モジュールは
-//!   診断情報（[`EvalInputStop`]・[`EvalInputWarning`]）にデータの生値
-//!   （`id`・`label`・`input`）を一切含めず、行番号（または [`WarningCode::UnseenClass`]
-//!   の場合はラベル ID。定義ファイル由来でデータ本文ではない）だけで位置を示す
-//!   （`.claude/rules/security.md`「データ本文をログ・エラーメッセージへ転記しない」。
-//!   [`inspect`] モジュールの前例（issue #38・PR #191 のレビュー指摘）に倣う）
-//! - 正規化した `input` の重複検出（ケース 6）は「前後空白の除去＋内部の
-//!   連続空白を半角スペース 1 つにまとめる」までとし、NFKC 正規化は
-//!   適用しない。`unicode-normalization` が未承認の依存のため
-//!   （`.claude/rules/dependency-policy.md`）、承認後に別途対応する
-//! - `id` が存在しない・文字列でない・空文字列の場合に停止する
-//!   （[`EvalInputStop::InvalidId`]）のは PoC-9 に規定が無い、本リポとして
-//!   安全側に倒した判断である（`id` で一意に突き合わせられない入力を
-//!   評価しないため）
-//! - JSON オブジェクトキーの重複検出（Unicode エスケープによるキー重複
-//!   smuggling を含む）は PoC-9 に規定が無い。検出プリミティブは
-//!   [`crate::json_keys`] に集約し [`inspect`] と共有するが、検出後の扱いは
-//!   [`inspect`]（[`inspect::AnomalyCode::DuplicateKey`]。レコードを除外して
-//!   処理を継続する。issue #38・PR #191）とは正反対にする。gold・pred は
-//!   評価契約（REQ-21・REQ-27）の根幹データであり、`serde_json` が後勝ちで
-//!   潰した `id`／`label`／`predicted_label` を気付かず処理し続けることは、
-//!   視認できるテキストと異なる値で評価が進む安全性の問題になる。そのため
-//!   本モジュールは重複キーを検出した時点で [`EvalInputStop::DuplicateKey`]
-//!   として処理全体を停止する（安全側に倒す判断は `InvalidId` と同じ理由）
-//! - ケース 10（`anomaly/10-invalid-score`）は PoC-9 **v1.0** 時点の記述
-//!   （`warn_exclude`）ではなく、v1.1（addendum A-2）の「除外せず error として
-//!   分母に含め、不正解として数える」挙動を固定する
-//!   （[`WarningAction::IncludeAsError`]・[`WarningCode::InvalidScore`]）。
-//!   `expected.json` もレビュー指摘（PR #204）を受けて v1.1 の
-//!   `include_as_error`（分母 5 件）へ更新済みで、v1.0 の記述は残っていない。
-//!   addendum A-4 がスコア合計の許容差を `1e-6` と定めている
-//!   （[`SCORE_SUM_TOLERANCE`] の doc 参照）
-//! - pred 側の `NaN`・`Infinity`・`-Infinity`（JSON 標準外リテラル。PoC-9
-//!   の Python `json` は `allow_nan=True` で既定受理する）は、厳密パースが
-//!   失敗した場合に限り [`substitute_non_finite_literals`] でトップレベル
-//!   `scores` フィールドの値限定で `null` へ置換して再パースし、該当行を
-//!   無条件に [`ErrorOrigin::InvalidScore`] へ倒す（gold 側は緩和しない。
-//!   `scores` 以外（無関係な metadata 等）に出現した該当トークンは置換
-//!   されず、再パース失敗として [`EvalInputStop::MalformedJson`] で停止する。
-//!   詳細は同関数の doc 参照）
-//! - pred 側の `scores` に `1e400` のような、構文自体は正しいが f64 の
-//!   表現範囲を超える数値トークンがあった場合も同じ緩和パース
-//!   （[`substitute_non_finite_literals`]。内部で
-//!   [`scan_json_number_token`] を使う）で `null` へ置換し、
-//!   [`ErrorOrigin::InvalidScore`] へ倒す。`serde_json::from_str` はこの
-//!   トークンを構文エラーではなく数値範囲外の `Err` として拒否するため、
-//!   `NaN`／`Infinity` リテラルの置換だけでは検出できず、無条件に
-//!   [`EvalInputStop::MalformedJson`] へ落ちて評価全体を止めてしまう不具合
-//!   だった（レビュー指摘。PR #204）
-//! - [`WarningCode::EmptyInput`]（REQ-23 境界値・TASK-23.2・issue #57）は
-//!   PoC-9 に規定が無い、本リポで追加した警告である。gold の `input` が
-//!   学習ワーカーの正規化後に空となる行は、推論経路と評価経路で前処理結果が
-//!   食い違いうる境界（[`crate::preprocess_boundary`] モジュール doc・
-//!   PoC-16 の `[0]` vs `[]` 参照）であり、両経路の挙動の統一は「検討中」の
-//!   まま対象外のため、除外せず警告のみ行う
-//!
-//! # 前提条件（呼び出し元が守るべきこと）
-//!
-//! [`inspect`] と同様、本モジュールの関数はファイル読み込み・サイズ上限検査
-//! （REQ-39）を行わない。既に読み込み済みの JSONL 本文を受け取るところから
-//! 始まる。ガード層（パス未確定）を通過済みの入力を渡すことを前提とする。
+//! 現行の `evaluate` 工程（`stages::evaluate`）は本モジュールを使わず、PoC-26 の採点入口（`fandhe-edge-score`。#445）から
+//! 呼ばれる（`evaluate` への配線は未実装）。ガード層通過済みの gold（正解）・pred（予測）JSONL 本文を受ける。担うのは
+//! 「異常・空の入力をどう扱うか」（停止／警告して除外／警告して含める）の固定だけで、指標計算は評価器（TASK-24.1）に集約する
+//! （[`EvalInputOutcome::active`] を渡す）。ファイル読み込み・サイズ上限検査（REQ-39）は行わない。
+//! - [`inspect`] を再利用しない: `inspect` は学習データの重複 `id` の 2 行目を除外して続行するが、gold（`{id,label}`／`{id,output:{intent}}`）・
+//!   pred（`{id,status,predicted_label}`）は形が違い、重複 `id` は突き合わせられないため停止する（[`EvalInputStop::DuplicateId`]）。
+//! - 出典: PoC-9（`docs/spec/03-poc/evaluation-contract/`。private submodule）の v1.1 既定挙動と、移植済みの
+//!   `fixtures/evaluation_contract/`（出典は同 `PROVENANCE.md`）の実測。ケース 7〜12 は TASK-23.1-2。以降の各項は PoC-9 との差分。
+//! - 終了コード: PoC-9 の `2` は 7 種終了コード契約（REQ-21）に無く、[`EvalInputStop`] を返すだけにする（`ExitCode` への対応付けは CLI 側。
+//!   TASK-21.2・TASK-33.x）。診断（[`EvalInputStop`]・[`EvalInputWarning`]）は `id`・`label`・`input` の生値を含めず、行番号
+//!   （[`WarningCode::UnseenClass`] は定義ファイル由来のラベル ID）で位置を示す（`.claude/rules/security.md`。[`inspect`] と同じ）。
+//! - 安全側の停止（PoC-9 に規定なし）: `id` が無い・非文字列・空は [`EvalInputStop::InvalidId`]、JSON キー重複（Unicode エスケープ経由を含む。
+//!   検出は [`crate::json_keys`] を [`inspect`] と共有）は [`EvalInputStop::DuplicateKey`]。gold・pred は評価契約（REQ-21・REQ-27）の根幹で、
+//!   `serde_json` の後勝ちで潰れた値のまま評価が進むのを避けるため、`inspect` と違い全体停止する。
+//! - ケース 10 は v1.1（addendum A-2）の「除外せず error として分母に含め不正解」（[`WarningAction::IncludeAsError`]・
+//!   [`WarningCode::InvalidScore`]）を固定する。pred の `NaN`・`Infinity`・`1e400` 等は [`substitute_non_finite_literals`] の緩和パースで
+//!   [`ErrorOrigin::InvalidScore`] へ倒す（gold は緩和しない）。ケース 6 の重複検出は空白の正規化まで（NFKC は [`crate::normalize`]）。
+//! - [`WarningCode::EmptyInput`]（REQ-23 境界値・TASK-23.2）は本リポ独自: gold の `input` が正規化後に空の行は推論・評価経路で前処理結果が食い違いうる境界
+//!   （[`crate::preprocess_boundary`]・PoC-16 の `[0]` vs `[]`）で、統一は検討中のため除外せず警告のみ。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -146,13 +67,13 @@ pub enum EvalInputStop {
     MalformedRecord { side: Side, line: usize },
     /// `id` が存在しない・文字列でない・空文字列だった。PoC-9 に規定は無く、
     /// `id` で一意に突き合わせられない入力を安全側に倒して停止する
-    /// （モジュール doc「PoC-9 との差分」参照）。
+    /// （モジュール doc の PoC-9 との差分の項を参照）。
     InvalidId { side: Side, line: usize },
     /// トップレベルまたはネスト先（`output` 等）に同一 JSON キーが複数回
     /// 出現し、`serde_json` のパース時点で後勝ちの値へ潰れていた
     /// （Unicode エスケープによるキー重複 smuggling を含む）。gold・pred は
     /// 評価契約の根幹データのため、[`inspect`] とは異なり除外せず処理全体を
-    /// 停止する（モジュール doc「PoC-9 との差分」参照）。
+    /// 停止する（モジュール doc の PoC-9 との差分の項を参照）。
     DuplicateKey { side: Side, line: usize },
     /// gold に行はあるが、手順 5 の除外（欠落・型不正・未知ラベル。
     /// [`WarningCode::MissingGold`]・[`MalformedGold`](WarningCode::MalformedGold)・
@@ -315,7 +236,7 @@ impl WarningCode {
 /// 1 件の警告（同じ [`WarningCode`] に該当した全行を集約する）。
 ///
 /// レコード本文（`id`・`label`・`input` の実値）は保持しない
-/// （モジュール doc「PoC-9 との差分」参照）。
+/// （モジュール doc の PoC-9 との差分の項を参照）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvalInputWarning {
     pub code: WarningCode,
@@ -323,13 +244,12 @@ pub struct EvalInputWarning {
     pub side: Side,
     /// 該当した行番号（昇順・重複なし）。[`WarningCode::MissingPrediction`]は
     /// 対応する pred 行が存在しないため、常に gold 側の行番号を指す（対象行を
-    /// 特定できない警告を出さないため。レビュー指摘。PR #204）。
+    /// 特定できない警告を出さないため）。
     /// [`WarningCode::AllError`] も同じ理由で pred 行が 1 件も無い場合
     /// （全行が `MissingPrediction` 起因）は gold 側の行番号を指すが、
     /// pred 行を持つ行が 1 件でもあれば pred 側の行番号だけを使う（gold・pred
     /// は別々の採番空間のため、両者を同一集合に混在させると偶然同じ数値に
-    /// なった場合に 1 件へ潰れて対象行を取りこぼす。Bugbot 指摘。PR #204
-    /// threadId PRRT_kwDOUq-SxM6mfP3Y）。いずれの場合も `side` フィールドの
+    /// なった場合に 1 件へ潰れて対象行を取りこぼす）。いずれの場合も `side` フィールドの
     /// 値（常に [`Side::Prediction`]）自体は行番号がどちらの採番空間かを
     /// 表さないため、行番号の実際の由来は本 doc の規約に従う。
     /// [`WarningCode::UnseenClass`] の場合は行番号で表せないため常に空。
@@ -337,7 +257,7 @@ pub struct EvalInputWarning {
     /// [`WarningCode::UnseenClass`] のときだけ非空（ラベル ID の昇順・
     /// 重複なし）。それ以外の `code` では常に空。ラベル ID は定義ファイル
     /// 由来でデータ本文ではないため、生値を診断に含めない方針
-    /// （モジュール doc「PoC-9 との差分」）には抵触しない。
+    /// （モジュール doc の PoC-9 との差分の項）には抵触しない。
     pub labels: Vec<String>,
 }
 
@@ -444,7 +364,7 @@ struct ParsedRow {
 /// 前後空白を除いて空になる行は読み飛ばす（行番号のカウントは進める）。
 /// pred 側に限り、厳密なパースが失敗した場合だけ
 /// [`substitute_non_finite_literals`] による緩和パースを 1 回試す
-/// （ケース 10。gold 側は緩和しない。モジュール doc「PoC-9 との差分」参照）。
+/// （ケース 10。gold 側は緩和しない。モジュール doc の PoC-9 との差分の項を参照）。
 /// トップレベルまたはネスト先に同一 JSON キーが複数回出現していた場合は
 /// [`EvalInputStop::DuplicateKey`] で打ち切る（`id` の抽出より前に検査する。
 /// `id` 自体が smuggling の対象になり得るため。緩和パースを経由した場合は
@@ -502,38 +422,24 @@ fn parse_side(content: &str, side: Side) -> Result<Vec<ParsedRow>, EvalInputStop
     Ok(rows)
 }
 
-/// トップレベルの `scores` キーの値の中に現れる `NaN`・`Infinity`・
-/// `-Infinity` のトークン（文字列リテラル外）、および `1e400` のような
-/// 構文は正しいが f64 の表現範囲を超える（無限大になる）数値トークンを
-/// `null` へ置換する（pred 側限定の緩和パース。ケース 10・TASK-23.1-2）。
+/// pred 側限定の緩和パース（ケース 10・TASK-23.1-2）: トップレベルの `scores` の値に現れる
+/// `NaN`・`Infinity`・`-Infinity`（文字列リテラル外）と、`1e400` のように構文は正しいが
+/// f64 の範囲を超える数値トークンを `null` へ置換する。
 ///
-/// `serde_json` は `NaN`・`Infinity` を JSON 標準外リテラルとして拒否し、
-/// `1e400` のような範囲外の数値は構文自体は妥当なため字句エラーではなく
-/// 数値範囲エラー（"number out of range"）として拒否する。いずれも
-/// そのままでは [`EvalInputStop::MalformedJson`] で評価全体を止めてしまう
-/// （PoC-9 の Python `json`（`allow_nan=True`）は前者を受理したうえで
-/// invalid_score として扱う。範囲外数値は後述のとおり本モジュール独自の
-/// 拡張。モジュール doc「PoC-9 との差分」参照）。範囲外数値の判定は
-/// [`scan_json_number_token`] で数値トークンの終端まで読み取ってから
-/// `str::parse::<f64>` の結果が有限かどうかで行う（有限なら置換せず raw の
-/// まま残す）。値の位置（直前の非空白
-/// バイトが `:`・`[`・`,`、または行頭）にあり、直後が区切り（空白・`,`・
-/// `}`・`]`・行末）であるトークンだけを置換候補にし、さらにトップレベル
-/// オブジェクトの現在のキーが `scores` であるときに限り実際に置換する。
-/// `scores` 以外のフィールド（無関係な metadata 等）に出現した該当トークンは
-/// 置換されず raw のまま残るため、呼び出し元の再パースが
-/// [`EvalInputStop::MalformedJson`] として自然に停止する（`scores` 限定で
-/// なければ、無関係な値の非有限リテラルまで `invalid_score` として誤って
-/// 受理してしまう。レビュー指摘。PR #204）。トップレベルキーの追跡は、
-/// 深さ 1（ルートオブジェクト直下）でのみ「直前に閉じた文字列リテラルの
-/// 直後が `:` であればそれをキー名とみなす」方式で行い、深さが 1 に戻る
-/// 閉じ括弧、またはトップレベルの `,` でリセットする。文字列リテラルの
-/// 内外とエスケープをバイト列で追跡する線形スキャナで、再帰・バックトラック
-/// を行わない（OWASP 不安全な設計対策。トークンの置換後の文字列は必ず
-/// 呼び出し元で再パースし、キー重複検査もその文字列に対して行う）。
-/// バイト単位で処理する（`byte as char` 等の再解釈をしない）ため、
-/// マルチバイト UTF-8 文字を含む文字列リテラルを壊さない。1 つも置換
-/// しなかった場合は `None` を返す。
+/// `serde_json` はこれらを拒否し、そのままでは [`EvalInputStop::MalformedJson`] で評価全体が
+/// 止まる（PoC-9 の Python `json` は前者を受理して invalid_score にする。範囲外数値は本モジュール
+/// 独自の拡張）。範囲外の判定は [`scan_json_number_token`] で読んだトークンが `f64` で有限かどうか。
+///
+/// - 置換候補: 値の位置（直前の非空白バイトが `:`・`[`・`,`、または行頭）にあり、直後が区切り
+///   （空白・`,`・`}`・`]`・行末）であるトークン。
+/// - `scores` 限定: 現在のトップレベルキーが `scores` のときだけ置換する。それ以外の該当トークンは
+///   残り、再パースが [`EvalInputStop::MalformedJson`] で停止する（限定しないと無関係な値まで
+///   `invalid_score` として受理する）。キーは深さ 1 の「文字列リテラル直後の `:`」で追跡し、
+///   深さが 1 に戻る閉じ括弧かトップレベルの `,` でリセットする。
+/// - 実装: 文字列の内外とエスケープをバイト列で追跡する線形スキャナ（再帰・バックトラックなし）。
+///   置換後の文字列は呼び出し元で再パースし、キー重複検査もそれに対して行う。
+///
+/// 1 つも置換しなかった場合は `None` を返す。
 fn substitute_non_finite_literals(raw_line: &str) -> Option<String> {
     const TOKENS: [&str; 3] = ["-Infinity", "Infinity", "NaN"];
     const SCORES_KEY: &[u8] = b"scores";
@@ -562,7 +468,7 @@ fn substitute_non_finite_literals(raw_line: &str) -> Option<String> {
                 // `"scores"`（`scores` の Unicode エスケープ表記）のような
                 // 正当な JSON エスケープに対しても正しく行うため、string_buf
                 // にはデコード後のバイト列を積む（result は再パース用に元の
-                // 生バイト列のまま変更しない。レビュー指摘。PR #204）。
+                // 生バイト列のまま変更しない）。
                 result.push(byte);
                 escaped = false;
                 match byte {
@@ -658,17 +564,13 @@ fn substitute_non_finite_literals(raw_line: &str) -> Option<String> {
             }
         }
 
-        // `1e400` のような、JSON 数値としての構文自体は正しいが f64 の
-        // 表現範囲を超える（無限大になる）トークンを `null` へ置換する
-        // （レビュー指摘 PR #204 threadId PRRT_kwDOUq-SxM6mfO20）。
-        // `serde_json::from_str` はこの種のトークンを `Err`（"number out of
-        // range"）として拒否し、`NaN`／`Infinity` リテラルの置換（上記
-        // TOKENS）は対象外のため素通りして [`EvalInputStop::MalformedJson`]
-        // になり、ケース 10 の「不正スコアは error として分母に含める」契約
-        // （[`ErrorOrigin::InvalidScore`]）を破っていた。数値本体を
-        // [`scan_json_number_token`] で構文どおりに読み取り、`f64::parse`
-        // が無限大を返す場合だけ `null` に置換する（有限値はそのまま残し、
-        // 元々パースできていた数値の挙動を変えない）。
+        // `1e400` のような、構文は正しいが f64 の表現範囲を超える（無限大に
+        // なる）トークンを `null` へ置換する。`serde_json::from_str` はこれを
+        // `Err`（"number out of range"）として拒否し、TOKENS の置換では扱えず
+        // [`EvalInputStop::MalformedJson`] になって、ケース 10 の「不正スコアは
+        // error として分母に含める」契約（[`ErrorOrigin::InvalidScore`]）を
+        // 破るため、数値本体を [`scan_json_number_token`] で読み取り、
+        // `f64::parse` が無限大を返す場合だけ `null` に置換する（有限値は残す）。
         if in_value_position
             && current_top_key.as_deref() == Some(SCORES_KEY)
             && (byte == b'-' || byte.is_ascii_digit())
@@ -867,7 +769,7 @@ fn scores_are_invalid(fields: &Map<String, Value>) -> bool {
 /// fixture を読み込んで自身の定数と照合する（`fixtures/exitcode/exit_codes.json`
 /// による終了コードの Rust／学習ワーカー間照合〔#179〕と同じパターン）。
 /// 片方だけを変更すると fixture との不一致でテストが失敗するため、値の
-/// 乖離は機械的に検出される（PR #202 レビュー指摘・P1 対応）。
+/// 乖離は機械的に検出される。
 pub const SCORE_SUM_TOLERANCE: f64 = 1e-6;
 
 /// 同じ側（gold または pred）の中で `id` が重複していないか検査する（手順 4）。
@@ -935,7 +837,7 @@ fn classify_gold_value(value: &Value, valid_label_ids: &BTreeSet<String>) -> Gol
 }
 
 /// 前後空白の除去＋内部の連続空白を半角スペース 1 つにまとめる正規化
-/// （モジュール doc「PoC-9 との差分」参照。NFKC は適用しない）。
+/// （モジュール doc の PoC-9 との差分の項を参照。NFKC は適用しない）。
 fn normalize_input(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -947,13 +849,8 @@ fn normalize_input(raw: &str) -> String {
 /// ケース 7）とする。呼び出し元は矛盾行を `accepted` から取り除き、
 /// pred との突き合わせ（手順 7）へ進めない。
 ///
-/// TASK-23.1-1（issue #55・PR #203）時点ではラベルまで見ずに正規化 `input`
-/// だけでグループ化しており、`A, A, B` のように同じ `input` にラベルが混在
-/// する場合に重複行 `A, A` まで警告から漏れる不具合があった（issue #55
-/// レビュー指摘）。TASK-23.1-2（ケース 7）でラベル混在グループを丸ごと
-/// 「矛盾」として `accepted` から除外する仕様を追加したことで、混在グループを
-/// 部分的に「重複」扱いする経路が無くなり、上記の不具合は再現しなくなった
-/// （矛盾グループはそもそも重複警告の対象にしない）。
+/// ラベルが混在するグループは丸ごと「矛盾」とし、部分的に「重複」扱いは
+/// しない（`A, A, B` の `A, A` も重複警告の対象にしない。TASK-23.1-1・TASK-23.1-2）。
 fn find_duplicate_input_lines(
     rows: &[(usize, String, &Map<String, Value>)],
 ) -> (BTreeSet<usize>, BTreeSet<usize>) {
@@ -1034,51 +931,22 @@ fn drain_warnings_in_order(
 /// gold（正解）・pred（予測）の JSONL 本文から評価対象の行を組み立てる
 /// （REQ-23・TASK-23.1-1・REQ-23 境界値・TASK-23.2）。
 ///
-/// # 手順（モジュール doc・PoC-9 `metrics.py` v1.1 の手順を踏襲）
+/// # 手順（PoC-9 `metrics.py` v1.1 を踏襲。本体の「手順 N」コメントと対応する）
 ///
-/// 1. gold・pred をそれぞれ行単位でパースする（[`parse_side`]。pred 側は
-///    厳密パース失敗時に限り NaN・Infinity の緩和パースを試みる）
+/// 1. gold・pred を行単位でパースする（[`parse_side`]。pred は厳密パース失敗時のみ緩和パース）
 /// 2. gold が 0 レコードなら [`EvalInputStop::EmptyData`] で停止する
 /// 3. `valid_label_ids` が空集合なら [`EvalInputStop::EmptyLabelSet`] で停止する
-/// 4. gold 側・pred 側それぞれで `id` の重複を検査し、あれば
-///    [`EvalInputStop::DuplicateId`] で停止する（gold 側を先に判定する）
-/// 5. gold の欠陥（欠落・型不正・未知ラベル）を除外する
-///    （[`WarningCode::MissingGold`]・[`MalformedGold`](WarningCode::MalformedGold)・
-///    [`UnknownGoldLabel`](WarningCode::UnknownGoldLabel)）
-/// 6. 手順 5 の除外で評価対象が 0 件になったら [`EvalInputStop::NoValidGold`]
-///    で停止する（評価契約の fail-closed。`Ok` で `active: []` を返さない）
-/// 7. 手順 5 を通過した行のうち、`input` が
-///    [`crate::preprocess_boundary::is_empty_after_normalization`] を満たす
-///    行を [`WarningCode::EmptyInput`] として警告する（除外しない。矛盾除外
-///    より前に検出するため、後述の矛盾除外に巻き込まれた行も報告される。
-///    REQ-23 境界値・TASK-23.2）。続けて正規化 `input` でグループ化し
-///    （[`find_duplicate_input_lines`]）、gold ラベルが一致するグループは
-///    [`WarningCode::DuplicateInputWithinSplit`] として警告する（除外しない。
-///    ケース 6）。2 種以上に分かれるグループは [`WarningCode::ContradictoryInput`]
-///    として警告し、`accepted` から除外する（ケース 7。pred との突き合わせ・
-///    スコア検査へは進まない）。この矛盾除外で `accepted` が 0 件になったら、
-///    手順 6 と同じ [`EvalInputStop::NoValidGold`] で停止する（評価契約の
-///    fail-closed。矛盾除外後も `Ok` で `active: []` を返さない）
-/// 8. 手順 7 を通過した行それぞれに対応する pred 行を突き合わせる。対応する
-///    pred 行の `scores` が不正、または NaN・Infinity の緩和パースを経由して
-///    いた場合は `status` に関わらず [`PredictionOutcome::Error`]
-///    （[`ErrorOrigin::InvalidScore`]）とし [`WarningCode::InvalidScore`] を
-///    警告する（ケース 10）。それ以外は [`PredictionOutcome`] に分類する。
-///    対応する pred 行が無い場合は [`PredictionOutcome::Error`]
-///    （[`ErrorOrigin::MissingPrediction`]）とし、[`WarningCode::MissingPrediction`]
-///    を警告する。gold に存在しない `id` の pred 行は無視する
-/// 9. `active` が空でない場合に限り、データセット単位の警告を追加する
-///    （PoC-9 は `active` が 0 件なら早期に return しこれらを出さない）。
-///    全行が [`PredictionOutcome::Abstain`] なら [`WarningCode::AllAbstain`]
-///    （ケース 11）、全行が [`PredictionOutcome::Error`] なら
-///    [`WarningCode::AllError`]（[`PredictionOutcome::Invalid`] は対象外。
-///    ケース 12）、`valid_label_ids` のうち `active` な gold 行に出現しない
-///    ものがあれば [`WarningCode::UnseenClass`] とし [`EvalInputOutcome::unseen_labels`]
-///    にも同じ内容を入れる（ケース 9）
-/// 10. 警告は Exclude 系 → IncludeAsError 系 → WarnInclude 系の順、
-///     各群の中は [`WarningCode`] の宣言順に並べる（`lines` は昇順。
-///     [`WarningCode::EmptyInput`] は WarnInclude 系の末尾から 2 番目、
-///     [`WarningCode::UnseenClass`] が WarnInclude 系の最後）
+/// 4. gold・pred それぞれの `id` 重複は [`EvalInputStop::DuplicateId`] で停止する（gold を先に判定）
+/// 5. gold の欠陥（欠落・型不正・未知ラベル）を除外し、警告する
+/// 6. 手順 5 で 0 件なら [`EvalInputStop::NoValidGold`] で停止する（fail-closed。`Ok` で `active: []` を返さない）
+/// 7. 空 `input` の行を [`WarningCode::EmptyInput`] で警告する（REQ-23 境界値・TASK-23.2。除外しない。矛盾除外より前に検出する）。正規化 `input` で
+///    グループ化し（[`find_duplicate_input_lines`]）、ラベル一致は重複警告のみ（ケース 6）、ラベル混在は
+///    [`WarningCode::ContradictoryInput`] で除外する（ケース 7）。除外後に 0 件なら手順 6 と同じ停止
+/// 8. pred 行を突き合わせる。`scores` 不正・緩和パース経由は [`ErrorOrigin::InvalidScore`]（ケース 10）、pred 行なしは
+///    [`ErrorOrigin::MissingPrediction`] の [`PredictionOutcome::Error`] とし警告する。gold に無い `id` の pred 行は無視する
+/// 9. `active` が空でないときだけデータセット単位の警告（[`WarningCode::AllAbstain`]・[`WarningCode::AllError`]・
+///    [`WarningCode::UnseenClass`]。ケース 9・11・12）を足す（PoC-9 は 0 件なら早期 return）
+/// 10. 警告は Exclude 系 → IncludeAsError 系 → WarnInclude 系の順、各群は [`WarningCode`] の宣言順（`lines` は昇順）
 pub fn prepare_evaluation_input(
     gold_content: &str,
     pred_content: &str,
@@ -1217,12 +1085,12 @@ pub fn prepare_evaluation_input(
     // 手順 7b: 矛盾除外（手順 7）で評価対象が 0 件になっていないか確認する。
     // 手順 6 と同じ理由（評価契約の fail-closed。呼び出し側が `active: []` を
     // 「評価済みで対象 0 件」と誤認しない）で、矛盾除外後にも空集合を検査する
-    // （レビュー指摘。PR #204）。この時点の `lines_by_code` には手順 5 の
+    // この時点の `lines_by_code` には手順 5 の
     // Exclude 系警告に加え、DuplicateInputWithinSplit・ContradictoryInput も
     // 積まれているため、[`NoValidGold::warnings`] には Exclude 系だけでなく
     // 矛盾除外の内訳も含める。
     //
-    // EmptyInput も含める（codex レビュー指摘。PR #212）: [`drain_warnings_in_order`]
+    // EmptyInput も含める: [`drain_warnings_in_order`]
     // は `order` に列挙されなかった code を `lines_by_code` へ残したまま
     // 返るが、この関数はここで早期 return するため、含めなかった code は
     // 呼び出し元へ届かず消える。手順 7 で `accepted` 全行が矛盾除外されると
@@ -1299,7 +1167,7 @@ pub fn prepare_evaluation_input(
         {
             // side: Prediction のため gold_line ではなく pred_line を使う
             // （gold と pred の順序が異なる場合に別の予測行を指してしまう
-            // 不具合の修正。レビュー指摘。PR #204）。
+            // ため）。
             let lines: BTreeSet<usize> = active.iter().filter_map(|row| row.pred_line).collect();
             lines_by_code
                 .entry(WarningCode::AllAbstain)
@@ -1310,19 +1178,14 @@ pub fn prepare_evaluation_input(
             .iter()
             .all(|row| matches!(row.prediction, PredictionOutcome::Error(_)))
         {
-            // `side: Prediction` だが、`MissingPrediction` による Error は
-            // pred_line が存在しない（予測行が無い）。全行が
-            // `MissingPrediction` 起因の場合に `lines` が空になり、警告が
-            // 対象行を指せなくなる不具合の修正（レビュー指摘。PR #204）。
-            // ただし pred_line を持つ行が 1 件でもあれば、そちらだけを使い
-            // gold_line へのフォールバックは行わない（gold 側の行番号と
-            // pred 側の行番号は別々の採番空間のため、両者を同じ
-            // `BTreeSet<usize>` へ混在させると偶然同じ数値になった場合に
-            // 1 件へ潰れてしまい、無関係な pred 行を指したり対象行を
-            // 取りこぼしたりする。Bugbot 指摘。PR #204
-            // threadId PRRT_kwDOUq-SxM6mfP3Y）。MissingPrediction 自体の
-            // 対象行は別途 `WarningCode::MissingPrediction`（常に gold_line
-            // 採番）が報告するため、混在させなくても情報は失われない。
+            // `side: Prediction` だが、`MissingPrediction` による Error には
+            // pred_line が無い。全行がそれ起因なら `lines` が空になり対象行を
+            // 指せないため gold_line へフォールバックする。
+            // pred_line を持つ行が 1 件でもあれば、そちらだけを使い gold_line へは
+            // フォールバックしない（gold 側と pred 側の行番号は別々の採番空間で、
+            // 同じ `BTreeSet<usize>` へ混在させると偶然同じ数値のとき 1 件へ潰れて
+            // 対象行を取りこぼす）。MissingPrediction 自体の対象行は別途
+            // `WarningCode::MissingPrediction`（常に gold_line 採番）が報告する。
             let has_pred_line = active.iter().any(|row| row.pred_line.is_some());
             let lines: BTreeSet<usize> = if has_pred_line {
                 active.iter().filter_map(|row| row.pred_line).collect()
@@ -1514,7 +1377,7 @@ mod tests {
     /// REQ-23: Unicode エスケープによる `id` キー重複 smuggling
     /// （`"id"` と `"\u0069d"` はいずれも `id` を指す）を検出して打ち切ること。
     /// 視認できるテキストと異なる `id`（ここでは後勝ちの `"b"`）で評価が
-    /// 進むことを防ぐ（モジュール doc「PoC-9 との差分」参照）。
+    /// 進むことを防ぐ（モジュール doc の PoC-9 との差分の項を参照）。
     #[test]
     fn req23_duplicate_key_via_unicode_escape_stops() {
         let gold = "{\"id\":\"a\",\"\\u0069d\":\"b\",\"label\":\"A\"}\n";
@@ -1679,11 +1542,9 @@ mod tests {
 
     /// ラベルが食い違うグループ（矛盾）は重複として警告せず、
     /// [`WarningCode::ContradictoryInput`] として除外する（ケース 7・
-    /// TASK-23.1-2。issue #56 で `req23_contradictory_input_is_not_reported_as_duplicate`
-    /// から更新。以前は矛盾の専用扱いが未実装で、無警告のまま両方 active に
-    /// 残っていた）。この fixture は gold が矛盾グループの 2 行だけのため、
+    /// TASK-23.1-2）。この fixture は gold が矛盾グループの 2 行だけのため、
     /// 矛盾除外後に `active` が 0 件になり [`EvalInputStop::NoValidGold`] で
-    /// 停止する（レビュー指摘。PR #204。`Ok` で `active: []` を返さない）。
+    /// 停止する（`Ok` で `active: []` を返さない）。
     #[test]
     fn req23_contradictory_input_is_excluded_not_reported_as_duplicate() {
         let gold = "{\"id\":\"a\",\"input\":\"foo\",\"label\":\"A\"}\n{\"id\":\"b\",\"input\":\"foo\",\"label\":\"B\"}\n";
@@ -1710,7 +1571,7 @@ mod tests {
     /// [`WarningCode::MissingPrediction`]: gold に対応する pred 行が無い場合、
     /// 除外せず [`PredictionOutcome::Error`]（[`ErrorOrigin::MissingPrediction`]）
     /// として含め、[`WarningAction::IncludeAsError`] で警告すること
-    /// （手順 8。レビュー指摘: issue #55 の未カバー分岐）。
+    /// （手順 8）。
     #[test]
     fn req23_missing_prediction_is_included_as_error() {
         let gold = "{\"id\":\"a\",\"label\":\"A\"}\n{\"id\":\"b\",\"label\":\"A\"}\n";
@@ -1743,7 +1604,7 @@ mod tests {
     /// （[`WarningCode::MissingPrediction`]）→ WarnInclude 系
     /// （[`WarningCode::DuplicateInputWithinSplit`]）の順に並ぶこと。
     /// `ORDER` 定数は手動保守のため、`WarningCode` が追加された際に
-    /// 追加漏れがあればこのテストが検出する（レビュー指摘: issue #55）。
+    /// 追加漏れがあればこのテストが検出する。
     #[test]
     fn req23_multiple_warning_kinds_are_ordered_exclude_then_error_then_warn() {
         let gold = concat!(
@@ -1787,17 +1648,11 @@ mod tests {
         );
     }
 
-    /// 同じ正規化 input に対して同一ラベルの重複と、食い違うラベルの行が
-    /// 混在する場合（`A, A, B`）、TASK-23.1-1（PR #203）時点ではラベルまで
-    /// 見ずグループ化していたため先頭 2 行（`A, A`）の重複警告まで消える
-    /// 不具合があり、`(正規化 input, ラベル)` の組でグループ化して修正した
-    /// （3 行目の `B` は警告にもどちらの分母除外にも含めない、という判断
-    /// だった）。TASK-23.1-2（issue #56）で [`WarningCode::ContradictoryInput`]
-    /// （ケース 7）を追加したことにより、正規化 input が同じで gold ラベルが
-    /// 食い違う行を「サイレントに許容する」選択肢自体を無くしたため、この
-    /// グループは丸ごと矛盾として扱い分母から除外する（[`find_duplicate_input_lines`]
-    /// の doc「以前の実装との差分」参照。旧実装の「部分的な重複警告」より、
-    /// ラベルの食い違いを常に検出・除外する方が評価契約上安全側に倒せる）。
+    /// 同じ正規化 input に同一ラベルの重複と食い違うラベルの行が混在する場合
+    /// （`A, A, B`。TASK-23.1-1・TASK-23.1-2）、そのグループは丸ごと矛盾（[`WarningCode::ContradictoryInput`]。
+    /// ケース 7）として分母から除外する。ラベルの食い違いを常に検出・除外する方が
+    /// 評価契約上安全側に倒せるため、部分的な重複扱いはしない
+    /// （[`find_duplicate_input_lines`] の doc 参照）。
     #[test]
     fn req23_mixed_labels_in_one_group_are_fully_contradictory() {
         let gold = "{\"id\":\"a\",\"input\":\"foo\",\"label\":\"A\"}\n{\"id\":\"b\",\"input\":\"foo\",\"label\":\"A\"}\n{\"id\":\"c\",\"input\":\"foo\",\"label\":\"B\"}\n";
@@ -1805,7 +1660,7 @@ mod tests {
         let result = prepare_evaluation_input(gold, pred, &labels(&["A", "B"]));
         // gold の全 3 行が単一の矛盾グループに属し、矛盾除外後に `active` が
         // 0 件になるため [`EvalInputStop::NoValidGold`] で停止する（`Ok` で
-        // `active: []` を返さない。レビュー指摘。PR #204）。
+        // `active: []` を返さない）。
         match result {
             Err(EvalInputStop::NoValidGold {
                 gold_rows,
@@ -2051,7 +1906,7 @@ mod tests {
     }
 
     /// gold 側は緩和パースを行わないため、NaN を含む行は MalformedJson で停止する
-    /// （評価契約の根幹データは安全側に倒す。モジュール doc「PoC-9 との差分」）。
+    /// （評価契約の根幹データは安全側に倒す。モジュール doc の PoC-9 との差分の項）。
     #[test]
     fn req23_gold_side_nan_stops_with_malformed_json() {
         let gold = "{\"id\":\"a\",\"label\":\"A\",\"scores\":{\"A\":NaN}}\n";
@@ -2182,10 +2037,7 @@ mod tests {
     /// `scores` 以外の無関係なフィールド（`debug_note` 等）に現れた NaN は
     /// 緩和パースの置換対象にならないため、raw の `NaN` トークンが残ったまま
     /// 再パースに失敗し [`EvalInputStop::MalformedJson`] で停止すること。
-    /// 緩和パースの置換をトップレベル `scores` の値に限定する前は、`scores`
-    /// と無関係な値の非有限リテラルまで `invalid_score` として誤って受理
-    /// していた（レビュー指摘。PR #204。[`substitute_non_finite_literals`]
-    /// の doc 参照）。
+    /// 置換は `scores` の値に限る（[`substitute_non_finite_literals`] の doc 参照）。
     #[test]
     fn req23_nan_in_unrelated_field_stops_with_malformed_json() {
         let gold = "{\"id\":\"a\",\"label\":\"A\"}\n";
@@ -2219,9 +2071,8 @@ mod tests {
 
     /// トップレベルキーが `"\u0073cores"`（`scores` の Unicode エスケープ
     /// 表記）で書かれていても、通常の `"scores"` 表記と同じく NaN が
-    /// 置換されて Error(InvalidScore) になること。`current_top_key` が
-    /// キーの生バイト列をそのまま比較していたため、この表記を `scores` と
-    /// 認識できず MalformedJson で全体停止していた（レビュー指摘。PR #204）。
+    /// 置換されて Error(InvalidScore) になること（`current_top_key` はキーを
+    /// デコードして比較するため、この表記も `scores` と認識する）。
     #[test]
     fn req23_escaped_scores_key_still_forces_invalid_score() {
         let gold = "{\"id\":\"a\",\"label\":\"A\"}\n";
@@ -2249,10 +2100,7 @@ mod tests {
     /// `serde_json` が `"number out of range"` としてエラーにするが、
     /// [`scan_json_number_token`] による緩和パースで `null` へ置換され、
     /// ケース 10 の契約どおり [`ErrorOrigin::InvalidScore`]（分母に含め
-    /// 不正解として扱う）に分類される（レビュー指摘。PR #204
-    /// threadId PRRT_kwDOUq-SxM6mfO20。以前は NaN/Infinity トークンでは
-    /// ない以上緩和パースの対象にならず MalformedJson で評価全体を止めて
-    /// いた）。
+    /// 不正解として扱う）に分類され、MalformedJson で評価全体を止めない。
     #[test]
     fn req23_out_of_range_number_is_invalid_score_not_malformed_json() {
         let gold = "{\"id\":\"a\",\"label\":\"A\"}\n";
@@ -2275,7 +2123,7 @@ mod tests {
     /// `scores` 以外の無関係なフィールド（`metadata` 等）に `1e400` が
     /// あっても置換対象にならず、`serde_json` の数値範囲エラーとして
     /// 素通りし [`EvalInputStop::MalformedJson`] で停止すること（`scores`
-    /// 限定の緩和パース方針。モジュール doc「PoC-9 との差分」参照）。
+    /// 限定の緩和パース方針。モジュール doc の PoC-9 との差分の項を参照）。
     #[test]
     fn req23_out_of_range_number_outside_scores_stops_with_malformed_json() {
         let gold = "{\"id\":\"a\",\"label\":\"A\"}\n";
@@ -2364,7 +2212,7 @@ mod tests {
     /// `accepted` が 0 件になる場合、手順 8（pred との突き合わせ）・
     /// 手順 9（データセット単位の警告）へは進まず、手順 7b の
     /// [`EvalInputStop::NoValidGold`] で停止すること（`Ok` で `active: []` を
-    /// 返さない。レビュー指摘。PR #204）。この不変条件により、手順 9 の
+    /// 返さない）。この不変条件により、手順 9 の
     /// `if !active.is_empty()` ガード（[`WarningCode::AllAbstain`]・
     /// [`WarningCode::AllError`]・[`WarningCode::UnseenClass`] を `active` が
     /// 空のとき出さない防御）は、`prepare_evaluation_input` 単体では
@@ -2424,17 +2272,14 @@ mod tests {
             .expect("AllError warning must be present");
         // pred 行を 1 件でも持つ場合は pred 側の行番号だけを使う
         // （"b" の pred 行番号は 1 行目）。gold_line（"a" は 1 行目）への
-        // フォールバックとは混在させない（Bugbot 指摘。PR #204
-        // threadId PRRT_kwDOUq-SxM6mfP3Y）。
+        // フォールバックとは混在させない。
         assert_eq!(warning.lines, vec![1]);
     }
 
     /// gold 行番号（`MissingPrediction`）と pred 行番号（`InvalidScore`）が
     /// たまたま異なる数値の場合、`AllError.lines` が pred 側の行番号だけを
     /// 正しく列挙し、両者を混在させて誤った行を取りこぼさないこと
-    /// （Bugbot 指摘。PR #204 threadId PRRT_kwDOUq-SxM6mfP3Y の直接的な
-    /// 回帰テスト。pred 側に十分な行数を用意し、対象行が 2 行目であることを
-    /// 明示的に検査する）。
+    /// （pred 側に十分な行数を用意し、対象行が 2 行目であることを検査する）。
     #[test]
     fn req23_all_error_lines_use_pred_line_space_only_when_any_pred_line_exists() {
         let gold = concat!(
@@ -2458,10 +2303,8 @@ mod tests {
     }
 
     /// `active` の全行が [`ErrorOrigin::MissingPrediction`] 起因の場合、
-    /// pred_line が 1 件も存在しないため、`AllError` の `lines` が空になり
-    /// 対象行を特定できなくなる不具合の修正確認（レビュー指摘。PR #204）。
-    /// gold 側の行番号にフォールバックし、`lines` が非空で gold の行番号と
-    /// 一致することを確認する。
+    /// pred_line が 1 件も存在しないため、gold 側の行番号にフォールバックし、
+    /// `AllError` の `lines` が非空で gold の行番号と一致することを確認する。
     #[test]
     fn req23_all_error_lines_fall_back_to_gold_line_when_all_missing_prediction() {
         let gold = concat!(
@@ -2560,7 +2403,7 @@ mod tests {
 
         // 「生値を診断に含めない」不変条件は EvalInputWarning（診断情報）に
         // 適用される（`ActiveRow.id` は評価結果として `id` を保持する設計の
-        // ため対象外。モジュール doc「PoC-9 との差分」参照）。
+        // ため対象外。モジュール doc の PoC-9 との差分の項を参照）。
         let warnings_debug = format!("{:?}", outcome.warnings);
         assert!(!warnings_debug.contains(&long_id_a));
         assert!(!warnings_debug.contains(&long_id_b));
@@ -2609,10 +2452,7 @@ mod tests {
     /// 検出するため報告が漏れない。REQ-23 境界値・TASK-23.2）。
     /// 2 行とも矛盾除外され `active` が 0 件になり
     /// [`EvalInputStop::NoValidGold`] で停止しても、`warnings` に
-    /// ContradictoryInput・EmptyInput の両方が含まれること（codex レビュー
-    /// 指摘・PR #212。修正前は EXCLUDE_ORDER に EmptyInput が無く、
-    /// `drain_warnings_in_order` の対象外として `lines_by_code` に残ったまま
-    /// 破棄され、報告が漏れていた）。
+    /// ContradictoryInput・EmptyInput の両方が含まれること。
     #[test]
     fn req23_empty_input_reported_even_when_contradictory_excludes_rows() {
         let gold = concat!(
@@ -2643,7 +2483,7 @@ mod tests {
     }
 
     /// 警告に `input` の値そのものは含まれない（診断情報に生値を含めない
-    /// 方針。モジュール doc「PoC-9 との差分」）。
+    /// 方針。モジュール doc の PoC-9 との差分の項）。
     #[test]
     fn req23_empty_input_warning_does_not_leak_raw_input_value() {
         let secret_marker = "\u{3000}\u{3000}";

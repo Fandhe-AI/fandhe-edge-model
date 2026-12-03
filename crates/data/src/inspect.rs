@@ -1,54 +1,19 @@
 //! JSONL 形式の学習・評価データを検査する（REQ-16・TASK-16.1-1・TASK-16.1-2）。
-//!
-//! CLI の `inspect` 工程（`stages::inspect`。#136）から、ガード層を通過済みの
-//! JSONL 本文を受け取って呼ばれることを想定する。[`inspect_records`] は
-//! 「型・必須項目・ラベル enum の検査」「妥当なレコードの抽出」に加え、
-//! 件数集計は [`crate::report`] が行い、結果を [`InspectOutcome::report`] に
-//! 格納する（TASK-16.1-2・issue #39）。
-//!
-//! # セキュリティ上の注意（データ本文・識別子の非転記）
-//!
-//! [`RecordAnomaly`] はレコード本文（`id`・`input`・`output` の実際の値）を
-//! 一切保持しない。位置特定は行番号・フィールド名・JSON 型名のみで行う
-//! （`.claude/rules/security.md`「データ本文をログ・エラーメッセージへ転記しない」）。
-//! 学習・評価データの `id`・`output.intent` は利用者が自由に設定できる値で
-//! あり、個人情報・機密情報が混入しうる。検証に失敗した場合（型不正・未知の
-//! ラベル）であっても、その生値・生値の一部（先頭 N 文字等）を
-//! [`RecordAnomaly`]・[`AnomalyCode`] へ格納しない。CLI/MCP が本構造体を
-//! そのままログ・Issue へ出力する将来の用途を想定した安全側の設計であり、
-//! 同一 `id` の対応付けは値そのものではなく行番号
-//! （[`AnomalyCode::DuplicateId`] の `first_line`）で行う。
-//! [`ValidRecord`] が保持する実際の値（分割・ハッシュ・突き合わせのキーとして
-//! 使われる）は本節の対象外で、検証を通過した値をそのまま保持する。
-//!
-//! # 既知の残存リスク（ガード層の責務）
-//!
-//! `serde_json::from_str::<Value>` は深いネストの JSON を再帰的に処理する。
-//! serde_json の既定再帰上限（128）により、通常は極端なネストより先に
-//! [`AnomalyCode::MalformedJson`] としてパースエラーで止まることを
-//! `deeply_nested_json_is_rejected_before_stack_overflow` で確認している
-//! （200 段ネストでの実測。証拠種別: テストハーネス）。この上限は serde_json の
-//! 実装詳細であり本 crate が保証するものではないため、1 件あたりのサイズ・
-//! ネスト深さの明示的な上限（REQ-39）は引き続きガード層（パス未確定）の
-//! 責務とし、本関数はガード層を通過済みの入力を受け取る前提で実装している。
-//!
-//! # 重複 JSON キーの検出（REQ-16）
-//!
-//! `serde_json::Value` のパースはオブジェクトを `serde_json::Map` へ順に
-//! `insert` するため、同一キーが複数回出現する行（トップレベルの `id` の
-//! 重複・`output.intent` の重複を含む）は後勝ちの値のみが残り、パース結果
-//! だけでは重複の事実が分からない。[`inspect_records`] は
-//! パース成功後にもう一度、文字列リテラル外に現れる `:` の個数（生テキスト上の
-//! key/value ペア数）とパース後の木に残ったエントリ総数を突き合わせ、両者が
-//! 一致しない場合（=重複キーで木のエントリが後勝ちに潰れている場合）に
-//! [`AnomalyCode::DuplicateKey`] を記録してその行を `valid_records` から
-//! 除外する。検出プリミティブ（生テキストの key/value 数とパース後の木の
-//! エントリ数の突き合わせ）は [`crate::json_keys`] に集約し、
-//! [`crate::eval_input`]（REQ-23）と共有する。ネスト先を含め任意の深さの
-//! 重複を検出できる（再帰は成功済みパースの木をたどるだけのため、上記の
-//! serde_json 再帰上限に既に収まっている）。重複検出後の扱い（本モジュールは
-//! レコードを除外して継続、[`crate::eval_input`] は処理全体を停止する）は
-//! モジュールごとに異なる（[`crate::json_keys`] のモジュール doc 参照）。
+//! CLI の `inspect` 工程（`stages::inspect`）が、ガード層を通過済みの JSONL 本文を渡して呼ぶ。
+//! [`inspect_records`] は型・必須項目・ラベル enum の検査と妥当なレコードの抽出を行い、件数集計は
+//! [`crate::report`] が行って [`InspectOutcome::report`] に格納する（TASK-16.1-2）。
+//! - データ本文・識別子を転記しない: [`RecordAnomaly`] は `id`・`input`・`output` の値を保持せず、位置は
+//!   行番号・フィールド名・JSON 型名だけで示す（`.claude/rules/security.md`）。`id`・`output.intent` には個人情報・
+//!   機密情報が混入しうるため、検証に失敗した値もその一部も [`RecordAnomaly`]・[`AnomalyCode`] へ格納しない
+//!   （CLI/MCP がそのままログ・Issue へ出す用途を想定）。同一 `id` は行番号（[`AnomalyCode::DuplicateId`] の
+//!   `first_line`）で対応づける。検証を通過した [`ValidRecord`] は対象外。
+//! - 重複 JSON キー（REQ-16）: `serde_json::Value` は同一キーを後勝ちで潰すため、パース成功後に生テキストの
+//!   key/value ペア数とパース後の木のエントリ数を突き合わせ（[`crate::json_keys`]。[`crate::eval_input`]（REQ-23）と共有。
+//!   任意の深さを検出）、食い違えば [`AnomalyCode::DuplicateKey`] を記録して `valid_records` から除外する。
+//!   検出後の扱いはモジュールごとに異なる（本モジュールは除外して継続、[`crate::eval_input`] は全体停止）。
+//! - 残存リスク（ガード層の責務）: `serde_json` の既定再帰上限（128）により深いネストは [`AnomalyCode::MalformedJson`]
+//!   で止まる（`deeply_nested_json_is_rejected_before_stack_overflow` が 200 段で実測）が、この上限は実装詳細で
+//!   本 crate は保証しない。サイズ・ネスト深さの上限（REQ-39）はガード層が担う。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -84,8 +49,8 @@ pub enum AnomalyCode {
     /// しない。空 `id` はそもそも突き合わせのキーになり得ないため）。
     EmptyValue,
     /// `output.intent` が有効なラベル ID 集合に含まれない。
-    /// 未知のラベル値そのものは保持しない（上記モジュール doc「セキュリティ上の
-    /// 注意」参照）。位置特定は [`RecordAnomaly::line`]・[`RecordAnomaly::field`]
+    /// 未知のラベル値そのものは保持しない（上記モジュール doc の
+    /// 「データ本文・識別子を転記しない」参照）。位置特定は [`RecordAnomaly::line`]・[`RecordAnomaly::field`]
     /// （`"output.intent"`）で行う。
     UnknownLabel,
     /// `id` が既出の行と重複している。初出行（`first_line`）は `valid_records`
@@ -97,7 +62,7 @@ pub enum AnomalyCode {
     /// パースはオブジェクトを `Map` へ挿入する際に後勝ちで上書きするため、
     /// 重複キー自体は検出せず素通りする。これを個別に検出しないと、
     /// 不正な重複キーを持つ行が型・enum 検査をすり抜けて `valid_records` へ
-    /// 混入する（REQ-16 のレビュー指摘。issue #38 PR #191）。
+    /// 混入する（REQ-16）。
     DuplicateKey,
 }
 
@@ -189,14 +154,6 @@ fn json_type_name(value: &Value) -> &'static str {
     }
 }
 
-/// 生の JSON テキストのうち、文字列リテラルの外に現れる `:` の個数を数える。
-///
-/// 妥当な JSON では `:` はオブジェクトの key/value 区切りとしてのみ現れる
-/// （数値・`true`/`false`/`null` に `:` は含まれない）ため、この個数は
-/// 生テキスト上に書かれた key/value ペアの総数に一致する。文字列内の `:` は
-/// 引用符の開閉状態（エスケープを考慮）を追跡して除外する。バイト単位で
-/// 走査するため UTF-8 の継続バイト（0x80〜0xBF）が `"`・`\`・`:` と
-/// 衝突することはなく、多バイト文字境界を壊さない。
 /// 1 行 1 JSON（JSONL）の本文を検査する。
 ///
 /// ファイル読み込み・サイズ上限（REQ-39）はガード層／CLI 側の責務であり、
@@ -204,28 +161,18 @@ fn json_type_name(value: &Value) -> &'static str {
 ///
 /// # 挙動
 ///
-/// - `valid_label_ids` が空集合の場合は検査を行わず [`EmptyLabelSet`] を返す
-/// - 前後空白を除去して空になった行は「レコードなし」として異常にせず読み飛ばす
-///   （行番号のカウント自体は空行も含めて進める）
-/// - 1 行の JSON パースに失敗したら [`AnomalyCode::MalformedJson`]、
-///   パースできたが object でなければ [`AnomalyCode::MalformedRecord`] を記録し、
-///   その行はそこで打ち切って次の行へ進む
-/// - object であっても、トップレベルまたはネスト先（`output` 等）に同一キーが
-///   複数回出現していた場合は [`AnomalyCode::DuplicateKey`] を記録し、
-///   その行は個々のフィールド検査を行わずに次の行へ進む（モジュール doc
-///   「重複 JSON キーの検出」参照。REQ-16）
-/// - `id`・`input`・`group_id`（存在する場合）が空文字列（`""`）の場合は
-///   [`AnomalyCode::EmptyValue`] を記録する。空文字列の `id` はそもそも
-///   突き合わせのキーになり得ないため、[`AnomalyCode::DuplicateId`] の
-///   判定対象（後述）にもしない
-/// - 1 レコードにつき複数の異常をまとめて報告する（先頭の異常で打ち切らない）
-/// - 同一 `id`（空文字列を除く）が複数行に現れた場合、2 回目以降の出現に
-///   [`AnomalyCode::DuplicateId`] を記録し、その行は `valid_records` から
-///   除外する（`id` は分割・ハッシュ・突き合わせのキーであり、
-///   `valid_records` 内で一意であることを保証する）。初出の行は他に
-///   異常が無ければ `valid_records` に残る
-/// - `anomalies`・`valid_records` はいずれも入力の行順で返す
-///   （`HashMap`/`HashSet` を使わず決定的な順序を保つ）
+/// - `valid_label_ids` が空集合なら検査せず [`EmptyLabelSet`] を返す
+/// - 前後空白を除去して空の行は異常にせず読み飛ばす（行番号は空行も含めて進める）
+/// - JSON パース失敗は [`AnomalyCode::MalformedJson`]、object でなければ
+///   [`AnomalyCode::MalformedRecord`] を記録して次の行へ進む
+/// - トップレベルまたはネスト先に同一キーが複数回出現した行は [`AnomalyCode::DuplicateKey`]
+///   を記録し、個々のフィールド検査をせず次の行へ進む（モジュール doc 参照。REQ-16）
+/// - `id`・`input`・`group_id`（存在する場合）が空文字列なら [`AnomalyCode::EmptyValue`]。
+///   空の `id` は突き合わせのキーになり得ないため [`AnomalyCode::DuplicateId`] の対象にしない
+/// - 1 レコードの複数の異常はまとめて報告する（先頭の異常で打ち切らない）
+/// - 同一 `id`（空文字列を除く）の 2 回目以降は [`AnomalyCode::DuplicateId`] を記録して
+///   `valid_records` から除外し、`id` の一意性を保つ（初出は他に異常が無ければ残る）
+/// - `anomalies`・`valid_records` は入力の行順（`HashMap`/`HashSet` を使わず決定的）
 pub fn inspect_records(
     content: &str,
     valid_label_ids: &BTreeSet<String>,
@@ -275,7 +222,7 @@ pub fn inspect_records(
             continue;
         };
 
-        // 重複 JSON キーの検出（モジュール doc「重複 JSON キーの検出」参照）。
+        // 重複 JSON キーの検出（モジュール doc の「重複 JSON キー」参照）。
         // パース後の木では後勝ちで潰れているため、生テキストの key/value 区切り数と
         // 突き合わせて初めて検出できる。検出した行は個々のフィールド検査に進まず、
         // レコード全体を無効として次の行へ進む（MalformedRecord と同じ扱い）。
@@ -513,7 +460,7 @@ pub fn inspect_records(
         // seen_ids へ登録するのはこの時点まで他に異常が無いレコード（other_fields_ok）
         // に限る。無効な初出レコード（input 欠落等で record_has_error が既に立っている）
         // の id を登録すると、後続の同一 id を持つ妥当なレコードまで DuplicateId として
-        // valid_records から誤って除外してしまうため（レビュー指摘。REQ-16）。
+        // valid_records から誤って除外してしまうため（REQ-16）。
         let other_fields_ok = !record_has_error;
         if let Some(ref id) = id_opt {
             match seen_ids.get(id) {
@@ -753,7 +700,7 @@ mod tests {
         );
     }
 
-    /// P0 修正の回帰確認（レビュー指摘）: 未知のラベル値そのものは
+    /// 回帰確認: 未知のラベル値そのものは
     /// `RecordAnomaly`/`AnomalyCode` のどこにも保持されないこと。
     #[test]
     fn unknown_label_is_reported_without_raw_value() {
@@ -849,7 +796,7 @@ mod tests {
         assert_eq!(outcome.valid_records[0].group_id, None);
     }
 
-    /// P1 修正の回帰確認（レビュー指摘）: 重複 `id` の 2 回目以降の出現は
+    /// 回帰確認: 重複 `id` の 2 回目以降の出現は
     /// `valid_records` から除外され、`id` の一意性が保たれること。
     #[test]
     fn duplicate_id_is_reported_and_excluded_from_valid_records() {
@@ -874,7 +821,7 @@ mod tests {
         assert_eq!(outcome.valid_records[0].input, "a".to_string());
     }
 
-    /// P1 修正の回帰確認（PR #191 レビュー指摘・codex/review）: `input` 欠落等で
+    /// 回帰確認: `input` 欠落等で
     /// 無効な初出レコードの `id` を `seen_ids` へ登録してはならない。登録すると
     /// 後続の同一 `id` を持つ妥当なレコードまで `DuplicateId` として誤って
     /// `valid_records` から除外され、REQ-16 の妥当なレコード抽出を壊す。
@@ -1010,7 +957,7 @@ mod tests {
 
     /// 200 段ネストした JSON は、スタックオーバーフローより先に
     /// serde_json のパースエラーとして `MalformedJson` になること
-    /// （証拠種別: テストハーネス。モジュール doc の「既知の残存リスク」参照）。
+    /// （証拠種別: テストハーネス。モジュール doc の「残存リスク」参照）。
     #[test]
     fn deeply_nested_json_is_rejected_before_stack_overflow() {
         const DEPTH: usize = 200;
@@ -1032,7 +979,7 @@ mod tests {
     }
 
     /// REQ-16: 1 レコードで複数フィールドが同時に不正な場合、先頭の異常で
-    /// 打ち切らずすべて報告すること（モジュール doc の「挙動」節）。
+    /// 打ち切らずすべて報告すること（`inspect_records` の doc の「挙動」節）。
     #[test]
     fn multiple_anomalies_in_one_record_are_all_reported() {
         let content = "{\"id\":1,\"output\":{\"intent\":\"nope\"},\"group_id\":2}";
@@ -1178,7 +1125,7 @@ mod tests {
         assert!(outcome.valid_records.is_empty());
     }
 
-    /// P1 修正の回帰確認（レビュー指摘。PR #191）: トップレベルの `id` が
+    /// 回帰確認: トップレベルの `id` が
     /// 重複しているレコードは、`serde_json::Value` パース時点の後勝ちで
     /// 妥当なレコードとして混入せず、`DuplicateKey` として検出されること。
     #[test]

@@ -117,7 +117,7 @@ fn req23_empty_input_vector_matches_padding_only_contract() {
     // ランタイムは無いため、ここでの `inference` 引数は「PoC-16 で実測された
     // 値」を表す固定値であり、本リポの実装から得た値ではない
     // （モジュール doc・`crates/data/src/preprocess_boundary.rs` モジュール
-    // doc「本リポの現状」参照）。
+    // doc の「現状」参照）。
     let poc16_rust_side_ids: [i64; 1] = [0];
     assert_eq!(
         compare_empty_input_encodings(&poc16_rust_side_ids, &ids),

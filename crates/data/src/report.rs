@@ -1,40 +1,18 @@
 //! 検査レポート（件数・ラベル別集計）の生成（REQ-16・TASK-16.1-2）。
-//!
-//! [`crate::inspect::inspect_records`] から呼ばれ、検査を通過した
-//! [`crate::inspect::ValidRecord`] の列とその時点で使ったラベル ID 集合から
-//! [`InspectReport`] を組み立てる。集計対象・呼び出し元は
-//! [`crate::inspect`] のモジュール doc・[`crate::inspect::InspectOutcome::report`] を参照。
-//!
-//! # PoC-9 との対応・差異（実装済みを装わない）
-//!
-//! 本モジュールは PoC-9（`docs/spec/03-poc/evaluation-contract/evaluator/inspect.py`
-//! の `inspect_split`）を出典とし、`unique_outputs`・`label_counts`（PoC-9 の
-//! `intent_counts`）・`min_label_count`（PoC-9 の `min_intent_count`）は
-//! PoC-9 と同じ値になるよう実装している（受け入れテストは
-//! `crates/data/tests/inspect_report_clean.rs`）。以下の点のみ挙動が異なる。
-//!
-//! - `total_rows`: PoC-9 は読み込み済みレコード数（`rows`）だが、本実装は
-//!   [`inspect_records`](crate::inspect::inspect_records) が空行をスキップする
-//!   仕様に合わせ「空行を除く行数（異常行を含む）」とする。妥当なレコード数は
-//!   別途 `valid_rows` として持つ（PoC-9 の `rows` に相当）
-//! - `unique_inputs`: PoC-9 は NFKC 正規化＋空白圧縮後の異なり数だが、
-//!   `unicode-normalization` は未承認（`.claude/rules/dependency-policy.md`）
-//!   のため、本実装は入力の**完全一致**による異なり数とする。TASK-16.2-2
-//!   （issue #42）の `InputNormalizer` がマージされた後に差し替える候補
-//! - `unique_outputs`: [`crate::inspect::ValidRecord::output_key`]（`output`
-//!   オブジェクト全体をキー整列した JSON 文字列）の異なり数とする。PoC-9 の
-//!   `json.dumps(out, sort_keys=True)` と同じ意味（`ValidRecord::output_key`
-//!   の doc 参照）
-//! - 集計対象: [`crate::inspect::ValidRecord`]（検査を通過したレコード）
-//!   のみを数える。異常を出した行は集計から除外する（誤検出 0 件の契約を
-//!   崩さないため）
-//! - `labels_without_records`: PoC-9 に対応物は無い。定義済みラベル集合
-//!   （`valid_label_ids`）のうち観測 0 件のラベル（REQ-16 の「ラベル欠落」の
-//!   兆候）を可視化するために本実装が追加したフィールド。`label_counts`・
-//!   `min_label_count` の意味（観測されたラベルのみで集計。PoC-9 と同じ）は
-//!   変えない
-//! - 重複入力の群数・行数（PoC-9 の `duplicate_input_groups`/`rows`）は
-//!   含めない（TASK-16.2・issue #40〜#42 の範囲）
+//! [`crate::inspect::inspect_records`] から呼ばれ、検査を通過した [`crate::inspect::ValidRecord`] の列と使ったラベル ID 集合から
+//! [`InspectReport`] を組み立てる（集計対象・呼び出し元は [`crate::inspect`] の doc・[`crate::inspect::InspectOutcome::report`]）。
+//! 出典は PoC-9（`docs/spec/03-poc/evaluation-contract/evaluator/inspect.py` の `inspect_split`）。`unique_outputs`・`label_counts`
+//! （PoC-9 の `intent_counts`）・`min_label_count`（`min_intent_count`）は PoC-9 と同じ値になる（`crates/data/tests/inspect_report_clean.rs`）。
+//! PoC-9 との差分は次のとおり。
+//! - `total_rows`: [`inspect_records`](crate::inspect::inspect_records) が空行をスキップするため「空行を除く行数（異常行を含む）」。
+//!   妥当なレコード数は `valid_rows`（PoC-9 の `rows` 相当）に持つ。
+//! - `unique_inputs`: PoC-9 の NFKC 正規化＋空白圧縮後ではなく、入力の完全一致による異なり数（NFKC を伴う規則は [`crate::normalize`]。TASK-16.2-2）。
+//! - `unique_outputs`: [`crate::inspect::ValidRecord::output_key`]（`output` 全体をキー整列した JSON 文字列）の異なり数
+//!   （PoC-9 の `json.dumps(out, sort_keys=True)` と同じ意味）。
+//! - 集計対象は検査を通過した [`crate::inspect::ValidRecord`] のみ（異常行は除外し、誤検出 0 件の契約を崩さない）。
+//! - `labels_without_records`: PoC-9 に無い追加項目。定義済みラベル（`valid_label_ids`）のうち観測 0 件のもの（REQ-16 の「ラベル欠落」の兆候）。
+//!   `label_counts`・`min_label_count` は観測されたラベルのみで集計する（PoC-9 と同じ）。
+//! - 重複入力の群数・行数（PoC-9 の `duplicate_input_groups`/`rows`）は含めない（TASK-16.2 の範囲）。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,7 +22,7 @@ use crate::inspect::ValidRecord;
 ///
 /// データ本文（`id`・`input`・`output` の実際の値）は保持しない
 /// （`.claude/rules/security.md`「データ本文をログ・エラーメッセージへ転記しない」。
-/// [`crate::inspect`] モジュール doc の「セキュリティ上の注意」も参照）。
+/// [`crate::inspect`] モジュール doc の「データ本文・識別子を転記しない」も参照）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InspectReport {
     /// 空行を除く行数（異常行を含む。空行はそもそも 1 レコードとして
@@ -60,7 +38,7 @@ pub struct InspectReport {
     /// `anomalies.len()` とは一致しない場合がある）。
     pub anomalous_rows: usize,
     /// 妥当なレコードの `input` の完全一致による異なり数。
-    /// 正規化は行わない（上記モジュール doc「PoC-9 との差異」参照）。
+    /// 正規化は行わない（上記モジュール doc の PoC-9 との差分の項を参照）。
     pub unique_inputs: usize,
     /// 妥当なレコードの `output` オブジェクト全体
     /// （[`crate::inspect::ValidRecord::output_key`]）の異なり数。

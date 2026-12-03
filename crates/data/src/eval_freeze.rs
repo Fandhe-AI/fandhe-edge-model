@@ -1,83 +1,23 @@
 //! 評価データの凍結記録と、評価データなしの境界動作（REQ-17・TASK-17.2-1）。
+//! CLI の `register`・`inspect`・`evaluate` 工程（`stages`。REQ-33）が、ガード層（経路の閉じ込め〔#158〕・
+//! 読み込み前のサイズ上限〔REQ-39。正式値は #172 で未検証〕）を通した評価データを 1 回だけ読み、同じバイト列を
+//! [`freeze_eval_data`]・検査（[`crate::inspect`]）・評価へ渡す。ハッシュ取得と評価の間に差し替えの余地を作らない（REQ-27）。
 //!
-//! # 呼び出し文脈
-//!
-//! CLI の `register`（凍結）・`inspect`・`evaluate` 工程（`stages`。REQ-33・#136・#314）から呼ばれる。
-//! CLI はガード層（経路の閉じ込め〔#158〕・読み込み前のサイズ上限。REQ-39。上限の正式値は #172 で未検証）
-//! を通した上で評価データ本体を 1 回だけ
-//! 読み込み、そのバイト列を [`freeze_eval_data`] へ渡す。同じバイト列を
-//! 検査（[`crate::inspect`]）・評価にも使うことで、ハッシュを取った時点と
-//! 評価する時点の間に差し替えの余地を作らない（REQ-27: 評価の前後でモデルと
-//! 評価データのハッシュが一致すること）。
-//!
-//! # 責務の境界（本モジュールが行わないこと）
-//!
-//! - **評価データ本体（大容量）の読み込み・経路の閉じ込め・サイズ上限検査は
-//!   行わない**（crate 全体の前提条件。`crates/data/src/lib.rs`）。
-//!   [`freeze_eval_data`] はパスもリーダーも受け取らず、既に読み込まれた
-//!   `&[u8]` だけを受け取る。無制限に読み込む経路をそもそも持たない。
-//!   一方、[`FreezeRecord`] 自体（凍結記録 JSON。数十〜百数十バイト程度の
-//!   小さい構造）を外部ファイルから読み戻す経路は本モジュールが提供する
-//!   （[`FreezeRecord::load`]・[`FreezeRecord::parse`]。REQ-39 の項を参照）
-//! - **[`evaluate_gate`] は「凍結記録が実データ由来である」ことを、渡された
-//!   実データバイト列から改めて sha256・バイト長を計算し直して確認する
-//!   （fail-closed。`.claude/rules/evaluation-contract.md`「データの分割と
-//!   凍結」）。[`FreezeRecord`] は [`Deserialize`] を実装するため、形式上
-//!   正しいが実データとは無関係なハッシュ値を詰めた記録を組み立てて
-//!   [`EvalDataState::Frozen`] に渡すことができてしまう（PR #209 レビュー
-//!   指摘）。[`evaluate_gate`] はそれを無条件に信用せず、常に渡された実データ
-//!   から再計算した値と突き合わせ、不一致なら [`FreezeError::HashMismatch`]
-//!   で拒否する。同様に [`EvalDataState::NotProvided`] という状態フラグも
-//!   単独では信用せず、渡された実データバイト列（`actual_bytes`）が非空
-//!   なら状態と実データの不整合として [`FreezeError::NotProvidedButDataPresent`]
-//!   で拒否する（PR #209 レビュー指摘）
-//! - **ハッシュ不一致時の停止分岐（報告内容・終了コード）は本モジュールが
-//!   持つ**（REQ-17・TASK-17.3・issue #49）。不一致は状態ではなく判定結果
-//!   なので [`EvalDataState`] へ variant は足さず、[`evaluate_gate`] が
-//!   `Err(`[`FreezeError::HashMismatch`]`{..})` で返す。記録側・実データ側の
-//!   sha256 とバイト長を報告内容に含め、[`FreezeError::exit_code`] が非ゼロの
-//!   終了コードへ写す。過去の記録台帳との突き合わせ・版管理は spec の
-//!   TASK-17.3 の範囲外で本モジュールは扱わない（凍結記録とファイルの
-//!   対応づけは CLI のプロジェクト台帳〔TASK-33.x〕の責務）
-//! - **読み取り専用配置・書き込み拒否は本モジュールの対象外**（[`crate::frozen_placement`]
-//!   が担う。REQ-39・TASK-17.2-2・issue #48）
-//! - **CLI の出力 JSON 全体の形（`step`・`reason` 等のキー構成）は決めない**。
-//!   本モジュールが固定するのは「`"skipped"` という語彙」と「exit 0 への
-//!   対応」だけで、それ以外の入出力契約は TASK-33.2/33.3 に委ねる
-//!
-//! # 評価データなしの境界（PoC-16 縦断 2 相当）
-//!
-//! 評価データが渡されなかったとき、`evaluate` は評価済みを装わず
-//! `status:"skipped"`・exit 0 で完走しなければならない
-//! （`.claude/rules/evaluation-contract.md`「データの分割と凍結」）。
-//! [`EvalDataState::NotProvided`] → [`evaluate_gate`] → [`EvaluateGate::Skip`]
-//! → [`EvalStatus::Skipped`]（`exit_code() == ExitCode::Ok`）という型の連なりで
-//! この経路を固定する。[`EvalStatus`] は現時点で `Skipped` の 1 variant しか
-//! 持たず、指標・合否のフィールドを持たないため「評価済みを装う」ことが
-//! 型として不可能になっている。
-//!
-//! **空のバイト列は「評価データなし」とみなさない**。利用者がファイルを渡した
-//! 意思を黙って skipped にすり替えないため、`freeze_eval_data(b"")` は
-//! 正常に [`FreezeRecord`]（`byte_len: 0`）を返し、[`EvalDataState::Frozen`]
-//! として扱う。件数 0 件（レコードが 1 件も無い）の扱いは検査・評価器の責務
-//! （REQ-26 の「分母 0 は null」）で、本モジュールの対象外。
-//!
-//! # セキュリティ上の注意
-//!
-//! [`FreezeError`]・[`EvalStatus`] の `Display`/JSON 表現は英語固定で、評価
-//! データ本文・パスを含めない（`.claude/rules/security.md`）。[`FreezeRecord`]
-//! 自体もパスやファイル名を持たない（どのファイルに対応するかは、呼び出し側の
-//! プロジェクト台帳〔TASK-33.x〕が記録の外で管理する）。
-//!
-//! **[`FreezeRecord`] の `Deserialize` 実装は JSON ドキュメント全体の
-//! サイズを制限しない**（`fandhe_edge_core::hash::Sha256Digest` の
-//! `Deserialize` 実装の doc「残存リスク」を参照。`serde_json` はエスケープを
-//! 含む文字列を展開してから `visit_str` を呼ぶため、64 文字の検査より前に
-//! 入力長に比例したメモリを確保しうる）。外部ファイル・外部文字列から
-//! 凍結記録を読み戻す経路は、`serde_json::from_str::<FreezeRecord>` を直接
-//! 呼ばず、必ず [`FreezeRecord::load`]・[`FreezeRecord::parse`] を使うこと。
-//! どちらも `serde_json` へ渡す前に総バイト数を [`MAX_FREEZE_RECORD_JSON_BYTES`]
-//! と照合し、超過分は fail-closed で拒否する（REQ-39・REQ-17）。
+//! - 読み込まない: 本体の読み込み・経路の閉じ込め・サイズ上限検査は呼び出し側（CLI 各工程。REQ-33。`lib.rs` の前提）。凍結記録 JSON の
+//!   読み戻しは [`FreezeRecord::load`]・[`FreezeRecord::parse`] を使う（`Deserialize` は JSON 全体のサイズを
+//!   制限せず、両者が [`MAX_FREEZE_RECORD_JSON_BYTES`] 超を fail-closed に拒否する。REQ-39・REQ-17）。
+//! - 実データ照合（REQ-27。`.claude/rules/evaluation-contract.md`「データの分割と凍結」）: [`FreezeRecord`] は [`Deserialize`] で
+//!   任意のハッシュを詰められるため、[`evaluate_gate`] は渡された実データから sha256・バイト長を再計算して突き合わせ、
+//!   不一致は [`FreezeError::HashMismatch`]、`NotProvided` なのに実データが非空なら
+//!   [`FreezeError::NotProvidedButDataPresent`] で fail-closed に拒否する。
+//! - 不一致は状態でなく判定結果なので [`EvalDataState`] に variant を足さず `Err` で返し、両 sha256・バイト長を報告に含めて
+//!   [`FreezeError::exit_code`] が非ゼロへ写す（REQ-17・TASK-17.3）。過去台帳との突き合わせ・版管理は対象外（TASK-33.x）。
+//! - 読み取り専用配置・書き込み拒否は [`crate::frozen_placement`]（TASK-17.2-2）。CLI の出力 JSON 全体の形は決めない（TASK-33.2/33.3）。
+//! - 評価データなし（PoC-16 縦断 2 相当）: [`EvalDataState::NotProvided`] → [`evaluate_gate`] → [`EvaluateGate::Skip`] →
+//!   [`EvalStatus::Skipped`]（`status:"skipped"`・exit 0）の型の連なりで固定し、評価済みを装えない。空バイト列は「なし」と
+//!   みなさず `freeze_eval_data(b"")` は `byte_len: 0` の [`FreezeRecord`] を返す。件数 0 の扱いは検査・評価器の責務（REQ-26）。
+//! - セキュリティ: [`FreezeError`]・[`EvalStatus`] の `Display`/JSON は英語固定で、評価データ本文・パスを含めない
+//!   （`.claude/rules/security.md`）。[`FreezeRecord`] もパス・ファイル名を持たない。
 
 use fandhe_edge_core::exitcode::ExitCode;
 use fandhe_edge_core::fs::{FsError, read_bounded};
@@ -209,7 +149,7 @@ impl FreezeRecord {
     /// `serde_json::from_str::<FreezeRecord>(json)` を直接呼ぶ経路は、
     /// `FreezeRecord` の `Deserialize`（`Sha256Digest` の `Deserialize` を
     /// 経由）だけでは JSON ドキュメント全体のサイズを制限できない
-    /// （モジュール doc「セキュリティ上の注意」参照）。本関数は
+    /// （モジュール doc 参照）。本関数は
     /// `json.len()`（バイト長・`O(1)`）を [`MAX_FREEZE_RECORD_JSON_BYTES`] と
     /// 比較し、超過していれば `serde_json` を一切呼ばずに
     /// [`LoadFreezeRecordError::TooLarge`] を返す。
@@ -281,7 +221,7 @@ pub enum FreezeError {
     },
     /// [`evaluate_gate`] で、状態が [`EvalDataState::NotProvided`]
     /// （評価データなし）なのに、渡された `actual_bytes` が非空だった
-    /// （状態フラグと実データの不整合。PR #209 レビュー指摘）。
+    /// （状態フラグと実データの不整合）。
     ///
     /// この組み合わせを無条件に `Skip`（`status:"skipped"`・exit 0）へ
     /// 通すと、評価データ本体が実際に渡されているにもかかわらず状態
@@ -350,27 +290,19 @@ impl std::error::Error for FreezeError {}
 
 /// 評価データ本体のバイト列を凍結する。
 ///
-/// **パスもリーダーも受け取らない**（`&[u8]` のみ）。理由は 3 つ:
+/// **パスもリーダーも受け取らない**（`&[u8]` のみ。REQ-27・REQ-39）。理由は次の 3 つ。
 ///
-/// 1. crate 全体の前提条件（本 crate はファイル読み込み・サイズ上限検査を
-///    行わない。読み込み済みの本文を受け取る）に、[`crate::inspect`]・
-///    [`crate::eval_input`] と同じ流儀で合わせるため
-/// 2. REQ-27（評価の前後で評価データのハッシュが一致すること）を構造で
-///    満たすため。呼び出し側（将来の CLI `evaluate`）はガード層を通して
-///    1 回だけ読み込んだバッファをハッシュし、**同じバッファ**を検査・評価に
-///    渡す。`Read` を受け取る設計だと 2 回読むか tee が必要になり、ハッシュを
-///    取った時点と評価する時点の間に差し替えの余地が生まれてしまう
-/// 3. 資源上限（読み込み前のサイズ上限。暫定 1GB。REQ-39・issue #172）は
-///    ガード層が読み込み前に課す責務であり、本関数の脅威モデルに含めない。
-///    本関数は既に読み込まれたバイト列を受け取るため、無制限読み込みの経路を
-///    持たない
+/// 1. 本 crate はファイル読み込み・サイズ上限検査を行わない前提（[`crate::inspect`]・
+///    [`crate::eval_input`] と同じ）で、読み込み済みの本文を受け取る。
+/// 2. REQ-27（評価の前後でハッシュが一致すること）を構造で満たすため。呼び出し側は
+///    ガード層を通して 1 回だけ読んだバッファをハッシュし、**同じバッファ**を検査・評価に
+///    渡す。`Read` を受け取ると 2 回読むか tee が必要になり、差し替えの余地が生まれる。
+/// 3. 資源上限（読み込み前のサイズ上限。暫定 1GB。REQ-39・issue #172）はガード層の責務で、
+///    本関数は読み込み済みのバイト列だけを受けるため無制限読み込みの経路を持たない。
 ///
-/// `byte_len` はプラットフォームに依存しない記録にするため `u64` で持つ
-/// （`u64::try_from(bytes.len())` で変換し、失敗したら
-/// [`FreezeError::LengthOverflow`] を返す）。
-///
-/// **空のバイト列（`bytes.is_empty()`）も凍結する**（「評価データなし」とは
-/// 区別する。モジュール doc「評価データなしの境界」参照）。
+/// `byte_len` は `u64` で持ち（`u64::try_from(bytes.len())` が失敗したら
+/// [`FreezeError::LengthOverflow`]）、**空のバイト列も凍結する**（「評価データなし」とは
+/// 区別する。モジュール doc）。
 pub fn freeze_eval_data(bytes: &[u8]) -> Result<FreezeRecord, FreezeError> {
     let byte_len = u64::try_from(bytes.len()).map_err(|_| FreezeError::LengthOverflow)?;
     Ok(FreezeRecord {
@@ -384,7 +316,7 @@ pub fn freeze_eval_data(bytes: &[u8]) -> Result<FreezeRecord, FreezeError> {
 ///
 /// `#[non_exhaustive]` にしてある。ハッシュ不一致は状態ではなく判定結果の
 /// ため variant は持たず、[`evaluate_gate`] が
-/// `Err(`[`FreezeError::HashMismatch`]`{..})` で返す（TASK-17.3・issue #49）。
+/// `Err(`[`FreezeError::HashMismatch`]`{..})` で返す（TASK-17.3）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EvalDataState {
@@ -405,32 +337,18 @@ pub enum EvaluateGate {
 
 /// [`EvalDataState`] を [`EvaluateGate`] へ写す。
 ///
-/// `NotProvided` は無条件に `Skip` へは写さない: `actual_bytes`
-/// （呼び出し側が実際に読み込んだ評価データ本体。`state` を作った際と
-/// 同じバッファであることを期待する）が空である場合に限り `Skip` を返す。
-/// `Frozen(record)` も無条件に `Proceed` へは写さない: `actual_bytes` から
-/// 改めて [`freeze_eval_data`] を計算し直し、`record` と完全一致する場合に
-/// 限り `Proceed(record.clone())` を返す。一致しなければ
-/// [`FreezeError::HashMismatch`] を返して fail-closed に拒否する
+/// - `NotProvided`: `actual_bytes`（`state` を作った際と同じバッファ）が空のときだけ
+///   `Skip`。非空なら [`FreezeError::NotProvidedButDataPresent`] で拒否する。評価データが
+///   渡されなかった場合、呼び出し側は空スライスを渡すこと。
+/// - `Frozen(record)`: `actual_bytes` から [`freeze_eval_data`] を計算し直し、`record` と
+///   完全一致したときだけ `Proceed(record.clone())`。不一致は [`FreezeError::HashMismatch`]。
+///
+/// [`FreezeRecord`] は [`Deserialize`] を実装し、形式だけ正しく実データと無関係な記録を
+/// `Frozen` に詰められるため、状態もハッシュも信用せず fail-closed に拒否する
 /// （`.claude/rules/evaluation-contract.md`「データの分割と凍結」）。
 ///
-/// [`FreezeRecord`] は [`Deserialize`] を実装するため、形式（64hex の
-/// sha256・非負の `byte_len`）だけが正しく値は実データと無関係な記録を
-/// 組み立てて `EvalDataState::Frozen` に詰めることができてしまう。
-/// この関数はそれを信用せず、`actual_bytes` から独立に再計算した値との
-/// 一致を必ず確認する（PR #209 レビュー指摘・issue #47 スレッド）。
-///
-/// 同様に `state` が `NotProvided` なのに `actual_bytes` が非空である
-/// 組み合わせも、状態フラグの指定ミスだけで評価データ本体が渡されている
-/// 事実を無視して `status:"skipped"`・exit 0 に通してしまう
-/// （評価データが無い場合に限りスキップを許す評価契約に反する）ため、
-/// 無条件に信用せず [`FreezeError::NotProvidedButDataPresent`] で
-/// fail-closed に拒否する（PR #209 レビュー指摘）。評価データが実際に
-/// 渡されなかった場合、呼び出し側は空スライスを渡すこと。
-///
-/// `#[non_exhaustive]` な [`EvalDataState`] に対する `match` は、将来
-/// variant が追加された際にこの関数がコンパイルエラーで検出できるよう、
-/// ワイルドカードアーム無しで網羅する。
+/// `#[non_exhaustive]` な [`EvalDataState`] への `match` は、variant 追加をコンパイル
+/// エラーで検出できるようワイルドカードアーム無しで網羅する。
 pub fn evaluate_gate(
     state: &EvalDataState,
     actual_bytes: &[u8],
@@ -552,9 +470,7 @@ mod tests {
     /// REQ-17: `NotProvided`（評価データなしの状態フラグ）なのに
     /// `actual_bytes` が非空の場合は、状態と実データの不整合として
     /// `Skip`（`status:"skipped"`・exit 0）を返さず fail-closed で
-    /// `NotProvidedButDataPresent` を返す（PR #209 レビュー指摘・issue #47
-    /// スレッド: 評価データ本体が実際に渡されているのに状態フラグの
-    /// 指定ミスだけで評価済みを装わず終わらせないこと）。
+    /// `NotProvidedButDataPresent` を返す。
     #[test]
     fn req17_evaluate_gate_rejects_not_provided_with_data_present() {
         assert_eq!(
@@ -584,8 +500,7 @@ mod tests {
 
     /// REQ-17: `state` に含まれる凍結記録と `actual_bytes` から再計算した
     /// ハッシュが一致しない場合、`Proceed` を返さず fail-closed で
-    /// `HashMismatch` を返す（PR #209 レビュー指摘・issue #47 スレッド:
-    /// 形式上正しいが実データと無関係な記録を無条件に信用しないこと）。
+    /// `HashMismatch` を返す（実データと無関係な記録を信用しないこと）。
     #[test]
     fn req17_evaluate_gate_rejects_hash_mismatch() {
         let stale_record = freeze_eval_data(b"original eval data").expect("失敗しないはず");

@@ -1,72 +1,20 @@
 //! 学習データと評価データの間の漏洩・group 跨ぎ検出（REQ-16 異常系・TASK-16.2-1）。
 //!
-//! 気づかないまま評価データが学習データに漏れて精度を過大評価することを防ぐ
-//! （REQ-16 ユーザーストーリー）。本モジュールは 2 種類の異常を検出する。
-//!
-//! - **入力の漏洩**（[`find_input_leaks`]）: train の入力と byte 完全一致する
-//!   入力が他の分割（validation・test・利用者の評価データ）に存在する。
-//! - **group 跨ぎ**（[`find_group_straddles`]）: 同一 `group_id` を持つレコードが
-//!   2 つ以上の分割に分散している（入力が異なっていても検出する。跨ぎ検出の
-//!   存在意義そのもの）。
-//!
-//! 設計・受入基準の出典は PoC-9（`03-poc/evaluation-contract/evaluator/inspect.py`
-//! の `find_train_test_leak`・`find_cross_group`。`docs/spec` は参照せず、本モジュールは
-//! 同じ観点を独立に実装したものであり、PoC-9 の出力とビット互換であることは保証しない）。
-//!
-//! # スコープの境界（本 Issue #41 / TASK-16.2-1 が扱わないこと）
-//!
-//! 1. **group_id は受け取って使うだけで、導出しない**。`(intent, args)` の
-//!    テンプレートキーから group を作る処理はデータ準備側の責務であり、
-//!    本モジュールは既に付与された `group_id` をそのまま照合に使う。
-//! 2. **照合は `input` の byte 完全一致のみ**。PoC-9 は NFKC 正規化・前後空白除去・
-//!    連続空白の圧縮をした後の入力で照合していたが、`unicode-normalization` の
-//!    導入は見送り中で、正準化規則は共通コアの 1 箇所に集約する方針
-//!    （coding-rust.md・TASK-15.5）のため、本モジュールでは独自の正規化をしない。
-//!    正規化した入力での照合は後続の課題（依存の承認と TASK-15.5 の完了が前提）。
-//! 3. **同一分割内の重複は扱わない**（TASK-16.2-2 / #42 のデータ検査レポートの担当）。
-//! 4. **終了コードや `inspect` CLI への接続はしない**。検出結果をどう終了コード
-//!    （REQ-21）へ写すかは評価契約・入出力契約の設計判断であり、main が設計し
-//!    ユーザー承認を経てから決める。本モジュールは構造化したレポートを返すところまで。
-//! 5. TASK-16.2-2（#42。メタデータ混入・矛盾レコード検出）とはレポート型を分離しており、
-//!    統合は #39（検査レポート全体の集約）が担う。
-//!
-//! # 資源上限について
-//!
-//! 本モジュールは `Partitions` に渡されたスライス長の合計に比例した処理のみを行い、
-//! 入力 byte はすべて借用（コピーしない）。`split.rs` は件数・サイズの上限検査
-//! （REQ-39）を呼び出し側（データ検査層・ガード層）の責務としているが、本モジュールの
-//! 公開 API（[`find_input_leaks`]・[`find_group_straddles`]・[`inspect_leakage`]）は
-//! train 側 ID 列を複製・索引化する経路（下記）を持つため、呼び出し側へ委ねるだけでは
-//! この API を直接使う経路で上限を保証できない（reviewer 指摘 PR #195・
-//! security.md「ガード層: 資源の上限」）。そこで [`validate_resource_limits`] で
-//! レコード総件数・ID 長・入力 byte 長を入口で検証してから集計する（`crates/core/src/definition.rs`
-//! の `MAX_DEFINITION_FILE_BYTES` と同じく、REQ-39 の資源上限が正式に決まるまでの
-//! 暫定値。[`MAX_LEAK_CHECK_RECORDS`]・[`MAX_LEAK_CHECK_ID_BYTES`]・
-//! [`MAX_LEAK_CHECK_INPUT_BYTES`]）。
-//!
-//! また出力側では、同一の train 入力が複数の相手分割（validation・test・
-//! evaluation）へ漏洩した場合、その入力に対応する train 側 ID 列を分割の数だけ
-//! 複製すると、外部データが持つ重複度に応じて出力サイズが増幅されうる
-//! （reviewer 指摘 PR #195）。[`InputLeak::train_ids`] は `Rc<[String]>` で
-//! 同じ ID 列を共有し、複製を ID 列の実体ではなく参照カウントの増加に留める。
-//!
-//! さらに `find_input_leaks` は train 側 ID の所有化（`&str` から `String` への
-//! 複製）自体を、実際に他の分割へ漏洩したと判明した入力についてのみ遅延して行う。
-//! 件数上限（[`MAX_LEAK_CHECK_RECORDS`]）と ID 長上限（[`MAX_LEAK_CHECK_ID_BYTES`]）を
-//! 満たす入力であっても、漏洩が 0 件の場合に train 側の全 ID を無条件で複製すると、
-//! 許容範囲内の件数・長さだけで数百 MB 規模のメモリを追加確保しうる
-//! （reviewer 指摘 PR #195 追加分・security.md「ガード層: 資源の上限」）。
-//!
-//! 上記の件数上限（[`MAX_LEAK_CHECK_RECORDS`]）と 1 件あたりの ID・入力長上限
-//! （[`MAX_LEAK_CHECK_ID_BYTES`]・[`MAX_LEAK_CHECK_INPUT_BYTES`]）はいずれも
-//! 単独の値としては妥当でも、両方の上限いっぱいの入力（上限件数 ×
-//! 上限長の ID）を大量に漏洩・group 跨ぎと判定させると、複製された ID が
-//! 数百 MB 規模のメモリを確保しうる（reviewer 指摘 PR #195: 件数上限
-//! `MAX_LEAK_CHECK_RECORDS` 分の ID を ID 長上限いっぱいまで漏洩させると
-//! 約 800MB 超になりうる）。そこで ID・group ID・入力の byte 長の合計にも
-//! 別途 [`MAX_LEAK_CHECK_TOTAL_BYTES`] を設け、[`validate_resource_limits`] の
-//! 入口で拒否する（件数上限・個別長上限のどちらも満たしていても、合計が
-//! 上限を超えれば処理しない）。
+//! 評価データが学習データへ漏れて精度を過大評価することを防ぐ（REQ-16）。出典は PoC-9
+//! （`03-poc/evaluation-contract/evaluator/inspect.py` の `find_train_test_leak`・`find_cross_group`）で、同じ観点の独立実装であり
+//! 出力とのビット互換は保証しない。
+//! - 入力の漏洩（[`find_input_leaks`]。TASK-16.2-1）: train の入力と byte 完全一致する入力が他の分割（validation・test・評価データ）にある。
+//! - group 跨ぎ（[`find_group_straddles`]）: 同一 `group_id` のレコードが 2 つ以上の分割に分散している（入力が異なっても検出する）。
+//! - スコープ外: `group_id` は受け取って照合に使うだけで導出しない。照合は `input` の byte 完全一致のみで、NFKC・空白正規化は
+//!   正準化規則を 1 箇所に集約する方針（coding-rust.md・TASK-15.5。NFKC を伴う規則は [`crate::normalize`]）のため独自に行わない。
+//!   同一分割内の重複・メタデータ混入・矛盾レコード（TASK-16.2-2）とは別のレポート型で、終了コード（REQ-21）や `inspect` CLI への
+//!   接続はせず、構造化したレポートを返すところまで。
+//! - 資源上限（security.md「ガード層: 資源の上限」）: 処理量は `Partitions` のスライス長の合計に比例し、入力 byte は借用する。
+//!   公開 API は train 側 ID 列を複製・索引化するため、[`validate_resource_limits`] が入口で件数（[`MAX_LEAK_CHECK_RECORDS`]）・ID 長・
+//!   入力長（[`MAX_LEAK_CHECK_ID_BYTES`]・[`MAX_LEAK_CHECK_INPUT_BYTES`]）と、ID・group ID・入力の byte 長の合計
+//!   （[`MAX_LEAK_CHECK_TOTAL_BYTES`]。個別上限を満たしても合計超過なら拒否）を検証する（REQ-39 の正式値までの暫定値。
+//!   `crates/core/src/definition.rs` の `MAX_DEFINITION_FILE_BYTES` と同じ）。出力の増幅を避けるため、[`InputLeak::train_ids`] は
+//!   `Rc<[String]>` で ID 列を共有し、train 側 ID の所有化は実際に漏洩した入力にだけ遅延して行う。
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -309,11 +257,11 @@ pub struct InputLeakReport {
     /// `other_ids` の最小値だけを比較キーにすると、ID の一意性が保証されない
     /// 場合（同一 ID を持つ異なるレコードが複数の分割に存在する等）に
     /// 最小値が同点になり得て、その際の順序が `other_index`（`BTreeMap`）の
-    /// 入力 byte の走査順に依存してしまう（reviewer 指摘 PR #195）。
+    /// 入力 byte の走査順に依存してしまう。
     /// `other_ids`（各要素は昇順ソート済み）を丸ごと辞書式比較しても、
     /// `partition` と `other_ids` の両方が同点になり得る（同一の `other_ids`
-    /// 集合を持つ異なる入力が、異なる `train_ids` を伴って複数存在する場合。
-    /// Bugbot / Codex 指摘 PR #195）。この場合に区別する情報を欠くと
+    /// 集合を持つ異なる入力が、異なる `train_ids` を伴って複数存在する場合）。
+    /// この場合に区別する情報を欠くと
     /// `other_index`（`BTreeMap`）の入力 byte 走査順が残ってしまうため、
     /// `train_ids` も比較キーへ加えて入力 byte 順への依存を断つ。
     pub leaks: Vec<InputLeak>,
@@ -705,12 +653,9 @@ mod tests {
         );
     }
 
-    /// REQ-16 異常系・TASK-16.2-1（reviewer 指摘 PR #195 追加分・REQ-39
-    /// 「ガード層: 資源の上限」）: 漏洩していない train 入力の ID は、漏洩と無関係な
-    /// 大量の train レコードが存在しても複製・報告されない。漏洩と判定されるのは
-    /// 実際に他分割へ入力が一致した 1 件のみで、レポートにはその ID だけが現れる
-    /// （train 側の全 ID を無条件で所有化する旧実装は、この境界に関係なく全件を
-    /// 複製していた）。
+    /// REQ-16 異常系・TASK-16.2-1（REQ-39「ガード層: 資源の上限」）: 漏洩していない
+    /// train 入力の ID は、漏洩と無関係な大量の train レコードが存在しても複製・報告されない。
+    /// 漏洩と判定されるのは実際に他分割へ入力が一致した 1 件のみで、レポートにはその ID だけが現れる。
     #[test]
     fn req16_task16_2_1_non_leaking_train_records_are_not_materialized_into_report() {
         let mut train: Vec<TestRecord> = (0..500)
@@ -957,7 +902,7 @@ mod tests {
         );
     }
 
-    /// REQ-16 異常系・TASK-16.2-1（reviewer 指摘 PR #195・Bugbot / Codex）:
+    /// REQ-16 異常系・TASK-16.2-1:
     /// `partition`・`other_ids` が同点でも `train_ids` が異なれば、その
     /// `train_ids` の辞書順で並び順が決まり、`other_index`（`BTreeMap`）の
     /// 入力 byte 走査順には依存しない。
@@ -1079,7 +1024,7 @@ mod tests {
         );
     }
 
-    /// REQ-16 異常系・TASK-16.2-1（codex-review 指摘 PR #195）: 入力（`input()`）が
+    /// REQ-16 異常系・TASK-16.2-1: 入力（`input()`）が
     /// `MAX_LEAK_CHECK_INPUT_BYTES` を超える長さの場合、`BTreeMap` への索引化を
     /// 行わずに `LeakCheckError::InputTooLong` を返す（security.md
     /// 「ガード層: 資源の上限」・「秘密情報の混入防止」）。

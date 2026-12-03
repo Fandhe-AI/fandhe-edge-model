@@ -1,31 +1,17 @@
-//! 既定正規化規則（NFKC）の学習ワーカーとの交差照合（REQ-16・TASK-16.2-2・
-//! issue #42・PR #188 レビュー指摘 P1）。
+//! 既定正規化規則（NFKC）の学習ワーカーとの交差照合（REQ-16・TASK-16.2-2）。
 //!
-//! `fandhe_edge_data::normalize::NfkcWhitespaceNormalizer`（矛盾検出の既定
-//! 正規化規則）が、学習ワーカー（Python）`trainer/src/fandhe_edge_trainer/
-//! encoding.py::normalize_input` と同じ結果になることを、共有ゴールデン
-//! ベクタ `fixtures/preprocess/byte_encoding_vectors.json`（本リポ内 SSOT。
-//! `trainer/tests/test_encoding.py` が Python 側から同じベクタを照合して
-//! いる）で機械照合する。特に NFKC を要するベクタ（`fullwidth_alnum_nfkc`・
-//! `ligature_fi`・`compat_hangul_parenthesized`）を含む全件を照合し、
-//! 「既定の矛盾検出が共通の NFKC 正規化規則と一致しない」状態
-//! （crates/data/src/normalize.rs:66・71 に対する P1 指摘）を再発させない。
+//! `fandhe_edge_data::normalize::NfkcWhitespaceNormalizer`（矛盾検出の既定正規化規則）が、学習ワーカー（Python）
+//! `trainer/src/fandhe_edge_trainer/encoding.py::normalize_input` と同じ結果になることを、共有ゴールデンベクタ
+//! `fixtures/preprocess/byte_encoding_vectors.json`（本リポ内 SSOT。`trainer/tests/test_encoding.py` が Python 側から同じベクタを
+//! 照合する）で機械照合する。NFKC を要するベクタ（`fullwidth_alnum_nfkc`・`ligature_fi`・`compat_hangul_parenthesized`）を含む全件を
+//! 照合し、既定の矛盾検出が共通の NFKC 正規化規則と食い違う状態を防ぐ。
 //!
-//! # Unicode 版を学習ワーカーと揃える
-//!
-//! fixture の `_meta.unicode_version` は Python 側実行環境（UCD 15.0.0）を
-//! 記録した値であり、本 crate が使う `unicode-normalization` 0.1.22 も
-//! 同じ Unicode 15.0.0 のデータテーブルを使う（`crates/data/src/normalize.rs`
-//! モジュール doc「Unicode 版を学習ワーカーと揃える」参照。当初導入した
-//! 0.1.25 は Unicode 17.0.0 準拠で版がずれていたため、PR #188 Codex レビュー
-//! P1 指摘を受けて 0.1.22 へ固定し直した）。本テストは fixture の
-//! `_meta.unicode_version` と一致した版で動いていることを前提に既定の
-//! 正規化規則の出力を照合し、`crates/data/src/normalize.rs` の
+//! Unicode 版: fixture の `_meta.unicode_version` は Python 側実行環境（UCD 15.0.0）の値で、本 crate の `unicode-normalization`
+//! 0.1.22 も同じ Unicode 15.0.0 のデータテーブルを使う（`crates/data/src/normalize.rs` のモジュール doc 参照）。
+//! 本テストは fixture の `_meta.unicode_version` と一致した版で動くことを前提に出力を照合し、`normalize.rs` の
 //! `req16_unicode_normalization_version_matches_python_ucd_15_0_0` が
-//! `unicode_normalization::UNICODE_VERSION == (15, 0, 0)` を固定する
-//! （Python 側は
-//! `trainer/tests/test_encoding.py::test_fixture_unicode_version_matches_runtime`・
-//! `test_unicode_version_matches_rust_contract` が固定する）。
+//! `unicode_normalization::UNICODE_VERSION == (15, 0, 0)` を固定する（Python 側は
+//! `trainer/tests/test_encoding.py::test_fixture_unicode_version_matches_runtime`・`test_unicode_version_matches_rust_contract`）。
 //!
 //! 証拠の種別: テストハーネス（実機測定なし）。
 
@@ -165,7 +151,7 @@ fn req16_nfkc_requiring_vectors_present_and_match() {
 /// （`UNICODE_VERSION`）が、共有フィクスチャの `_meta.unicode_version`
 /// （Python 側実行環境の UCD 版）と一致することを確認する（学習ワーカーと
 /// 版を揃える契約。`crates/data/src/normalize.rs` モジュール doc
-/// 「Unicode 版を学習ワーカーと揃える」参照。Python 側の一致は
+/// 「Unicode 版を揃える」参照。Python 側の一致は
 /// `trainer/tests/test_encoding.py::test_fixture_unicode_version_matches_runtime`
 /// が別途確認する）。
 #[test]

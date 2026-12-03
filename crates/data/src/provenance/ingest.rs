@@ -1,23 +1,8 @@
-//! 来歴 JSON（PoC-10／PoC-11／PoC-25 の生成ログ `meta.json` と同じ形）の
-//! 検証・変換（REQ-40・TASK-40.1-2・issue #75）。
-//!
-//! 呼び出し文脈: [`crate::ingest::ingest_records`]（本 crate のデータ検査
-//! （[`crate::inspect::inspect_records`]）との接続点）から呼ばれる。将来は
-//! CLI の `inspect` 工程（TASK-33.x・パス未確定）から、ガード層を通過済みの
-//! 来歴 JSON 文字列を受け取って呼ばれる想定。ファイル読み込み・サイズ上限
-//! （REQ-39）は本モジュールの責務ではなく、呼び出し側（ガード層）が担う
-//! （[`crate`] クレート doc「前提条件」節と同じ方針）。
-//!
-//! # 粒度（1 回の生成につき 1 レコード）
-//!
-//! 来歴は **1 回の生成（1 データセット・1 JSONL ファイル）につき 1 レコード**
-//! であり、JSONL の行ごとではない（PoC の `meta.json` と同じ粒度）。
-//! [`parse_provenance_json`] は来歴 JSON 全体を 1 回だけ解析する。
-//!
-//! # 受け付けるキーと無視するキー
-//!
-//! PoC-10／PoC-11／PoC-25 の生成ログ（`meta.json`）と同じキー名を受け付け、
-//! 既存の生成ログをそのまま取り込めるようにする。
+//! 来歴 JSON（PoC-10／PoC-11／PoC-25 の生成ログ `meta.json` と同じ形）の検証・変換（REQ-40・TASK-40.1-2）。
+//! [`crate::ingest::ingest_records`]（データ検査 [`crate::inspect::inspect_records`] との接続点。CLI の `inspect` 工程は TASK-33.x）から、
+//! ガード層通過済みの来歴 JSON 文字列を受けて呼ばれる。ファイル読み込み・サイズ上限（REQ-39）は呼び出し側（ガード層）が担う。
+//! 来歴は 1 回の生成（1 データセット・1 JSONL ファイル）につき 1 レコードで、JSONL の行ごとではない。
+//! 既存の生成ログ（PoC-10／PoC-11／PoC-25 の `meta.json`）をそのまま取り込めるよう同じキー名を受け付ける。
 //!
 //! | 入力キー | 変換先 |
 //! | -------- | ------ |
@@ -25,33 +10,14 @@
 //! | `prompt_sha256` | [`crate::provenance::PromptHash`]（計算済みハッシュを受け取るのみ） |
 //! | `started_utc` | [`crate::provenance::GeneratedAt`]（`Z`／`+00:00` のみ） |
 //! | `usage_observed` | `null` → [`crate::provenance::TokenCount::Unobserved`]、object → `Observed`（`input_tokens`・`output_tokens` のみ採用） |
-//! | `source`（任意。TASK-40.2・issue #76） | [`crate::provenance::GenerationSource`]（許可リスト。欠落時は `Unspecified`） |
+//! | `source`（任意。TASK-40.2。PoC-10／PoC-11 には無い） | [`crate::provenance::GenerationSource`]（許可リスト。欠落時は `Unspecified`） |
 //!
-//! 上記以外のキー（`cmd`・`cwd`・`ended_utc`・`returncode`・`prompt_file`
-//! 等。`cmd`・`cwd` には絶対パス等が入りうる）は読み取らず、記録にも
-//! 残さない。`usage_observed` 内の `cached_input_tokens`・
-//! `cache_write_input_tokens`・`reasoning_output_tokens` も同様に無視する
-//! （[`crate::provenance::TokenUsage`] の doc の方針）。
-//!
-//! `usage_observed` キー自体が欠落している場合は
-//! [`ProvenanceIngestError::MissingField`] とする（明示的な `null` =
-//! 観測できなかった、と区別するため）。`source` キー自体が欠落している
-//! 場合は [`crate::provenance::GenerationSource::Unspecified`]（非 Jev）を
-//! 既定値とし、エラーにしない（PoC-10／PoC-11 の `meta.json` には `source`
-//! が無く、既存の生成ログの取り込みを壊さない判断。TASK-40.2）。
-//!
-//! # 範囲外（本モジュールでは実装しない）
-//!
-//! - 指示文本文から sha256 を計算する処理（`sha2` の data 層配置・
-//!   `data → core` 依存はユーザー承認事項。本モジュールは計算済みハッシュ
-//!   〔`prompt_sha256`〕の取り込みのみ行う）
-//! - 来歴が無いデータ（`provenance_json` が `None`）の拒否可否は
-//!   TASK-40.2 で「許可する」と判断済み（[`crate::ingest::ingest_records`]
-//!   の doc を参照）。来歴が **ある** 場合の採用可否の方針は
-//!   [`crate::provenance::check_default_training_source`] が担い、本モジュールは
-//!   来歴 JSON の解析のみを行う
-//! - 記録 JSON（[`provenance_to_json`] の出力）を読み戻す関数
-//!   （必要になった時点で追加する。YAGNI）
+//! 上記以外のキー（`cmd`・`cwd`・`ended_utc`・`returncode`・`prompt_file` 等。`cmd`・`cwd` には絶対パス等が入りうる）と、`usage_observed` 内の
+//! `cached_input_tokens`・`cache_write_input_tokens`・`reasoning_output_tokens` は読まず記録にも残さない。`usage_observed` キー自体の欠落は
+//! [`ProvenanceIngestError::MissingField`]（明示的な `null`＝観測できなかった、と区別する）。`source` の欠落は非 Jev の
+//! [`crate::provenance::GenerationSource::Unspecified`] を既定にする（TASK-40.2。既存の `meta.json` に `source` が無いため）。
+//! 範囲外: 指示文本文からの sha256 計算（`sha2` の data 層配置はユーザー承認事項）・来歴ありの採用可否
+//! （[`crate::provenance::check_default_training_source`]。来歴なしは許可）・記録 JSON の読み戻し。
 
 use std::fmt;
 
@@ -164,7 +130,7 @@ fn get_required_str<'a>(
 /// PoC の生成ログ（`meta.json`）形の来歴 JSON を検証し、[`ProvenanceRecord`]
 /// へ変換する。
 ///
-/// 上記モジュール doc の「受け付けるキーと無視するキー」に従い、
+/// 上記モジュール doc の表（受け付けるキーと無視するキー）に従い、
 /// `model_requested`・`prompt_sha256`・`started_utc`・`usage_observed` の
 /// 4 キーのみを読み取る。`unwrap`／`expect`／添字アクセスは使わず、
 /// `get`／`as_str`／`as_u64` と `Option` の分岐で明示的に処理する
@@ -179,7 +145,7 @@ pub fn parse_provenance_json(content: &str) -> Result<ProvenanceRecord, Provenan
 
     // 重複 JSON キーの検出は木全体（ネスト先の usage_observed を含む）に
     // 対して 1 回で行える（[`has_duplicate_key`]・[`crate::json_keys`] の
-    // モジュール doc「任意の深さの重複を検出できる」を参照）。
+    // モジュール doc の「任意の深さの重複を検出できる」を参照）。
     if has_duplicate_key(content, &value) {
         return Err(ProvenanceIngestError::DuplicateKey);
     }
@@ -209,7 +175,7 @@ pub fn parse_provenance_json(content: &str) -> Result<ProvenanceRecord, Provenan
     })?;
 
     // usage_observed: キー自体の欠落（MissingField）と、明示的な null
-    // （Unobserved）を区別する（モジュール doc「受け付けるキー」参照）。
+    // （Unobserved）を区別する（モジュール doc の表参照）。
     let token_count = match object.get("usage_observed") {
         None => return Err(ProvenanceIngestError::MissingField("usage_observed")),
         Some(Value::Null) => TokenCount::Unobserved,
@@ -229,8 +195,8 @@ pub fn parse_provenance_json(content: &str) -> Result<ProvenanceRecord, Provenan
     };
 
     // source: キー自体の欠落は Unspecified（非 Jev）とし、明示的な値は
-    // 許可リスト照合する（モジュール doc「受け付けるキー」参照。
-    // TASK-40.2・issue #76）。null・非文字列は型不正として拒否する
+    // 許可リスト照合する（モジュール doc の表参照。
+    // TASK-40.2）。null・非文字列は型不正として拒否する
     // （欠落〔許可〕と null〔拒否〕を区別する）。
     let source = match object.get("source") {
         None => GenerationSource::Unspecified,

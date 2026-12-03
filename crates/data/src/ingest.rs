@@ -68,7 +68,7 @@ pub enum IngestError {
 /// 4. すべて成功したら [`IngestOutcome`] を返す。
 ///
 /// ファイル読み込み・サイズ上限（REQ-39）は呼び出し側（ガード層）の責務
-/// （[`crate`] クレート doc「前提条件」節と同じ方針）。CLI 接続時の終了
+/// （[`crate`] の doc の前提と同じ方針）。CLI 接続時の終了
 /// コード写像（`invalid_input`=64 か `out_of_scope`=11 か）は TASK-33.x の
 /// 範囲で未実装。
 pub fn ingest_records(

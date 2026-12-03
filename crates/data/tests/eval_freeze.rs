@@ -124,8 +124,8 @@ fn req17_empty_input_is_frozen_not_not_provided() {
 }
 
 /// REQ-17: 凍結記録と実データが一致しない場合、`evaluate_gate` は
-/// fail-closed で `HashMismatch` を返す（PR #209 レビュー指摘・issue #47
-/// スレッド。`.claude/rules/evaluation-contract.md`「データの分割と凍結」）。
+/// fail-closed で `HashMismatch` を返す
+/// （`.claude/rules/evaluation-contract.md`「データの分割と凍結」）。
 #[test]
 fn req17_evaluate_gate_fails_closed_on_hash_mismatch() {
     let record = freeze_eval_data(SAMPLE).expect("凍結は失敗しないはず");
