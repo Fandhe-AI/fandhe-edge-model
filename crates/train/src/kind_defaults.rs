@@ -8,9 +8,8 @@
 //! 一致を機械照合する）をビルド時に [`include_str!`] で埋め込み、
 //! [`crate::result::TrainOutcome::from_worker_stdout`] が成果物の
 //! `artifact.config` を「defaults(kind) に `request.config` を上書きした
-//! 実効 config」と完全一致で検査するために使う（codex review PR #220 P1
-//! 「成果物の追加 config 値を検証せず成功扱いにしている」への対応。
-//! 旧 `config_matches_explicit_keys` の部分一致検査を置き換える）。
+//! 実効 config」と完全一致で検査するために使う（成果物の追加 config 値を
+//! 検証せず成功扱いにしないため。REQ-39）。
 //!
 //! `kind` ごとの既定値の集合そのものは本 crate では検証しない（層の境界。
 //! `.claude/rules/dependency-policy.md`「学習側の依存を推論ランタイムへ
@@ -91,8 +90,7 @@ mod tests {
         assert_eq!(c3_defaults.get("epochs"), Some(&serde_json::json!(40)));
     }
 
-    /// REQ-19・REQ-39・P1（codex 指摘 PR #220）: fixture に無い `kind`・
-    /// 予約キーは `None`（拒否対象）。
+    /// REQ-19・REQ-39: fixture に無い `kind`・予約キーは `None`（拒否対象）。
     #[test]
     fn req39_defaults_for_unknown_kind_is_none() {
         assert!(defaults_for_kind("unknown-kind").is_none());

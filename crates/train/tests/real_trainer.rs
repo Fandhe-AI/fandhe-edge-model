@@ -1,44 +1,15 @@
 #![cfg(unix)]
-//! 実際の `trainer/`（MLX・C1/C3・ONNX 書き出し）を `WorkerLauncher`・
-//! `run_train` 経由で起動し、学習ジョブ 1 件を完走させて結果 JSON を
-//! [`TrainOutcome`] として受け取れることを確認する結合テスト
-//! （issue #258・親 #176 受け入れ条件 1。REQ-18・REQ-19・REQ-34・REQ-39）。
+//! 実際の `trainer/`（MLX・C1/C3・ONNX 書き出し）を `WorkerLauncher`・`run_train` 経由で起動し、学習ジョブ 1 件を完走させて結果 JSON を [`TrainOutcome`] として受け取れることを確認する結合テスト
+//! （REQ-18・REQ-19・REQ-34・REQ-39）。偽ワーカー（`worker_process.rs`）は MLX 不要で子プロセス制御を検証するのに対し、本ファイルは実 trainer を最後まで動かす唯一の Rust 側テスト。
 //!
-//! # 偽ワーカー（`worker_process.rs`）との役割分担
-//!
-//! `worker_process.rs`（#178）は MLX 不要の偽ワーカーで子プロセス制御を
-//! 検証する。本ファイルは実 trainer を最後まで動かす唯一の Rust 側テストで、
-//! 成功時の結果 JSON が実際の学習・ONNX 書き出しから得られることを確認する。
-//!
-//! # 既定のテスト集合から分離する理由（`.claude/rules/ci.md`）
-//!
-//! - 既定集合から移したテストではなく新規テスト。必要な環境（`make py-sync`
-//!   で同期した `trainer/.venv` と MLX）が `rust-ci` の 3 OS runner に無い。
-//! - `#[ignore]` は CI を通すためのものではない。`make test-trainer-integration`
-//!   が `--ignored` で実行し、`python-ci`（macos-15 arm64）とローカルの
-//!   `make ci` で実際に走らせる。silent skip はせず、libtest が `ignored` と
-//!   明示的に報告する。
-//! - GPU・実機測定を伴わない（`Device::Cpu`・極小設定）ため実機前提テストではない。
-//!
-//! # 証拠の種別
-//!
-//! テストハーネス（合成データ・CPU）。性能・容量の実機測定ではない。
-//!
-//! # 入力データ
-//!
-//! 学習データ・validation 入力は本ファイルが生成する合成データのみで、個人情報・
-//! 機密を含まない。失敗診断のため trainer の stderr を表示するのは、この合成
-//! データ由来に限った意図的な例外（`security.md` のデータ本文転記禁止は実データ対象）。
-//!
-//! # 環境変数
-//!
-//! `run_train` は子の環境を `env_clear()` する（`ENV_ALLOWLIST` のみ通す。REQ-39）。
-//! 本テストは許可リストの拡張・環境の迂回をしない。
-//!
-//! # テスト名と Makefile の同期
-//!
-//! `Makefile` の `test-trainer-integration` は `--exact` でテスト名を列挙し、
-//! 実行件数を検査する。テスト名を変えるときは Makefile も更新すること。
+//! - 既定のテスト集合から分離する理由（`.claude/rules/ci.md`）: 必要な環境（`make py-sync` で同期した `trainer/.venv` と MLX）が `rust-ci` の 3 OS runner に無い。
+//!   `#[ignore]` は CI を通すためのものではなく、`make test-trainer-integration` が `--ignored` で実行し、`python-ci`（macos-15 arm64）とローカルの `make ci` で実際に走らせる
+//!   （libtest が `ignored` と明示報告するため silent skip ではない）。GPU・実機測定を伴わない（`Device::Cpu`・極小設定）ため実機前提テストではない。
+//! - 証拠の種別: テストハーネス（合成データ・CPU）。性能・容量の実機測定ではない。
+//! - 入力データ: 学習データ・validation 入力は本ファイルが生成する合成データのみで、個人情報・機密を含まない。
+//!   失敗診断のため trainer の stderr を表示するのは、この合成データ由来に限った意図的な例外（`security.md` のデータ本文転記禁止は実データ対象）。
+//! - 環境変数: `run_train` は子の環境を `env_clear()` する（`ENV_ALLOWLIST` のみ通す。REQ-39）。本テストは許可リストの拡張・環境の迂回をしない。
+//! - テスト名と Makefile の同期: `Makefile` の `test-trainer-integration` は `--exact` でテスト名を列挙し実行件数を検査する。テスト名を変えるときは Makefile も更新すること。
 
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};

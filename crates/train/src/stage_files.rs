@@ -1,25 +1,17 @@
-//! CLI の `train`・`select`・`package` 工程が作業ディレクトリへ置くファイルの読み書き補助
-//! （REQ-18・REQ-33・TASK-33.1-2・#136）。
+//! CLI の `train`・`select`・`package` 工程が作業ディレクトリへ置くファイルの読み書き補助（REQ-18・REQ-33・TASK-33.1-2）。
 //!
-//! # 位置づけ
-//!
-//! `fandhe-edge-cli` は `serde_json` に依存しない（`.claude/rules/dependency-policy.md`）ため、
-//! 学習ワーカー層が持つ JSON 境界（学習用データの JSONL・学習結果の保存・選定記録）の
-//! 直列化と、候補ごとの validation 正解率の算出をここへ置く。評価ロジックは評価器
-//! （`fandhe-edge-eval`）を呼ぶだけで再実装しない（評価器は TASK-24.1 の 1 つだけ）。
-//!
-//! # 入出力
+//! `fandhe-edge-cli` は `serde_json` に依存しない（`.claude/rules/dependency-policy.md`）ため、学習ワーカー層が持つ JSON 境界
+//! （学習用データの JSONL・学習結果の保存・選定記録）の直列化と、候補ごとの validation 正解率の算出をここへ置く。
+//! 評価ロジックは評価器（`fandhe-edge-eval`）を呼ぶだけで再実装しない（TASK-24.1 の 1 つだけ）。
 //!
 //! - [`trainer_jsonl`]: trainer が受け付ける `{"input","label"}`（2 キー限定）の JSONL を作る
-//! - [`search_record_json_vec`]: `train --all` の探索記録 `search_record.json`（#483）
-//! - [`outcome_json_vec`]: 学習結果の保存用 JSON（保存後も
-//!   [`crate::result::TrainOutcome::from_worker_stdout`] で再検証つきで読み戻す）
+//! - [`search_record_json_vec`]: `train --all` の探索記録 `search_record.json`
+//! - [`outcome_json_vec`]: 学習結果の保存用 JSON（保存後も [`crate::result::TrainOutcome::from_worker_stdout`] で再検証つきで読み戻す）
 //! - [`validation_accuracy`]: 学習ジョブが返した validation 予測と正解ラベルから正解率を出す
-//! - [`train_status_json_line`]: `train --status` の stdout（候補ごとのジョブ記録の状態とやり直し案内。#485）
-//! - [`train_cancel_json_line`]: `train --cancel` の stdout（候補ごとのキャンセル要求の結果。#484）
-//! - [`TrainInterruptedReport`]: ジョブ開始後に終わった `train` の失敗の stdout（ジョブ状態とやり直し案内。#486）
-//! - [`SelectionRecord`]: `select` の記録（`package` が選定候補を読み戻す）。有意性判定
-//!   （[`crate::selection_significance`] の結果）は定義に `baseline_comparison` があるときだけ持つ（#481）
+//! - [`train_status_json_line`]: `train --status` の stdout（候補ごとのジョブ記録の状態とやり直し案内）
+//! - [`train_cancel_json_line`]: `train --cancel` の stdout（候補ごとのキャンセル要求の結果）
+//! - [`TrainInterruptedReport`]: ジョブ開始後に終わった `train` の失敗の stdout（ジョブ状態とやり直し案内）
+//! - [`SelectionRecord`]: `select` の記録（`package` が選定候補を読み戻す）。有意性判定（[`crate::selection_significance`]）は定義に `baseline_comparison` があるときだけ持つ
 //!
 //! エラーはデータ本文・ラベル・パスを含まない固定の列挙値で返す（`security.md`）。
 

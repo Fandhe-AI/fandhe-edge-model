@@ -1,36 +1,14 @@
-//! `kind` 省略時に既定候補の集合へ解決する層（REQ-19・TASK-19.2 の
-//! 2026-09-24 追記。issue #77）。
+//! `kind` 省略時に既定候補の集合へ解決する層（REQ-19・TASK-19.2）。
 //!
-//! # 役割と呼び出し文脈
-//!
-//! 利用者がモデルの種類（`kind`）を指定しない場合、判別型の既定候補
-//! （C1・C3）を探索候補として組み立てる。組み立てた [`SearchCandidate`] は
-//! [`crate::search::run_search`] へそのまま渡せ、validation 正解率による選定
-//! （TASK-18.x）が 1 つを選ぶ。`kind` を明示した場合は従来どおり 1 候補に
-//! なる。将来の CLI `train`／`select` 工程（TASK-33.1-2・#136 /
-//! TASK-33.2-2・#139）が `resolve_kind_candidates` → `run_search` の順に
-//! 呼ぶ想定で、CLI 出力へ載せる形は [`KindResolutionRecord`]（直列化可能）。
-//!
-//! # 設計上の判断
-//!
-//! - 学習ワーカーには常に解決済みの具体的な `kind` を渡す。学習ワーカーの
-//!   契約（`contract.py`）と成果物（`artifact.json`）は変えない。成果物の
-//!   `kind` 記録は [`crate::result::TrainOutcome::from_worker_stdout`] が
-//!   リクエストとの一致で保証する。
-//! - **明示した `kind` には許可リスト検査を掛けない**。未知の `kind` は
-//!   学習ワーカーが `unsupported_kind`（TASK-19.3）で拒否する挙動を保つ。
-//!   検査するのは同梱の既定候補の集合だけ（fail-closed）。
-//! - 共通コアの定義ファイルには `kind` フィールドが無い（現行スキーマでは
-//!   すべての定義が「kind を省略した定義」）。追加は定義ファイルのスキーマ・
-//!   正準化ハッシュの変更にあたりユーザー承認事項のため、本モジュールでは
-//!   行わない。
-//!
-//! # 暫定値
-//!
-//! 既定候補の集合（C1・C3）と同率時の優先順（宣言順 c1 → c3）は、
-//! **オーナー承認前の暫定値**。`fixtures/train_contract/default_candidates.json`
-//! の 1 か所だけで差し替えられる。証拠種別: テストハーネス（PoC-24 実測との
-//! 一致確認は人間担当）。
+//! `kind` を指定しない場合、判別型の既定候補（C1・C3）を探索候補として組み立てる。[`SearchCandidate`] は
+//! [`crate::search::run_search`] へそのまま渡せ、validation 正解率による選定が 1 つを選ぶ。`kind` を明示した場合は 1 候補になる。
+//! - 呼び出し元: CLI の `train`／`select` 工程（TASK-33.1-2・TASK-33.2-2）が `resolve_kind_candidates` → `run_search`（選定は TASK-18.x）の順に呼ぶ想定で、CLI 出力へ載せる形は [`KindResolutionRecord`]。
+//! - 学習ワーカーには常に解決済みの具体的な `kind` を渡す。ワーカーの契約（`contract.py`）と成果物（`artifact.json`）は変えず、
+//!   成果物の `kind` は [`crate::result::TrainOutcome::from_worker_stdout`] がリクエストとの一致で保証する。
+//! - **明示した `kind` には許可リスト検査を掛けない**。未知の `kind` は学習ワーカーが `unsupported_kind`（TASK-19.3）で拒否する。検査するのは同梱の既定候補の集合だけ（fail-closed）。
+//! - 共通コアの定義ファイルに `kind` フィールドは無い。追加は定義ファイルのスキーマ・正準化ハッシュの変更でユーザー承認事項のため、本モジュールでは行わない。
+//! - 既定候補の集合（C1・C3）と同率時の優先順（宣言順 c1 → c3）は**オーナー承認前の暫定値**。
+//!   `fixtures/train_contract/default_candidates.json` の 1 か所だけで差し替えられる（証拠種別: テストハーネス。PoC-24 実測との一致確認は人間担当）。
 
 use std::sync::OnceLock;
 

@@ -1,53 +1,19 @@
-//! 選定結果への McNemar・Holm 有意性判定の付与（TASK-18.3-1・issue #87）。
+//! 選定結果への McNemar・Holm 有意性判定の付与（TASK-18.3-1）。
 //!
-//! REQ-18（探索予算付き自動選択）は「下限基準（最頻ラベル）に対する
-//! McNemar 有意性判定付きで代表構成を選ぶ」ことを求める。本モジュールは
-//! [`fandhe_edge_eval::baseline`]（学習ラベルから多数決の下限基準を導出）・
-//! [`fandhe_edge_eval::significance`]（McNemar 検定＋α=0.05 判定）・
-//! [`fandhe_edge_eval::holm`]（複数候補の Holm 補正）を接続し、評価済みの
-//! 選定候補列から「選ばれた候補が下限基準を有意に上回るか」を求める。
-//! 評価ロジック（McNemar・Holm・多数決）そのものは再実装しない
-//! （`.claude/rules/coding-rust.md`「crate 構成と層の境界」: 評価器は
-//! TASK-24.1 系の 1 つに集約する）。
+//! REQ-18 は「下限基準（最頻ラベル）に対する McNemar 有意性判定付きで代表構成を選ぶ」ことを求める。本モジュールは
+//! [`fandhe_edge_eval::baseline`]（多数決の下限基準）・[`fandhe_edge_eval::significance`]（McNemar 検定＋α=0.05 判定）・[`fandhe_edge_eval::holm`]（Holm 補正）を接続し、
+//! 評価済みの選定候補列から「選ばれた候補が下限基準を有意に上回るか」を求める。評価ロジックは再実装しない（評価器は TASK-24.1 系の 1 つに集約。`.claude/rules/coding-rust.md`「crate 構成と層の境界」）。
+//! 呼び出し元は選定（TASK-18.1-2）で、戻り値 [`SelectionSignificance`] を選定記録へ埋め込む。JSON 化・終了コード写像は範囲外（TASK-33.x）。
 //!
-//! # 呼び出し文脈
-//!
-//! 選定（TASK-18.1-2・#84。本 issue の時点で選定記録型は未実装）が、
-//! 評価済みの各候補の validation 予測を集めた時点で本モジュールを呼び、
-//! 戻り値 [`SelectionSignificance`] を選定記録へ値として埋め込む想定。
-//! CLI の JSON 化（TASK-33.x）・終了コードへの写像は本モジュールの範囲外。
-//!
-//! # 評価契約との関係（REQ-27・REQ-25）
-//!
-//! - 比較に使うのは選定に使った **validation 分割のみ**。凍結した最終 test
-//!   は使わない（最終 test への適用は 1 回限りという不変条件。TASK-18.4 は
-//!   見送り）
-//! - 下限基準（多数決）は **学習データのラベルからのみ** 導出する
-//!   （`train_labels` と `validation_gold` を別フィールドで受け取り、
-//!   validation の gold から下限基準を導出させない。評価の独立性の不変条件）
-//! - α・「有意に上回る」の判定規則（`b > c` かつ `p < 0.05`）・Holm 補正の
-//!   手順は [`fandhe_edge_eval`] に一任し、本モジュールでは再定義・緩和しない
-//! - Holm の族サイズ（[`fandhe_edge_eval::holm::FamilySize`]）は呼び出し側が
-//!   事前登録した値（脱落候補を含む）をそのまま渡す。実行時の候補数から
-//!   自動算出しない（`fandhe_edge_eval::holm` の「事前登録の規則」参照）
-//! - 必要件数（[`fandhe_edge_eval::significance::RequiredSampleSize`]）は
-//!   既定値を持たず、呼び出し側が必須引数で渡す（PR #230・TASK-25.2 の
-//!   Connor 式による算出がマージされ次第、呼び出し側が算出値を渡すだけで
-//!   本モジュールの変更は不要）
-//!
-//! # 対象外（本 issue の範囲外）
-//!
-//! - 選定記録型・探索予算の積算・最高正解率の選定そのもの（TASK-18.1-2・#84）
-//! - 件数不足時の「判定不能」を選定が合格扱いにしないことの確認は
-//!   `crates/train/tests/selection_undeterminable.rs`（TASK-18.3-2・#88）で
-//!   行う。`verdict()` が [`fandhe_edge_eval::significance::BaselineVerdict`]
-//!   をそのまま返すため #88 は本モジュールの API 変更なしでテストできる
-//! - 「予算到達」候補の判定は `crate::search`（TASK-18.2・#85）が行う。予算到達の
-//!   候補は `validation_outcomes` を持たず、事前登録した `family_size` の脱落候補として数える
-//! - 「3 seed すべてで有意」の集約
-//! - 脱落候補を個別に「有意でない」と記録・報告する規則（本モジュールは
-//!   族サイズを事前登録値で固定する保守側の補正のみ行う）
-//! - JSON 直列化・終了コード写像（TASK-33.x・#140）
+//! 評価契約（REQ-27・REQ-25）:
+//! - 比較に使うのは選定に使った **validation 分割のみ**（凍結した最終 test は使わない。TASK-18.4 は見送り）。
+//! - 下限基準（多数決）は **学習データのラベルからのみ**導出する（`train_labels` と `validation_gold` を別フィールドで受け取り、gold から導出させない）。
+//! - α・「有意に上回る」の判定規則（`b > c` かつ `p < 0.05`）・Holm 補正の手順は [`fandhe_edge_eval`] に一任し、再定義・緩和しない。
+//! - Holm の族サイズ（[`fandhe_edge_eval::holm::FamilySize`]）は呼び出し側が事前登録した値（脱落候補を含む）をそのまま渡し、実行時の候補数から自動算出しない。
+//! - 必要件数（[`fandhe_edge_eval::significance::RequiredSampleSize`]）は既定値を持たず、呼び出し側が必須引数で渡す（TASK-25.2 の Connor 式による算出値）。
+//! - 対象外: 選定そのもの（TASK-18.1-2・#84）、件数不足の「判定不能」を合格扱いにしない確認（`tests/selection_undeterminable.rs`・TASK-18.3-2。`verdict()` が
+//!   [`fandhe_edge_eval::significance::BaselineVerdict`] をそのまま返す）、「予算到達」候補の判定（`crate::search`・TASK-18.2。`validation_outcomes` を持たず `family_size` の脱落候補として数える）、
+//!   「3 seed すべてで有意」の集約、脱落候補を個別に「有意でない」と記録する規則（族サイズを事前登録値で固定する保守側の補正のみ）、JSON 直列化・終了コード写像（TASK-33.x）。
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -82,7 +48,7 @@ pub const MAX_CANDIDATE_ID_BYTES: usize = 128;
 pub const MAX_CANDIDATE_RECORD_PRODUCT: u64 = 10_000_000;
 
 /// `train_labels`（学習データの正解ラベル列）の件数上限
-/// （REQ-39 資源の上限。Codex 指摘 PR #236・thread PRRT_kwDOUq-SxM6mrgbM）。
+/// （REQ-39 資源の上限）。
 ///
 /// [`assess_selection_significance`] の `validation_gold`（評価データ）は
 /// [`significance::MAX_EVAL_RECORDS`] で確保前に上限検証しているが、
@@ -331,43 +297,18 @@ fn validate_candidate_id(id: &str) -> bool {
 /// 評価済みの選定候補列から、選定候補の McNemar・Holm 有意性判定を求める。
 ///
 /// # 手順
+/// 1. 候補列を検証する: 空 → [`SelectionSignificanceError::EmptyCandidates`]、ID（非空・上限以下・制御文字なし）→
+///    [`SelectionSignificanceError::InvalidCandidateId`]、重複 → [`SelectionSignificanceError::DuplicateCandidateId`]、
+///    選定 ID が見つからない → [`SelectionSignificanceError::SelectedCandidateNotFound`]。
+/// 2. 資源上限を計算開始前に検証する（REQ-39）: `validation_gold.len()`（[`fandhe_edge_eval::significance::MAX_EVAL_RECORDS`]。[`PairedRecord`] の `Vec` 確保前）、
+///    候補数 × 件数の積（[`MAX_CANDIDATE_RECORD_PRODUCT`] → [`SelectionSignificanceError::TooManyComparisons`]）、`train_labels.len()`（[`MAX_TRAIN_LABELS`]。
+///    [`baseline::fit_majority`] の全件走査前 → [`SelectionSignificanceError::TooManyTrainLabels`]）、各候補の `outcomes.len()` と件数の一致（[`SelectionSignificanceError::OutcomeCountMismatch`]）。
+/// 3. [`baseline::fit_majority`] で `train_labels` から多数決の下限基準を求める。
+/// 4. 候補ごとに [`significance::compare_with_baseline`] を呼んで [`BaselineComparison`] を候補順に集め、
+///    [`holm::compare_candidates_with_holm`] で全候補を 1 つの族として Holm 補正し、選定候補の [`HolmComparison`] を取り出す。
 ///
-/// 1. `candidates` が空 → [`SelectionSignificanceError::EmptyCandidates`]
-/// 2. 候補ごとの ID を検証（非空・上限以下・制御文字なし）→
-///    [`SelectionSignificanceError::InvalidCandidateId`]。重複 →
-///    [`SelectionSignificanceError::DuplicateCandidateId`]
-/// 3. `selected_candidate_id` を検証したうえで候補列から検索 → 見つからなければ
-///    [`SelectionSignificanceError::SelectedCandidateNotFound`]
-/// 4. `validation_gold.len()` が上限
-///    （[`fandhe_edge_eval::significance::MAX_EVAL_RECORDS`]）以下か確認
-///    （[`PairedRecord`] の `Vec` 確保前。REQ-39）。
-/// 5. 候補数（`n_candidates`）× `validation_gold.len()` の積が上限
-///    （[`MAX_CANDIDATE_RECORD_PRODUCT`]）以下か確認（メインループ〔6〕の
-///    前。REQ-39）→ [`SelectionSignificanceError::TooManyComparisons`]。
-///    各候補の `outcomes.len() == validation_gold.len()` を確認 →
-///    [`SelectionSignificanceError::OutcomeCountMismatch`]
-/// 6. `train_labels.len()` が上限（[`MAX_TRAIN_LABELS`]）以下か確認
-///    （[`baseline::fit_majority`] の全件走査より前。REQ-39）→
-///    [`SelectionSignificanceError::TooManyTrainLabels`]
-/// 7. [`baseline::fit_majority`] で `train_labels` から多数決の下限基準を求める
-/// 8. 候補ごとに [`significance::compare_with_baseline`] を呼び、
-///    [`BaselineComparison`] を候補順に集める
-/// 9. [`holm::compare_candidates_with_holm`] で全候補を 1 つの族として
-///    Holm 補正し、選定候補の [`HolmComparison`] を取り出す
-///
-/// # 資源上限（REQ-39）
-///
-/// `validation_gold.len()` の上限検証を [`PairedRecord`] の作業用 `Vec` を
-/// 確保する前に行う。作業用 `Vec` は 1 本を候補ごとに `clear()` して再利用し、
-/// 候補数×件数の確保はしない。候補数（`family_size`）・件数
-/// （`validation_gold.len()`）それぞれの上限は
-/// [`holm::compare_candidates_with_holm`]（[`holm::MAX_FAMILY_SIZE`]）・
-/// [`significance::MAX_EVAL_RECORDS`] に委ねるが、両方が上限内でも積が
-/// 候補数×件数に比例するメインループの処理時間を膨大にしうるため、
-/// 本関数が [`MAX_CANDIDATE_RECORD_PRODUCT`] で積を計算開始前に検証する
-/// （reviewer 指摘 PR #236）。`train_labels`（[`baseline::fit_majority`] が
-/// 全件走査する）も同様に [`MAX_TRAIN_LABELS`] で計算開始前に件数上限を
-/// 検証する（Codex 指摘 PR #236）。
+/// 資源上限（REQ-39）: 作業用 `Vec` は 1 本を候補ごとに `clear()` して再利用し、候補数×件数の確保はしない。候補数・件数それぞれの上限は
+/// [`holm::MAX_FAMILY_SIZE`]・[`significance::MAX_EVAL_RECORDS`] に委ねるが、両方が上限内でも積がメインループの処理時間を膨大にしうるため積も検証する。
 ///
 /// # 評価契約（REQ-27）
 ///
@@ -462,7 +403,7 @@ pub fn assess_selection_significance(
     }
 
     // `train_labels` の件数上限を [`baseline::fit_majority`] の全件走査より
-    // 前に検証する（REQ-39。Codex 指摘 PR #236・thread PRRT_kwDOUq-SxM6mrgbM）。
+    // 前に検証する（REQ-39）。
     let n_train_labels = input.train_labels.len();
     if n_train_labels > MAX_TRAIN_LABELS {
         return Err(SelectionSignificanceError::TooManyTrainLabels {
@@ -991,8 +932,7 @@ mod tests {
 
     /// `train_labels` の件数が上限（[`MAX_TRAIN_LABELS`]）を超えると、
     /// [`baseline::fit_majority`] の全件走査より前に `TooManyTrainLabels`
-    /// で拒否する（REQ-39 資源の上限。Codex 指摘 PR #236・
-    /// thread PRRT_kwDOUq-SxM6mrgbM。`too_many_records_is_error` と対にする）。
+    /// で拒否する（REQ-39 資源の上限。`too_many_records_is_error` と対にする）。
     #[test]
     fn too_many_train_labels_is_error() {
         let labels = ["A"];

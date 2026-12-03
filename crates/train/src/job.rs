@@ -1,40 +1,20 @@
-//! 学習ジョブの状態遷移とキャンセル操作（REQ-34・TASK-34.1-1・issue #144）。
+//! 学習ジョブの状態遷移とキャンセル操作（REQ-34・TASK-34.1-1）。
 //!
-//! Rust 側ジョブ管理（CLI `train` 工程は `stages::train` で接続済み）が、
-//! [`crate::process::run_train_cancellable`] を包んで「実行中 → キャンセル中
-//! → キャンセル済み」等の状態を管理する。語彙は PoC-19 の
-//! `queued → running → succeeded|failed|cancelled` に合わせる。
+//! [`crate::process::run_train_cancellable`] を包んで状態を管理する。語彙は PoC-19 の
+//! `queued → running → succeeded|failed|cancelled` に合わせる。遷移表（[`transition`]）:
 //!
-//! # 遷移表（[`transition`]）
+//! - `Queued`: Start → Running、CancelRequested → Cancelled
+//! - `Running`: CancelRequested → Cancelling、Completed → Succeeded、FailedRun → Failed
+//! - `Cancelling`: CancelConfirmed → Cancelled、Completed → Succeeded、FailedRun → Failed（後 2 つはキャンセルが間に合わなかった場合）
+//! - 終端（Cancelled・Succeeded・Failed）からの遷移と上記以外の組は [`InvalidTransition`]。
 //!
-//! | from | event | to |
-//! | ---- | ----- | -- |
-//! | Queued | Start | Running |
-//! | Queued | CancelRequested | Cancelled |
-//! | Running | CancelRequested | Cancelling |
-//! | Running | Completed | Succeeded |
-//! | Running | FailedRun | Failed |
-//! | Cancelling | CancelConfirmed | Cancelled |
-//! | Cancelling | Completed | Succeeded（キャンセルが間に合わなかった） |
-//! | Cancelling | FailedRun | Failed（同上） |
+//! # 境界
 //!
-//! 終端（Cancelled・Succeeded・Failed）からの遷移と表に無い組は
-//! [`InvalidTransition`]。
-//!
-//! # 未実装（実装済みを装わない）
-//!
-//! - `job.json` への永続化とクラッシュ検出は [`crate::job_record`]・
-//!   [`TrainJob::run_recorded`]（TASK-34.2・#146）で実装済み。状態確認の CLI への露出
-//!   （`train --status`・#485）は `stages::train` で接続済み。やり直しの案内は
-//!   [`crate::restart`]（TASK-34.3・#147）。
-//! - `SIGKILL` フォールバック（協調キャンセルの猶予超過）後に残りうる予約済み
-//!   `out_dir`・tmp は自動では削除せず、[`crate::restart`] が案内する（TASK-34.3・#147）。協調キャンセル
-//!   （supervisor が自ら解放）では公開場所に何も残らず、確定済みなら
-//!   `Cancelling` → `Succeeded`（`Completed`）になる（#145・TASK-34.1-2。
-//!   [`crate::process`] のモジュール doc「キャンセル」）。遷移表は変えない。
-//! - CLI への露出（`train --status`・`train --cancel`・キャンセルの終了コード写像〔70〕）は
-//!   `fandhe-edge-cli` の `stages::train`（#485・#484）。CLI はキャンセル要求ファイルの出現を
-//!   [`JobHandle::cancel`] へ渡すだけで、本モジュールの遷移・停止の手順は変えない。
+//! - 永続化・クラッシュ検出は [`crate::job_record`]・[`TrainJob::run_recorded`]（TASK-34.2）、やり直しの案内は [`crate::restart`]（TASK-34.3）。
+//! - `SIGKILL` フォールバック後に残りうる予約済み `out_dir`・tmp は自動削除せず [`crate::restart`] が案内する。協調キャンセルでは公開場所に何も残らず、
+//!   確定済みなら `Cancelling` → `Succeeded`（`Completed`。TASK-34.1-2）になる（[`crate::process`] のモジュール doc「キャンセル」）。遷移表は変えない。
+//! - CLI（`train --status`・`train --cancel`・キャンセルは終了コード 70）は `fandhe-edge-cli` の `stages::train` で接続し、
+//!   キャンセル要求ファイルの出現を [`JobHandle::cancel`] へ渡すだけ。本モジュールの遷移・停止手順は変えない。
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -425,7 +405,7 @@ mod tests {
         assert!(b.is_cancelled());
     }
 
-    /// REQ-34・レビュー指摘 P1: `Queued` のままキャンセルされたジョブは、
+    /// REQ-34: `Queued` のままキャンセルされたジョブは、
     /// 他の入力検証エラーがあっても `Cancelled` を返し、観測状態と一致する
     /// （戻り値と状態の食い違いを防ぐ）。
     #[test]

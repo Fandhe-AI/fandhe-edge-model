@@ -1,90 +1,22 @@
-//! 学習ジョブ記録（`job.json`）の永続化とクラッシュ検出（REQ-34・TASK-34.2・issue #146）。
+//! 学習ジョブ記録（`job.json`）の永続化とクラッシュ検出（REQ-34・TASK-34.2）。
 //!
-//! 学習中のプロセスが異常終了しても、後から状態を確認するとクラッシュと判別できる
-//! ようにするモジュール。ジョブを所有する Rust 側（[`crate::job::TrainJob::run_recorded_in`]）
-//! が [`JobRecorder`] で記録を書き、状態確認の入口 [`read_job_status_in`]（CLI の
-//! `train --status`・やり直し判定。#485）が記録を読んで、必要なら `failed`＋クラッシュへ
-//! 遷移させる。PoC-19（`03-poc/model-lifecycle`）の「`running` のまま残った記録を
-//! 状態確認で `failed` へ」の方式に相当する（証拠種別: テストハーネス）。
-//!
-//! # ファイル
-//!
-//! `job_dir` に 2 つを置く（`process.rs` の `request.json` と同じディレクトリ）。
-//!
-//! - `job.json`: 記録本体（[`JobRecord`]）。`tmp` への書き込み→`sync_all`→`rename`→親ディレクトリの
-//!   `sync_all` で原子的に置き換える。データ本文・パス・ワーカーの stderr は含めない。
-//! - `job.lock`: 生存確認用の advisory lock（std の `File::try_lock`。unix では
-//!   `flock`）。ジョブを所有するプロセスがジョブの生存期間中ずっと保持し、カーネルが
-//!   プロセスの終了時（`SIGKILL`・panic を含む）に必ず解放する。`job.json` は
-//!   rename で inode が変わるため lock の対象にせず、別ファイルにする。
-//!
-//! PID での生存確認・シグナル送信はしない。記録の pid は PID 再利用で信頼できず、
-//! std に `kill(pid, 0)` は無く、`ps` の解析は同種の脆さを持ち込み、native 呼び出しは
-//! `unsafe` か依存追加（いずれも承認事項）になるため。
-//!
-//! # クラッシュの分類（`supervisor.py::_classify_self_exit` との関係）
-//!
-//! | 観測点 | 事象 | 分類 |
-//! | ------ | ---- | ---- |
-//! | supervisor が `_worker` を監視 | シグナル終了で `_classify_self_exit` が `None`（CPU 消費がソフト上限未満の `SIGKILL`・`SIGSEGV`・OOM killer 等の外部要因） | **crash**（[`CrashCause::WorkerSignal`]） |
-//! | 同上 | `"cpu"`（`SIGXCPU`、または CPU 消費がソフト上限以上の `SIGKILL`）・`time`・`rss` 等 | crash ではない（`failed`＋[`JobFailure::Error`]。`limit_exceeded` 等。REQ-39 の資源上限） |
-//! | Rust が supervisor を監視 | supervisor がシグナルで終了（[`TrainProcessError::TerminatedBySignal`]） | **crash**（[`CrashCause::SupervisorSignal`]） |
-//! | 状態確認 | 非終端の記録なのに `job.lock` を誰も保持していない（所有プロセス自身が落ちた） | **crash**（[`CrashCause::OwnerLost`]） |
-//! | Rust の壁時計締め切り | [`TrainProcessError::WallTimeout`] | crash ではない（`limit_exceeded`） |
-//!
-//! `WorkerSignal` の判定は supervisor の固定文言に依存する（学習結果契約に専用
-//! フィールドを足すのは契約変更で承認事項のため）。`code == runtime_error` かつ
-//! `message` が [`WORKER_SIGNAL_MESSAGE_PREFIX`] の直後に正の整数だけが続く完全一致の
-//! ときだけ crash とし、接頭辞は共有 fixture
-//! （`fixtures/train_contract/worker_crash_message.json`）で Python 側と照合する。
-//! worker 自身が返した同形の文言は supervisor が別文言へ置き換える（偽装防止）。
-//!
-//! # 書き手と読み手の順序（不変条件）
-//!
-//! - 書き手: `begin` は lock 済みの `job.lock` の公開→`job.json`（`running`）の書き込みの順。
-//!   `finish` は終端記録の書き込みを**終えてから** lock を解放する。
-//! - 読み手: 非終端の記録を読んだら `job.lock` の取得を試み、取得できたら lock を
-//!   保持したまま `job.json` を読み直す（読んでから lock を取るまでの間に正常終了
-//!   したジョブを crash と誤報しない）。なお非終端のまま取得できたときだけ、lock
-//!   保持中に限って `failed`＋`OwnerLost` を書き戻す。`job.lock` が無い場合は生存中の
-//!   可能性を否定できないため crash と断定しない（[`JobRecordError::LockMissing`]。
-//!   fail-closed）。
-//! - `begin` の `job.lock` は lock 済みの一時ファイルの `hard_link` で公開する（公開の
-//!   瞬間から所有者が lock 保持中）。公開後〜`job.json` 確定前に所有プロセスが落ちて
-//!   `job.lock` だけが残った場合、状態確認は `job.json` 無しでも lock を取れれば
-//!   `failed`＋`OwnerLost` の記録を新規に書いて回復する（取れなければ初期化中の
-//!   `running`）。公開前に落ちた場合は `job.lock.init.*` が残りうるが状態確認には
-//!   影響しない（掃除は TASK-34.3・#147）。
-//! - `job.lock` の fd は `O_CLOEXEC`（std の `File` の既定）で開くため、学習ワーカー等の
-//!   子プロセスへ `exec` 後は継承されない。所有者の消滅後に子プロセスが lock を保持し
-//!   続けて crash を見逃すことはない（`fork`〜`exec` 間の一過性の保持だけは
-//!   [`try_lock_settled`] の再試行で吸収する。テスト
-//!   `req34_owner_lost_is_detected_while_spawned_child_survives` で固定）。
-//! - `begin` が `job.json` の書き込み（rename 後の `sync_dir` を含む）に失敗した場合は、
-//!   `job.json` と `job.lock` の両方を取り除き、`job_dir` を再利用できる状態に戻す。
-//! - 所有者と同一プロセスから状態確認を呼んでも、プロセス内レジストリ（dev, ino）で
-//!   所有者の生存を判定し `job.lock` の取得を試みない（fcntl 系の lock 実装では同一
-//!   プロセス内の取得が成功し、close で所有者の lock が失われるため）。
-//! - `finish` を呼ばずに drop（panic 等）された場合も lock は解放されるため、状態確認が
-//!   `OwnerLost` を検出する（意図した挙動）。
-//! - 読み手同士は `job.check.lock`（advisory lock。[`CHECK_LOCK_TIMEOUT`] まで再試行し、超えたら
-//!   [`JobRecordError::LockUnavailable`]。保持し続ける者がいても無期限に待たない。REQ-39）で直列化する。同時に
-//!   検出した読み手は先の書き戻しを待ち、取得後に記録を読み直して終端記録を返す
-//!   （書き戻し中の `job.lock` 保持を所有者の生存と誤認して `running` と誤報しない）。
-//!   次回以降の呼び出しは終端記録を返すだけ（冪等）。
-//!
-//! # 責務境界・未実装（実装済みを装わない）
-//!
-//! - ファイル操作は [`JobDirOps`]（ジョブディレクトリ起点の open・作成・リンク・置き換え・削除・
-//!   `sync`）に切り出し、本モジュールはパスを組み立てない。CLI はガード層の保持 fd
-//!   （`O_NOFOLLOW`・`openat` 系）で実装して [`read_job_status_in`]・[`JobRecorder::begin_in`]・
-//!   [`crate::job::TrainJob::run_recorded_in`] に渡すため、検証後に `job/` やその親が symlink へ
-//!   差し替えられてもルート外を読み書きしない（REQ-39・#510）。本 crate はガード層に依存しない。
-//!   パス版の [`read_job_status`]・[`JobRecorder::begin`]（[`PathJobDir`]）は開き直すため差し替えの
-//!   余地が残り、学習ワーカー層の単体テストと、閉じ込めを呼び出し元が担保する用途に限る。
-//! - `SIGKILL` フォールバック後の残置物の自動掃除は未実装（やり直しの案内は [`crate::restart`]。
-//!   #147・TASK-34.3）。再開（チェックポイント）は提供しない（REQ-34）ため記録に `resumable` は持たない。
-//! - 記録のスキーマ（`schema_version: 1`）は暫定の内部形式で、spec に明記が無い。
+//! 所有側（[`crate::job::TrainJob::run_recorded_in`]）が [`JobRecorder`] で記録を書き、状態確認の入口 [`read_job_status_in`]
+//! （CLI の `train --status`・やり直し判定）が読んで、必要なら `failed`＋クラッシュへ遷移させる（PoC-19 の方式。証拠種別: テストハーネス）。
+//! PID での生存確認・シグナル送信はしない（PID 再利用で信頼できず、`unsafe` か依存追加が要るため）。
+//! - `job.json`: 記録本体（[`JobRecord`]）。`tmp`→`sync_all`→`rename`→親ディレクトリ `sync_all` で原子的に置き換える。データ本文・パス・stderr は含めない。
+//! - `job.lock`: 生存確認用 advisory lock。所有プロセスが生存期間中ずっと保持し、カーネルが終了時（`SIGKILL`・panic 含む）に解放する。
+//! - crash: worker が外部要因のシグナルで終了 [`CrashCause::WorkerSignal`]、supervisor がシグナル終了 [`CrashCause::SupervisorSignal`]、
+//!   非終端なのに `job.lock` の保持者がいない [`CrashCause::OwnerLost`]。資源上限（`cpu`・`time`・`rss`・[`TrainProcessError::WallTimeout`]）は
+//!   crash ではなく `failed`＋`limit_exceeded`（REQ-39）。`WorkerSignal` は `runtime_error` で `message` が
+//!   [`WORKER_SIGNAL_MESSAGE_PREFIX`] + 正の整数の完全一致のときだけ（共有 fixture `worker_crash_message.json` で Python 側と照合）。
+//! - 書き手: `begin` は lock 済みの `job.lock` を公開してから `job.json`（`running`）を書く。`finish` は終端記録を書き終えてから lock を解放する。
+//!   `finish` なしの drop（panic 等）も状態確認が `OwnerLost` として検出する（意図した挙動）。
+//! - 読み手: 非終端を読んだら `job.lock` の取得を試み、取れたら lock 保持のまま読み直す（正常終了の誤報防止）。なお非終端のときだけ
+//!   `failed`＋`OwnerLost` を書き戻す（以降は冪等）。`job.lock` が無ければ crash と断定しない（[`JobRecordError::LockMissing`]。fail-closed）。
+//!   `job.json` 無しで `job.lock` だけ残る場合も、lock が取れれば `OwnerLost` を新規に書く（取れなければ初期化中の `running`）。
+//! - 同一プロセスの確認はレジストリ（dev, ino）で所有者の生存を判定し、読み手同士は `job.check.lock` で直列化する。
+//! - 残置物の自動掃除は未実装（案内は [`crate::restart`]・TASK-34.3）。再開は提供しない（REQ-34）ため `resumable` は持たない。
+//! - スキーマ（`schema_version: 1`）は暫定の内部形式で、spec に明記が無い。
 
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions, TryLockError};

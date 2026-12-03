@@ -1,144 +1,25 @@
-//! 学習ワーカーの子プロセス起動・タイムアウト・終了コード写像（REQ-21・
-//! REQ-34・REQ-39。issue #178）。
+//! 学習ワーカーの子プロセス起動・タイムアウト・終了コード写像（REQ-21・REQ-34・REQ-39）。
 //!
-//! Rust 側 CLI の `train` 工程（`stages::train`。#136）が、学習ワーカー
-//! （`trainer/launch.py`。`train --request <path> --cancel-on-stdin-eof`）を
-//! 引数リストで子プロセス起動し、壁時計タイムアウト
-//! と標準出力／標準エラー出力の読み取り上限を掛けたうえで、
-//! [`crate::result::TrainOutcome::from_worker_stdout`] へ渡して結果を得る
-//! ための型・関数を提供する（[`run_train`] が公開入口）。
-//!
-//! # 子孫プロセスの掃除は lifeline（学習ワーカー側）に委ねる（issue #178
-//! PR #233 レビュー: Rust 側でのプロセスグループ管理から全面移行）
-//!
-//! 以前の実装は、[`run_train`] が supervisor を新しいプロセスグループの
-//! 先頭として起動し（`process_group(0)`）、壁時計タイムアウト時に
-//! `/bin/kill -KILL -- -<pgid>` でそのグループ全体（`_worker` を含む）へ
-//! 一括で `SIGKILL` を送る設計だった。この設計は「Rust 側が外部から
-//! worker のプロセスグループを観測・操作する」という前提そのものに起因する
-//! 構造的な欠陥が複数収束しなかった: 回収済み（reap 済み）の pgid が
-//! 再利用されうるのに `kill(-pgid)` を送ってしまう・環境変数の設定だけで
-//! 単独起動時の防御を無効化できてしまう・回収前のゾンビがグループに残る
-//! ため `kill -0` による確認が常に「生存している」と誤判定する・
-//! `WallTimeout` が別のエラーに化ける、等。
-//!
-//! そこで、**子孫プロセスの掃除を Rust 側から完全に切り離し、学習ワーカー
-//! （`_worker`）自身が supervisor（本モジュールが起動する直接の子）の死を
-//! 検知して自己終了する「lifeline」方式**へ全面移行した
-//! （`trainer/src/fandhe_edge_trainer/supervisor.py` のモジュール docstring
-//! 「lifeline」節参照）。概要: supervisor は `os.pipe()` の読み取り端だけを
-//! `_worker` へ渡し、書き込み端を握り続ける。`_worker` は起動直後から
-//! 読み取り端を block read する daemon スレッドを持ち、supervisor が
-//! どのような形で終了しても（正常終了・内部タイムアウト・**本モジュールが
-//! 送る `SIGKILL` を含む**）カーネルが書き込み端を自動的に閉じるため、
-//! 必ず EOF を観測して自分自身とその子孫を `killpg` で終了させる。
-//!
-//! **これにより Rust 側は直接の子（supervisor）だけを把握すればよい**:
-//! `_worker` を含む子孫プロセスへは一切触れない（`process_group`・
-//! `/bin/kill` 呼び出し・`kill -0` による確認はすべて撤去した）。孫プロセス
-//! がさらに `setsid` 等で lifeline の読み取り端を引き継がない別プロセスを
-//! 作った場合は、この方式でも対象外である（限界として記録する。
-//! `supervisor.py` のモジュール docstring 参照）。
-//!
-//! # 完了検知・タイムアウト時の回収順序
-//!
-//! [`run_train`] は、直接の子（supervisor）の標準出力が読み取り上限まで
-//! 完了する（EOF・エラー）のを、既存の上限・期限つきで待ったうえで、
-//! **残りの壁時計予算の範囲で** `Child::try_wait()` をポーリングし、実際に
-//! 終了するのを待つ（[`poll_wait_bounded`]）。期限内に終了すれば、その
-//! 終了状態をそのまま使う。
-//!
-//! 期限内に終了しなかった、または `try_wait()` 自体が失敗した場合は
-//! `Child::kill()` で直接の子を `SIGKILL` してから [`wait_after_kill_until`] で
-//! 回収し、[`TrainProcessError::WallTimeout`]（`LimitExceeded`＝20）として
-//! 分類する（この分類は変えない）。直接の子は Rust 自身の未回収の子である
-//! ため、`wait()` するまで pid が OS に返却されない（＝再利用されない）。
-//! したがって `Child::kill()` を呼ぶ前に必ず「まだ reap していないか」を
-//! 確認する必要がある: `try_wait()` が `Ok(Some(status))` を返した時点で
-//! 既に reap 済みであり、それより後に同じ pid へ `kill()` を送ると、
-//! 理論上は再利用された無関係なプロセスを誤って終了させうる（codex 指摘
-//! P1。以前の「観測時刻が締め切り後でも成功扱いしてしまう」種類の競合と
-//! 同根）。[`run_train`] はこの観測を [`WaitOutcome::LateExit`] として
-//! 区別し、`Child::kill()` を呼ばずに `WallTimeout` として扱う。
-//!
-//! # キャンセル（REQ-34・TASK-34.1-1・#144・TASK-34.1-2・#145）
-//!
-//! [`run_train_cancellable`] は [`CancelToken`] が立つと、まず**協調キャンセル**を
-//! 試み、猶予内に止まらなければ `SIGKILL` にフォールバックする。
-//!
-//! ## 協調キャンセル（std のみ。`SIGTERM` は使わない）
-//!
-//! supervisor は `stdin(Stdio::piped())` で起動し、[`std::process::ChildStdin`]
-//! を実行中ずっと `Child` に持たせる（**途中で drop すると、それだけで
-//! キャンセルになる**）。キャンセル時は stdin を閉じる（EOF）。supervisor は
-//! EOF を受けて自ら worker を止め（`killpg` → 回収）、保持中の fd だけで
-//! `out_dir` の予約を解放して終了する（`supervisor.py` モジュール docstring
-//! 「協調キャンセル」）。猶予は [`RunLimits::cooperative_grace`]（既定
-//! [`crate::limits::COOPERATIVE_CANCEL_GRACE_SECONDS`]）で、常に壁時計の期限より
-//! 内側（`SIGKILL` 経路の回収待ち [`KILL_WAIT_TIMEOUT`] を残す）に切り詰める。
-//! 壁時計の期限が優先する規則は従来どおり。`SIGTERM` による graceful cancel は
-//! `libc`／`unsafe` が要りユーザー承認事項のため使わない。
-//!
-//! ## 整合の要（公開されている ⇔ supervisor が exit 0 と ok JSON を返した）
-//!
-//! supervisor は確定（`rename`）の直前までキャンセルを確認し、確定後に届いた
-//! キャンセルは無視して成功を報告する。Rust 側は stdin を閉じた後も supervisor の
-//! 終了状態と結果 JSON に従って分類する: 成功 JSON なら [`TrainRunEnd::Completed`]
-//! （確定済み。`Cancelling` → `Completed`）、所定のキャンセル応答（exit 70・
-//! `runtime_error`・固定メッセージ）は [`CancelStop::Cooperative`]、別のエラー JSON
-//! （`invalid_request` 等の入力エラー）はキャンセル完了と断定せずエラー結果のまま
-//! [`TrainRunEnd::Completed`] で返す。クラッシュ・終了状態の不整合は
-//! [`CancelStop::Unconfirmed`] とし、[`CancelledRun::out_dir_residue`] で残置を
-//! 報告する（クラッシュを協調完了として隠さない）。`SIGKILL` 後・応答未確認の
-//! いずれでも、`out_dir` が公開済みの可能性（`NonEmpty`）か判定不能（`Unknown`）なら
-//! `Cancelled` とせず [`TrainProcessError::CancelOutcomeUnconfirmed`] を返す
-//! （「公開されている ⇔ 成功報告」の契約。fail-closed）。
-//!
-//! ## 責務分担
-//!
-//! | 項目 | 担当 |
-//! | ---- | ---- |
-//! | `out_dir` の予約・確定・解放（fd 束縛） | `supervisor.py` のみ |
-//! | キャンセル時の worker 停止と予約の解放 | `supervisor.py`（協調経路） |
-//! | キャンセル要求の伝達・猶予の管理・猶予超過時の `SIGKILL` | 本モジュール |
-//! | `Completed`／`Cancelled` の最終判定 | 本モジュール |
-//! | `SIGKILL` フォールバック後の残置の削除 | どちらも行わない（本モジュールは読み取り専用で検査して報告するだけ） |
-//!
-//! ## `SIGKILL` フォールバック（[`CancelStop::ForcedKill`]）
-//!
-//! 猶予内に supervisor が終了しなければ、従来どおり直接の子へ `Child::kill()`
-//! （`SIGKILL`）を送って回収する。kill は未回収の直接の子にだけ送り、
-//! `try_wait()` で既に終了していたら送らず通常経路へ合流する。キャンセルと
-//! 壁時計締め切りが同時に成立したら壁時計を優先する規則（
-//! [`classify_cancel_outcome`]）。kill の送出失敗で終了も確認できない場合は
-//! `Cancelled` とせず監視を続け、壁時計の上限で回収する。回収確認の失敗は
-//! エラーで返し、ジョブは `Failed` になる（REQ-39）。子の終了・回収後に届いた
-//! キャンセルは結果の分類を完了して `Completed` を返す。
-//!
-//! この場合だけ supervisor が後始末できず、空の予約済み `out_dir`（
-//! [`OutDirResidue::EmptyReservation`]）や書きかけの一時ディレクトリ、
-//! 確定直後の窓では公開済みの成果物（[`OutDirResidue::NonEmpty`]）が残りうる。
-//! 本モジュールは [`CancelledRun::out_dir_residue`] で読み取り専用の状態だけ
-//! 報告し、削除・rename はしない。やり直しの案内は [`crate::restart`]
-//! （TASK-34.3・#147。自動掃除はせず案内する）、
-//! `job.json` の永続化とクラッシュ検出は [`crate::job_record`]（TASK-34.2・#146。実装済み）。キャンセルの終了コード写像は
-//! TASK-33.x の承認事項。ジョブ状態の遷移は [`crate::job`]。
-//!
-//! # windows（対象外・fail-closed）
-//!
-//! windows で同等の恒久対応を行うにはジョブオブジェクト
-//! （`CreateJobObject`／`AssignProcessToJobObject`／`TerminateJobObject`。
-//! 将来仕様。REQ-39）が要り、`windows` crate 等の新規依存を追加する必要が
-//! ある（`.claude/rules/dependency-policy.md` のユーザー承認事項）。承認を
-//! 経ずに追加しないため、本 issue では windows を資源上限（REQ-39）を
-//! 保証できない環境として扱い、[`run_train`]（`cfg(not(unix))` 版）は
-//! 子プロセスを一切起動せず即座に [`TrainProcessError::UnsupportedPlatform`]
-//! を返す（fail-closed）。
-//!
-//! # 推論ランタイムとの境界
-//!
-//! 本モジュールは学習ワーカー層（`crates/train`）に閉じる。推論ランタイム・
-//! CLI コアはこの crate に依存しない（REQ-32。`.claude/rules/coding-rust.md`）。
+//! CLI の `train` 工程が学習ワーカー（`trainer/launch.py train --request <path> --cancel-on-stdin-eof`）を引数リストで起動し、
+//! 壁時計タイムアウトと出力の読み取り上限を掛けて [`crate::result::TrainOutcome::from_worker_stdout`] へ渡す（公開入口は [`run_train`]）。
+//! - 子孫の掃除は lifeline（学習ワーカー側）に委ねる: Rust 側は直接の子（supervisor）だけを把握し、`_worker` を含む子孫へは触れない
+//!   （プロセスグループ・`/bin/kill`・`kill -0` は使わない。pgid の再利用・ゾンビ残りによる誤判定を避けるため）。supervisor がどう終了しても（本モジュールの `SIGKILL` を含む）
+//!   カーネルが lifeline の書き込み端を閉じ、`_worker` が EOF を観測して自身と子孫を `killpg` で終了させる（`supervisor.py` モジュール docstring「lifeline」節）。
+//!   `setsid` 等で読み取り端を引き継がない孫プロセスは対象外（限界。#178）。
+//! - 完了検知・タイムアウト時の回収順序（REQ-39）: 標準出力の完了を待ち、**残りの壁時計予算の範囲で** `Child::try_wait()` をポーリングする（[`poll_wait_bounded`]）。期限内に終了しなければ
+//!   `SIGKILL` → [`wait_after_kill_until`] で回収し [`TrainProcessError::WallTimeout`]（`LimitExceeded`＝20）とする。`try_wait()` が `Ok(Some(status))` を返した後は
+//!   reap 済みで pid が再利用されうるため `kill()` を送らず、[`WaitOutcome::LateExit`] として区別して `WallTimeout` にする。
+//! - キャンセル（REQ-34・TASK-34.1-1・TASK-34.1-2）: [`run_train_cancellable`] は [`CancelToken`] が立つと、まず協調キャンセルを試み、猶予内に止まらなければ `SIGKILL`（[`CancelStop::ForcedKill`]）にフォールバックする。
+//! - 協調（std のみ。`SIGTERM` は `libc`／`unsafe` が要りユーザー承認事項のため使わない）: supervisor を `stdin(Stdio::piped())` で起動して [`std::process::ChildStdin`] を実行中ずっと保持し
+//!   （**途中で drop するとキャンセルになる**）、キャンセル時に閉じる（EOF）。supervisor は worker を止め、保持中の fd だけで `out_dir` の予約を解放して終了する（`supervisor.py`「協調キャンセル」）。
+//!   猶予は [`RunLimits::cooperative_grace`]（既定 [`crate::limits::COOPERATIVE_CANCEL_GRACE_SECONDS`]）で、壁時計の期限より内側（回収待ち [`KILL_WAIT_TIMEOUT`] を残す）に切り詰める。
+//! - 整合の要（公開されている ⇔ supervisor が exit 0 と ok JSON を返した）: supervisor は確定（`rename`）の直前までキャンセルを確認し、確定後のキャンセルは無視して成功を報告する。
+//!   Rust 側は終了状態と結果 JSON で分類する（[`classify_cancel_outcome`]）。成功 JSON は [`TrainRunEnd::Completed`]、所定のキャンセル応答は [`CancelStop::Cooperative`]、クラッシュ・不整合は [`CancelStop::Unconfirmed`]。
+//!   `out_dir` が公開済みの可能性（`NonEmpty`）か判定不能（`Unknown`）なら `Cancelled` とせず [`TrainProcessError::CancelOutcomeUnconfirmed`] を返す（fail-closed）。
+//! - 責務分担: `out_dir` の予約・確定・解放と協調経路の worker 停止は `supervisor.py` のみ。要求の伝達・猶予管理・`SIGKILL`・`Completed`／`Cancelled` の最終判定は本モジュール（終了コード写像は CLI 側。TASK-33.x）。
+//!   `SIGKILL` 後の残置は削除せず [`CancelledRun::out_dir_residue`] で報告するだけ（案内は [`crate::restart`]・TASK-34.3、永続化は [`crate::job_record`]・TASK-34.2、状態遷移は [`crate::job`]）。
+//! - windows（対象外・fail-closed）: 資源上限（REQ-39）にはジョブオブジェクトと新規依存（要承認。`.claude/rules/dependency-policy.md`）が要るため、[`run_train`]（`cfg(not(unix))` 版）は起動せず
+//!   [`TrainProcessError::UnsupportedPlatform`] を返す。推論ランタイム・CLI コアは本 crate に依存しない（REQ-32）。
 
 #[cfg(unix)]
 use std::io::{Read, Write};
@@ -164,8 +45,7 @@ use crate::time_allotment::CandidateRunner;
 /// 出力読み取りスレッドが完了を待つ上限（秒）。子プロセスの終了後、
 /// パイプが閉じてスレッドが `recv` から戻るまでの猶予（REQ-39「資源の
 /// 上限」）。`_worker` が supervisor の標準エラー出力を継承しているため、
-/// 孤児が残っているとパイプが閉じず読み取りが終わらないことへの対策
-/// （issue #178 実装計画 3.5）。
+/// 孤児が残っているとパイプが閉じず読み取りが終わらないことへの対策。
 #[cfg(unix)]
 const READER_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -179,8 +59,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 ///
 /// unix: `TMPDIR` のみ（一時ファイルの配置先解決に使われうる）。
 /// windows: 完全に空の環境は CRT・Python の DLL 探索を壊しうるため、
-/// `SystemRoot`・`TEMP`・`TMP` を許可する（issue #178 実装計画 3.3 を
-/// Windows でも安全に動くよう拡張。根拠: Python ランタイムは
+/// `SystemRoot`・`TEMP`・`TMP` を許可する（根拠: Python ランタイムは
 /// Windows で `SystemRoot` が無いと DLL 探索に失敗しうる）。現時点では
 /// windows 版 [`run_train`] が子プロセスを起動しない（`UnsupportedPlatform`
 /// を即座に返す。モジュール doc「windows（対象外・fail-closed）」参照）
@@ -193,7 +72,7 @@ pub const ENV_ALLOWLIST: &[&str] = &["TMPDIR"];
 pub const ENV_ALLOWLIST: &[&str] = &["SystemRoot", "TEMP", "TMP"];
 
 /// 学習ワーカーの起動口（`<python> -I <launch.py> train --request <path>`）
-/// を表す検証済みの型（issue #178 実装計画 3.1）。
+/// を表す検証済みの型。
 ///
 /// フィールドは非公開。[`WorkerLauncher::new`]／[`WorkerLauncher::from_trainer_dir`]
 /// を経由した値だけが構築でき、絶対パスの通常ファイルであることが型で
@@ -254,7 +133,7 @@ impl WorkerLauncher {
 
     /// `trainer_dir`（絶対パス）から venv の python と `launch.py` を導く
     /// 補助コンストラクタ。`trainer_dir` の発見は CLI の `stages::train` が
-    /// 環境変数で暫定に行う（#136。配布形態は未確定。issue #178 実装計画 3.1）。
+    /// 環境変数で暫定に行う（配布形態は未確定）。
     pub fn from_trainer_dir(trainer_dir: &Path) -> Result<Self, TrainProcessError> {
         if !trainer_dir.is_absolute() {
             return Err(TrainProcessError::InvalidLauncher {
@@ -300,10 +179,9 @@ impl WorkerLauncher {
 /// 「どの `request` に対応する上限か」を保持しない）ため、[`run_train`] へ
 /// 渡す `request` と `limits` の対応は呼び出し元の責務になる。誤って
 /// 別リクエスト（長い `time_limit_seconds`）から作った `RunLimits` を
-/// 短い `request` に渡すと、外側の壁時計上限を実質的に緩めてしまいうる
-/// （codex/review 指摘 P0。issue #178 PR #233 レビュー）。[`run_train`] は
-/// 呼び出し時に `limits.wall_timeout()` が `RunLimits::for_request(request)`
-/// の値を超えないことを検証し、超える場合は
+/// 短い `request` に渡すと、外側の壁時計上限を実質的に緩めてしまいうる。
+/// [`run_train`] は呼び出し時に `limits.wall_timeout()` が
+/// `RunLimits::for_request(request)` の値を超えないことを検証し、超える場合は
 /// [`TrainProcessError::InvalidRunLimits`] を返す（fail-closed）。
 #[derive(Debug, Clone, Copy)]
 pub struct RunLimits {
@@ -363,7 +241,7 @@ impl RunLimits {
 }
 
 /// `job_dir/request.json` を新規作成し、成功・失敗・タイムアウトの全経路で
-/// 削除する Drop ガード（issue #178 実装計画 3.2）。
+/// 削除する Drop ガード。
 ///
 /// 削除失敗はエラーにしない（学習結果を失わせないための方針をコメントで
 /// 明示する。`.claude/rules/code-comment-style.md`「非自明な前提・副作用」）。
@@ -420,8 +298,7 @@ fn write_request_file(
         .map_err(|e| TrainProcessError::RequestWrite { kind: e.kind() })?;
     // `create_new` の成功直後（`write_all`／`sync_all` より前）にガードを
     // 確立する。書き込み・同期の失敗時にも作成済みファイルを必ず削除し、
-    // 残置による次回同一 `job_dir` での `AlreadyExists` 衝突を防ぐ
-    // （codex/Cursor Bugbot 指摘。issue #178 PR #233 レビュー）。
+    // 残置による次回同一 `job_dir` での `AlreadyExists` 衝突を防ぐ。
     let guard = RequestFileGuard { path };
     file.write_all(&bytes)
         .map_err(|e| TrainProcessError::RequestWrite { kind: e.kind() })?;
@@ -440,9 +317,8 @@ struct DrainedOutput {
     /// `read()` 自体がエラーを返して読み取りを終えたか（EOF による正常終了
     /// ではない）。`true` の場合、`kept` は最後まで読み切れていない可能性が
     /// あり、たまたま有効な結果 JSON に見えても呼び出し元は成功として扱っては
-    /// ならない（codex/review 指摘 P1「パイプ読み取りエラーを EOF として
-    /// 扱う」。issue #178 PR #233 レビュー。REQ-39「資源の上限」・エラー
-    /// ハンドリングの基準）。
+    /// ならない（パイプ読み取りエラーを EOF として扱わない。REQ-39「資源の上限」・
+    /// エラーハンドリングの基準）。
     read_error: bool,
 }
 
@@ -452,14 +328,11 @@ struct DrainedOutput {
 /// 理由）。別スレッドで実行する想定（[`spawn_reader`]）。
 ///
 /// `read()` のエラーは EOF（`Ok(0)`）と区別し、`DrainedOutput::read_error` へ
-/// 記録する（`kept` を最後まで読み切れなかった可能性があるため。codex/review
-/// 指摘 P1。issue #178 PR #233 レビュー）。ただし `ErrorKind::Interrupted`
-/// （`EINTR`。シグナル配送等で発生しうる retryable なエラー）は読み取り
-/// 未完了の証拠にならないため打ち切らず、同じ `read()` をやり直す（Cursor
-/// Bugbot 指摘 Medium「Pipe reads fail on interrupt」。issue #178 PR #233
-/// レビュー: 修正前は `EINTR` も他の `read()` エラーと同列に扱い、ワーカーが
-/// 実際には正常終了していても `StdoutIncomplete`／`StderrIncomplete` に
-/// 分類してしまっていた）。
+/// 記録する（`kept` を最後まで読み切れなかった可能性があるため）。ただし
+/// `ErrorKind::Interrupted`（`EINTR`。シグナル配送等で発生しうる retryable な
+/// エラー）は読み取り未完了の証拠にならないため打ち切らず、同じ `read()` を
+/// やり直す（ワーカーが正常終了していても `StdoutIncomplete`／`StderrIncomplete`
+/// に分類しないため）。
 #[cfg(unix)]
 fn drain_capped<R: Read>(mut reader: R, cap: usize) -> DrainedOutput {
     let mut kept = Vec::new();
@@ -572,9 +445,8 @@ where
 /// `Debug` は手書きする（`#[derive(Debug)]` を使わない）: `worker_stderr` の
 /// バイト列と、失敗時は `outcome` 内の `message`（[`crate::result::WorkerFailure::message`]）
 /// が学習データ由来の内容を含みうるため、呼び出し元が本型をそのまま
-/// デバッグログへ出すだけでデータが記録されてしまう（codex/review 指摘 P0
-/// 「TrainRun の Debug 表示でワーカー出力が漏れる」。issue #178 PR #233
-/// レビュー。`.claude/rules/security.md`「秘密情報の混入防止」）。
+/// デバッグログへ出すだけでデータが記録されてしまう
+/// （`.claude/rules/security.md`「秘密情報の混入防止」）。
 pub struct TrainRun {
     outcome: TrainOutcome,
     exit_code: ExitCode,
@@ -994,14 +866,14 @@ enum CancelStep {
     /// `kill()` の送出に失敗し、直後の `try_wait()` でも終了を確認できなかった
     /// （子はまだ生きている可能性がある）。`Child` を drop しても子は止まらない
     /// ため、呼び出し元は監視を続け、壁時計の上限で改めて回収する
-    /// （codex/review 指摘 P0。REQ-39「資源の上限」）。壁時計の期限で kill 後の
+    /// （REQ-39「資源の上限」）。壁時計の期限で kill 後の
     /// 回収待ちを打ち切った場合も同じ扱いで、`WallTimeout` として回収する。
     StillRunning,
     /// kill 後の回収待ちが壁時計の期限に達して打ち切られた（または期限後に
     /// 回収を試みた）。`WallTimeout { child_reaped }` として返す。回収の成否は
     /// `child_reaped` で示す。回収失敗は経路を問わず
     /// `WallTimeout`（limit_exceeded）へ写し、runtime_error にしない
-    /// （Cursor Bugbot 指摘 Medium。REQ-21・REQ-39）。
+    /// （REQ-21・REQ-39）。
     WallDeadline { child_reaped: bool },
 }
 
@@ -1020,7 +892,7 @@ struct Reaped {
 
 /// キャンセル結末の分類。キャンセルと壁時計期限の優先規則を持つ**唯一**の
 /// 関数で、すべてのキャンセル経路が回収結果をここへ渡す（経路ごとに分岐を
-/// 散らさない。codex/review 指摘 P1。REQ-34・REQ-39）。
+/// 散らさない。REQ-34・REQ-39）。
 ///
 /// 規則は「子の回収を観測した時刻が壁時計の期限より前か後か」だけで決める。
 /// - 回収を確認できなかった: `WallDeadline { child_reaped: false }`
@@ -1196,7 +1068,7 @@ fn wall_timeout_error(limits: &RunLimits, child_reaped: bool) -> TrainProcessErr
 
 /// キャンセルを採用するか。壁時計の期限（`deadline`）より前に観測した
 /// キャンセルだけを採用し、期限後は `WallTimeout` の分類を優先する
-/// （codex/review 指摘 P1。REQ-34・REQ-39）。
+/// （REQ-34・REQ-39）。
 #[cfg(unix)]
 fn cancel_applies(now: Instant, deadline: Instant, cancel: &CancelToken) -> bool {
     now < deadline && cancel.is_cancelled()
@@ -1244,7 +1116,7 @@ fn ensure_reaped<C: ChildControl>(
 ) -> Option<Reaped> {
     // `kill_delivered` は単調（一度 true になったら戻さない）。再試行の kill が
     // 「既に終了」で失敗しても、それ以前に成功した kill の記録を消さない
-    // （codex/review 指摘 P1・Cursor Bugbot 指摘。REQ-34）。
+    // （REQ-34）。
     loop {
         *kill_delivered |= child.kill().is_ok();
         if let Ok(Some(status)) = child.try_wait() {
@@ -1294,8 +1166,7 @@ const SIGKILL: i32 = 9;
 /// `SIGKILL` 送出後、直接の子プロセスの終了待ちあたりの上限（REQ-39
 /// 「資源の上限」）。`SIGKILL` は通常即座に効くため、この上限に達するのは
 /// 割り込み不可能な OS 側の待ち（D state）等の極めて稀なケースに限られる
-/// （Cursor Bugbot 指摘 Medium「Timeout wait can block forever」。issue
-/// #178 PR #233 レビュー。[`wait_after_kill_until`] 参照）。
+/// （[`wait_after_kill_until`] 参照）。
 #[cfg(unix)]
 const KILL_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -1303,11 +1174,9 @@ const KILL_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 ///
 /// `try_wait()` 自体が `ErrorKind::Interrupted`（`EINTR`。シグナル配送等で
 /// 発生しうる retryable なエラー）を返した場合は打ち切らず再試行する
-/// （[`drain_capped`] の `EINTR` 扱いと同じ理由。Cursor Bugbot 指摘 Medium
-/// 「Pipe reads fail on interrupt」と同種の欠陥が [`wait_after_kill_until`] にも
-/// あった：修正前は `EINTR` を他の `try_wait()` エラーと同列に扱い、
-/// `SIGKILL` 送出後で実際にはまだ生きているだけのプロセスを、回収に失敗した
-/// ものとして即座にエラー化していた。issue #178 PR #233 レビュー）。
+/// （[`drain_capped`] の `EINTR` 扱いと同じ理由。`SIGKILL` 送出後で
+/// まだ生きているだけのプロセスを、回収に失敗したものとして即座にエラー化しない
+/// ため）。
 ///
 /// 戻り値: `Ok(Some(status))` は終了を確認できた、`Ok(None)` は `deadline`
 /// まで待っても終了しなかった（呼び出し元は上限超過として扱う）、
@@ -1345,8 +1214,7 @@ fn bounded_deadline(now: Instant, wall_deadline: Instant) -> Instant {
 
 /// kill（`SIGKILL` 送出）の直後に呼び、終了を `deadline` までポーリングして
 /// 待つ。素朴な `wait()` は D state 等で無期限にブロックしうるため上限つきに
-/// する（Cursor Bugbot 指摘 Medium「Timeout wait can block forever」。issue
-/// #178 PR #233 レビュー。REQ-39「資源の上限」）。回収できれば `Some(status)`、
+/// する（REQ-39「資源の上限」）。回収できれば `Some(status)`、
 /// 期限に達した・`try_wait()` が失敗した場合は `None`（呼び出し元は
 /// [`ensure_reaped`] で再試行し、回収を主張しない）。子孫の掃除は学習ワーカー
 /// 側の lifeline に委ねる（モジュール doc 参照）。
@@ -1368,7 +1236,7 @@ fn classify_process_exit_status(status: ExitStatus) -> Result<ExitCode, TrainPro
 
 /// 標準出力（信頼しない外部入力）を検証済みの [`TrainOutcome`] へ解析し、
 /// その結果が示す終了コードと、子プロセスの実終了コード（`process_exit`）
-/// が一致することを確認する（issue #178 実装計画 3.6・表の 6〜8 行目）。
+/// が一致することを確認する。
 #[cfg(unix)]
 fn classify_exit(
     process_exit: ExitCode,
@@ -1388,7 +1256,7 @@ fn classify_exit(
 
 /// unix 以外（windows 等）では [`TrainProcessError::UnsupportedPlatform`]
 /// を返す（fail-closed。モジュール doc「windows（対象外・fail-closed）」
-/// 参照。issue #178 PR #233 レビュー再指摘 P0）。子プロセスは一切起動せず、
+/// 参照）。子プロセスは一切起動せず、
 /// `job_dir` への書き込みも行わない。
 #[cfg(not(unix))]
 pub fn run_train(
@@ -1404,7 +1272,7 @@ pub fn run_train(
 /// そうでなければ [`TrainProcessError::UnsupportedPlatform`] を返す（fail-closed）。
 /// 起動前キャンセルを未対応プラットフォームより優先し、unix 版と同じ結果に
 /// そろえる（`Start` 直後にキャンセルが届いても戻り値とジョブ状態が OS に
-/// よらず一致する。codex/review 指摘 P1。REQ-34）。
+/// よらず一致する。REQ-34）。
 #[cfg(not(unix))]
 pub fn run_train_cancellable(
     _launcher: &WorkerLauncher,
@@ -1420,8 +1288,7 @@ pub fn run_train_cancellable(
 }
 
 /// [`run_train`] を [`CandidateRunner`]（[`crate::search::run_search`] が候補を
-/// 実行する接合点）として使うアダプター（REQ-18・REQ-34・REQ-39。issue #84
-/// PR #238・選択肢 2）。
+/// 実行する接合点）として使うアダプター（REQ-18・REQ-34・REQ-39）。
 ///
 /// 各候補を、その `request.time_limit_seconds()` に基づく既定の壁時計締め切り
 /// （[`RunLimits::for_request`]）で子プロセス実行する。リクエストが
@@ -1484,8 +1351,7 @@ enum WaitOutcome {
     /// 締め切り内に終了を観測できた。
     Exited(ExitStatus),
     /// 終了はしていたが、観測できた時刻が既に締め切りを過ぎていた
-    /// （codex 指摘 P1「try_wait() の Ok(Some(status)) を締め切り判定より
-    /// 先に受理するため、期限超過後に終了したプロセスを成功扱いしうる」）。
+    /// （期限超過後に終了したプロセスを成功扱いしないため）。
     /// `try_wait()` は既に `waitpid` 相当で子を回収済みのため、この時点で
     /// pid を再利用した無関係なプロセスが存在しうる。以後 `Child::kill()`
     /// を呼んではならない。
@@ -1497,7 +1363,7 @@ enum WaitOutcome {
 /// `observed_at`（`try_wait()` が `Ok(Some(status))` を返した時点の時刻）が
 /// `deadline` より前かどうかを判定する。[`run_train`] のポーリングループ
 /// から純粋関数として切り出し、実プロセスを使わずに単体テストできるように
-/// する（issue #178 PR #233 レビュー）。
+/// する。
 #[cfg(unix)]
 fn observed_within_deadline(observed_at: Instant, deadline: Instant) -> bool {
     observed_at < deadline
@@ -1505,7 +1371,7 @@ fn observed_within_deadline(observed_at: Instant, deadline: Instant) -> bool {
 
 /// 学習ワーカーを子プロセスとして起動し、壁時計タイムアウトと出力の読み
 /// 取り上限を掛けたうえで、検証済みの結果 [`TrainRun`] を得る（REQ-21・
-/// REQ-34・REQ-39。issue #178 の公開入口）。
+/// REQ-34・REQ-39）。公開入口。
 ///
 /// 手順: (1) `job_dir/request.json` を新規作成 → (2) supervisor を固定
 /// argv・`env_clear()`＋許可リストの環境・`current_dir(job_dir)` で起動
@@ -1530,8 +1396,7 @@ pub fn run_train_cancellable(
     // 対応関係を強制できない。検証なしに `limits.wall_timeout()` を採用すると、
     // 短い `time_limit_seconds` の `request` に、別の（長い）リクエストから
     // 作った `RunLimits` を渡すことで外側の壁時計上限を実質的に緩められて
-    // しまう（codex/review 指摘 P0「別のリクエスト用 RunLimits で壁時計上限を
-    // 緩められる」。issue #178 PR #233 レビュー。REQ-39「資源の上限」）。
+    // しまう（REQ-39「資源の上限」）。
     // `RunLimits::for_request(request)` から導かれる上限を超える `limits` は
     // 拒否する（`RunLimits::with_wall_timeout` が保証する「締める方向だけ」の
     // 不変条件を、`request` との対応についても同様に守る）。
@@ -1539,7 +1404,7 @@ pub fn run_train_cancellable(
         return Err(TrainProcessError::InvalidRunLimits);
     }
     // 起動前にキャンセル済みなら、子プロセスも `request.json` も作らずに
-    // 返す（`Queued` のまま取り消されたジョブ。REQ-34・#144）。
+    // 返す（`Queued` のまま取り消されたジョブ。REQ-34）。
     if cancel.is_cancelled() {
         return Ok(TrainRunEnd::Cancelled(CancelledRun::before_start()));
     }
@@ -1566,13 +1431,13 @@ pub fn run_train_cancellable(
 
     // 最初の確認から `write_request_file`・環境構築を経る間にキャンセルが
     // 要求された場合も、子プロセスを起動しない。`guard` は return で drop され
-    // `request.json` が削除される（REQ-34・#144。codex/review 指摘 P1）。
+    // `request.json` が削除される（REQ-34）。
     // 本確認以降の要求は、起動後の監視ループが子の kill として処理する。
     if cancel.is_cancelled() {
         return Ok(TrainRunEnd::Cancelled(CancelledRun::before_start()));
     }
     // 残置観測の同一性確認用に、起動前の root・親ディレクトリの実体を記録する
-    // （REQ-34・#145）。
+    // （REQ-34）。
     let anchor = OutDirAnchor::capture(request);
     let mut child = command
         .spawn()
@@ -1612,10 +1477,10 @@ pub fn run_train_cancellable(
     if let Some(rx) = stdout_rx.as_ref() {
         // キャンセルは各刻みで確認する。`StillRunning`（kill 送出失敗で停止を
         // 確認できない）の場合も待ちを一括せず、次の刻みで kill を再試行する
-        // （codex/review 指摘 P1。REQ-34・REQ-39）。壁時計の上限は緩めない。
+        // （REQ-34・REQ-39）。壁時計の上限は緩めない。
         let first = loop {
             // 壁時計の期限後に観測したキャンセルは採用しない（期限超過を
-            // `Cancelled` で隠さない。codex/review 指摘 P1。REQ-39）。
+            // `Cancelled` で隠さない。REQ-39）。
             if pre_exited.is_none() && cancel_applies(Instant::now(), deadline, cancel) {
                 match cancel_child(
                     &mut child,
@@ -1660,8 +1525,8 @@ pub fn run_train_cancellable(
     // 直接の子（supervisor）が実際に終了するのを、残りの壁時計予算だけ
     // `try_wait()` でポーリングする。`Ok(Some(status))` の観測が締め切り後
     // になった場合は `WaitOutcome::LateExit` として区別し、既に reap 済みの
-    // pid（再利用されうる）へ `Child::kill()` を送らない（codex 指摘 P1。
-    // モジュール doc「完了検知・タイムアウト時の回収順序」参照）。
+    // pid（再利用されうる）へ `Child::kill()` を送らない
+    // （モジュール doc「完了検知・タイムアウト時の回収順序」参照）。
     let wait_deadline = deadline;
     let outcome = loop {
         if let Some(status) = pre_exited.take() {
@@ -1672,7 +1537,7 @@ pub fn run_train_cancellable(
         }
         // キャンセルは期限内に観測した場合だけ採用する。期限後に観測した
         // キャンセルより壁時計超過（`WallTimeout`）を優先し、超過を
-        // `Cancelled` で隠さない（codex/review 指摘 P1。REQ-39）。
+        // `Cancelled` で隠さない（REQ-39）。
         if cancel_applies(Instant::now(), wait_deadline, cancel) {
             match cancel_child(
                 &mut child,
@@ -1729,12 +1594,11 @@ pub fn run_train_cancellable(
             Err(e) => {
                 // `try_wait()` 自体のエラー（`EINTR` 以外。到達は稀）で
                 // 即座に返すと `child` が drop され、実際にはまだ生きている
-                // 子プロセスを kill／wait せず放置してゾンビ化させる
-                // （Cursor Bugbot 指摘「Child leaked on wait error」）。
+                // 子プロセスを kill／wait せず放置してゾンビ化させる。
                 // エラーを返す前に必ず回収を試みる。
                 // 回収を確認できるまで `Child` を手放さず、壁時計の期限まで
                 // kill と回収を再試行する。確認できなければ
-                // `WallTimeout { child_reaped: false }`（codex/review 指摘 P0。REQ-39）。
+                // `WallTimeout { child_reaped: false }`（REQ-39）。
                 return match ensure_reaped(&mut child, wait_deadline, KILL_WAIT_TIMEOUT, &mut false)
                 {
                     // 回収を観測したのが期限以後なら壁時計超過（キャンセルと
@@ -1790,13 +1654,12 @@ pub fn run_train_cancellable(
 }
 
 /// `SIGKILL` フォールバックの `Cancelled` に `out_dir` の読み取り専用の観測結果を
-/// 付ける（削除はしない。REQ-34・#145）。
+/// 付ける（削除はしない。REQ-34）。
 ///
 /// 「公開されている ⇔ 成功報告」の契約を守るため、公開済みの可能性がある
 /// （[`OutDirResidue::NonEmpty`]）か公開状態を判定できない（[`OutDirResidue::Unknown`]）
 /// 場合は `Cancelled` と断定せず [`TrainProcessError::CancelOutcomeUnconfirmed`] で返す
-/// （成功応答を受け取る前に強制停止したため成功とも言えない。fail-closed。
-/// codex/review 指摘 P1）。
+/// （成功応答を受け取る前に強制停止したため成功とも言えない。fail-closed）。
 #[cfg(unix)]
 fn forced_kill_run(
     run: CancelledRun,
@@ -1886,7 +1749,7 @@ fn conclude_run(
         Ok(run) if is_cleanup_incomplete(&run) => unconfirmed(),
         // supervisor が返したキャンセル応答以外のエラー結果（`invalid_request` 等の
         // 入力エラーを含む）は隠さず、そのまま呼び出し元へ返す（キャンセル要求後に
-        // 検証が先に失敗した場合の入力エラーを保持する。codex/review 指摘 P1）。
+        // 検証が先に失敗した場合の入力エラーを保持する）。
         Ok(run) => Ok(TrainRunEnd::Completed(run)),
         Err(e @ TrainProcessError::WallTimeout { .. }) => Err(e),
         Err(_) if cancel_signalled => unconfirmed(),
@@ -1958,9 +1821,7 @@ fn finish_run(input: FinishInput<'_>) -> Result<TrainRun, TrainProcessError> {
     };
     // `recv_timeout` が期限内に値を返した（EOF に達した）場合でも、
     // `DrainedOutput::read_error`（`read()` 自体のエラーで打ち切られ、
-    // `kept` を最後まで読み切れていない可能性がある。codex/review 指摘 P1
-    // 「パイプ読み取りエラーを EOF として扱う」。issue #178 PR #233
-    // レビュー）は読み取り未完了として扱う。たまたま `kept` が有効な結果
+    // `kept` を最後まで読み切れていない可能性がある）は読み取り未完了として扱う。たまたま `kept` が有効な結果
     // JSON に見えても、読み切れていない出力を成功として受理しない
     // （fail-closed。REQ-39「資源の上限」）。
     if stdout_drain.read_error {
@@ -1969,23 +1830,20 @@ fn finish_run(input: FinishInput<'_>) -> Result<TrainRun, TrainProcessError> {
 
     // supervisor は既に正常終了しているため、標準エラー出力は速やかに
     // EOF へ達するはずである。念のため短い上限（[`READER_DRAIN_TIMEOUT`]）を
-    // 掛ける（issue #178 実装計画 3.5）。ただし壁時計の残り予算を無視して
-    // 独自に最大 `READER_DRAIN_TIMEOUT`（5 秒）待ってしまうと、子孫が
-    // stderr を開いたままの場合に締め切りを超過してから `StderrIncomplete`
-    // （runtime_error=70）を返してしまい、本来返すべき上限超過
-    // （`WallTimeout`・limit_exceeded=20）を誤分類する（issue #178 PR #233
-    // レビュー再々指摘 P1）。待つ時間は「残りの壁時計予算」と
-    // `READER_DRAIN_TIMEOUT` の短い方にし、締め切りを過ぎてもなお読み
-    // 切れなかった場合は `WallTimeout` として分類する。締め切り前に
-    // `READER_DRAIN_TIMEOUT` だけが尽きた場合は、従来どおり
-    // `StderrIncomplete` とする。
+    // 掛ける。ただし壁時計の残り予算を無視して独自に最大 `READER_DRAIN_TIMEOUT`
+    // （5 秒）待ってしまうと、子孫が stderr を開いたままの場合に締め切りを超過してから
+    // `StderrIncomplete`（runtime_error=70）を返してしまい、本来返すべき上限超過
+    // （`WallTimeout`・limit_exceeded=20）を誤分類する。待つ時間は「残りの壁時計予算」と
+    // `READER_DRAIN_TIMEOUT` の短い方にし、締め切りを過ぎてもなお読み切れなかった場合は
+    // `WallTimeout` として分類する。締め切り前に `READER_DRAIN_TIMEOUT` だけが
+    // 尽きた場合は `StderrIncomplete` とする。
     let stderr_wait_budget = deadline
         .saturating_duration_since(Instant::now())
         .min(READER_DRAIN_TIMEOUT);
     // 直接の子は既に終了・回収済みで、キャンセルで止めるものが無い。この時点
     // 以降にキャンセルが要求されても結果の分類を完了して `Completed` を返す
-    // （codex/review 指摘 P1・Bugbot High。正常終了したジョブを `Cancelled` と
-    // 記録しない。`Cancelling` → `Completed` は有効遷移。REQ-34・#144）。
+    // （正常終了したジョブを `Cancelled` と記録しない。`Cancelling` → `Completed` は
+    // 有効遷移。REQ-34）。
     let stderr_wait_deadline = Instant::now() + stderr_wait_budget;
     let stderr_drain = match stderr_rx {
         Some(rx) => loop {
@@ -3220,7 +3078,7 @@ mod tests {
         .expect("valid request params")
     }
 
-    /// REQ-39・issue #178 オーナー確認事項 1: 既定の外側締め切りは
+    /// REQ-39: 既定の外側締め切りは
     /// `time_limit_seconds + SUPERVISOR_SHUTDOWN_GRACE_SECONDS`（具体値）。
     #[test]
     fn req39_for_request_adds_shutdown_grace_to_time_limit() {
@@ -3273,7 +3131,7 @@ mod tests {
         assert_eq!(tightened.wall_timeout(), Duration::from_millis(500));
     }
 
-    /// REQ-39・issue #178 レビュー指摘: `config` が巨大なリクエストは
+    /// REQ-39: `config` が巨大なリクエストは
     /// `write_request_file`（`run_train` 内部）が `TrainRequestError::TooLarge`
     /// を `TrainProcessError::Request` として伝播し、`exit_code()` は
     /// `LimitExceeded`（20）になる（`RequestWrite`〔`RuntimeError`〕へ
@@ -3412,8 +3270,7 @@ mod tests {
         assert_eq!(outcome.exit_code(), ExitCode::InvalidInput);
     }
 
-    /// REQ-39・issue #178 PR #233 レビュー再指摘 P0「Windows で正常終了後の
-    /// 孤児ワーカーを停止できない」: unix 以外では `run_train` が子プロセス
+    /// REQ-39: unix 以外では `run_train` が子プロセス
     /// を一切起動せず `UnsupportedPlatform`（`RuntimeError`＝70）を返す
     /// （fail-closed）。
     #[cfg(not(unix))]
@@ -3455,9 +3312,8 @@ mod tests {
         );
     }
 
-    /// issue #178 PR #233 レビュー P1「try_wait() の Ok(Some(status)) を
-    /// 締め切り判定より先に受理するため、期限超過後に終了したプロセスを
-    /// 成功扱いしうる」: 観測時刻が締め切りより前なら受理してよいが、
+    /// `try_wait()` の `Ok(Some(status))` を締め切り判定より先に受理して、
+    /// 期限超過後に終了したプロセスを成功扱いしない: 観測時刻が締め切りより前なら受理してよいが、
     /// 締め切りちょうど・締め切り後は受理してはならない（`WaitOutcome::
     /// LateExit` として扱う）。
     #[cfg(unix)]
