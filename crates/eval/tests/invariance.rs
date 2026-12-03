@@ -1,34 +1,22 @@
-//! モデルパッケージの評価前後ハッシュ比較の結合テスト（REQ-27「評価の独立性」・
-//! TASK-27.1-1・issue #69）。
+//! モデルパッケージの評価前後ハッシュ比較の結合テスト（REQ-27「評価の独立性」・TASK-27.1-1。PoC-9 `InvarianceTest` の移植）。
 //!
-//! 出典: PoC-9 `InvarianceTest`（`docs/spec/03-poc/evaluation-contract/`）の
-//! 「モデルパッケージ側」を移植する（`docs/spec` は読み込まず、手順の再現のみを
-//! 行う。`.claude/rules/spec-reference.md` のビルド独立方針）。
-//!
+//! 出典: `InvarianceTest`（PoC-9。`docs/spec/03-poc/evaluation-contract/`）の「モデルパッケージ側」を移植する
+//! （`docs/spec` は読み込まず、手順の再現のみを行う。`.claude/rules/spec-reference.md` のビルド独立方針）。
 //! 証拠の種別: テストハーネス（合成データによる結合テスト）。実機ではない。
 //!
-//! `req27_evaluate_with_invariance_reports_*_removed_by_evaluation_step`
-//! 系（削除系）は、評価クロージャの実行中に構成要素ファイルそのものを
-//! 削除することで、評価後の取得が NotFound を [`ComponentChange::Removed`]
-//! として報告することを確かめる（issue #226。TASK-27.1-1 の PR #214
-//! レビューで挙がった P2 指摘への対応）。
+//! `req27_evaluate_with_invariance_reports_*_removed_by_evaluation_step` 系（削除系）は、評価クロージャの
+//! 実行中に構成要素ファイルそのものを削除することで、評価後の取得が NotFound を
+//! [`ComponentChange::Removed`] として報告することを確かめる（TASK-27.1-1）。
 //!
 //! # 本ファイルの 2 種類のテスト
 //!
-//! 1. **[`fandhe_edge_eval::invariance::evaluate_with_invariance`] を使う結合
-//!    テスト**（`evaluate_with_invariance_*`）: CLI の `evaluate` 工程（将来）が
-//!    実際に使う想定の経路。評価前後のスナップショット取得は API 自身が
-//!    ディスクから行うため、評価クロージャの内側でファイルを実際に書き換える
-//!    ことで「評価処理そのものによるモデル改変」を模擬でき、API がそれを
-//!    fail-closed で検出することを確かめられる（issue #214 の codex/review
-//!    指摘への対応: 旧バージョンは評価クロージャの外側〔テスト自身〕が
-//!    上書きしていたため、比較器〔`verify_unchanged`〕単体の動作しか
-//!    確認できていなかった）
-//! 2. **[`ModelPackageBytes`] / [`ModelPackageSnapshot`] を直接使う比較器の
-//!    テスト**（`comparator_*`）: 前後のバイト列が与えられたときに
-//!    `verify_unchanged` が正しく差分を検出することだけを確かめる、より
-//!    低レベルなテスト。**評価経路には結合していない**ことを明示するため、
-//!    テスト名に `comparator_` を付けている
+//! 1. **[`fandhe_edge_eval::invariance::evaluate_with_invariance`] を使う結合テスト**
+//!    （`evaluate_with_invariance_*`）: CLI の `evaluate` 工程が実際に使う経路。評価前後のスナップショット
+//!    取得は API 自身がディスクから行うため、評価クロージャの内側でファイルを実際に書き換えて「評価処理
+//!    そのものによるモデル改変」を模擬し、API が fail-closed で検出することを確かめる
+//! 2. **[`ModelPackageBytes`] / [`ModelPackageSnapshot`] を直接使う比較器のテスト**（`comparator_*`）:
+//!    前後のバイト列が与えられたときに `verify_unchanged` が差分を検出することだけを確かめる低レベルな
+//!    テスト。**評価経路には結合していない**ことを明示するため、テスト名に `comparator_` を付けている
 
 use fandhe_edge_core::hash::Sha256Digest;
 use fandhe_edge_eval::invariance::{
@@ -73,7 +61,7 @@ fn golds() -> Vec<&'static str> {
 /// [`ModelPackagePaths`] からさらに読み込む点が実運用の評価器（CLI の
 /// `evaluate` 工程）の経路と同じで、固定値を返すだけのスタブでは検出できない
 /// 「評価処理自体がモデルパッケージを書き換える回帰」をこのテストで
-/// 検出できるようにする（issue #214 の codex/review 指摘への対応）。
+/// 検出できるようにする。
 fn predict_using_package(paths: &ModelPackagePaths<'_>) -> Vec<Outcome> {
     let weights = fs::read(paths.weights).expect("重みファイルの読み込みに失敗しないはず");
     let majority_label = if weights.ends_with(b"-v1") { "A" } else { "B" };
@@ -110,10 +98,9 @@ impl Drop for TempDirGuard {
 ///
 /// プロセス ID と固定文字列だけを名前に使うと、PID の再利用や同一プロセス内
 /// での並行テスト実行時に既存ディレクトリと衝突しうる
-/// （`create_dir_all` は既存ディレクトリも受け入れてしまうため検出できない。
-/// codex/review 指摘。PRRT_kwDOUq-SxM6mhunp）。ここではナノ秒精度の
-/// タイムスタンプと試行回数を名前へ加え、`fs::create_dir`（`create_dir_all`
-/// と異なり既存ディレクトリではエラーを返す排他的な作成）が
+/// （`create_dir_all` は既存ディレクトリも受け入れてしまうため検出できない）。
+/// ここではナノ秒精度のタイムスタンプと試行回数を名前へ加え、`fs::create_dir`
+/// （`create_dir_all` と異なり既存ディレクトリではエラーを返す排他的な作成）が
 /// `AlreadyExists` を返した場合だけ名前を変えて再試行することで、
 /// 名前の衝突を検出できる形にする（外部 crate〔tempfile 等〕は追加しない）。
 fn make_unique_temp_dir(label: &str) -> PathBuf {
@@ -216,9 +203,8 @@ fn req27_evaluate_with_invariance_normal_path_returns_metrics() {
 
 /// 評価クロージャの内側で `component` に対応するファイルを実際に書き換えた
 /// 場合に、`evaluate_with_invariance` が `Changed` として検出し、評価結果を
-/// 返さないことを確かめる（REQ-27。issue #214 の codex/review 指摘への対応:
-/// 改変は評価クロージャの内側〔評価処理そのもの〕で起こし、テスト自身が
-/// 評価の外側で上書きしない）。
+/// 返さないことを確かめる（REQ-27。改変は評価クロージャの内側〔評価処理
+/// そのもの〕で起こし、テスト自身が評価の外側で上書きしない）。
 fn assert_evaluation_path_tampering_detected(
     component: ModelComponent,
     tampered_bytes: &'static [u8],
@@ -559,7 +545,7 @@ fn req27_predict_using_package_reflects_weights_content() {
     // ことを確かめる。これにより、`evaluate_with_invariance_*` 系のテストで
     // 評価クロージャに渡す評価経路が、モデルパッケージへ実質的に結合した
     // 経路であることを示す（固定値を返すだけの評価経路では検出できない
-    // 回帰の対比。codex/review 指摘。PRRT_kwDOUq-SxM6mhunl）。
+    // 回帰の対比）。
     let fixture = PackageFixture::new("predict-reflects-weights");
     let paths = fixture.paths();
     let original_outcomes = predict_using_package(&paths);

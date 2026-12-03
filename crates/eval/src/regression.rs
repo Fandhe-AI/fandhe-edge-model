@@ -1,82 +1,22 @@
 //! 旧モデルとの比較による回帰件数の算出（正常系）。
 //!
-//! 作り直し後のモデルを同じ評価データで旧モデルと比較し、「正解→不正解
-//! （回帰）」「不正解→正解（改善）」の件数を報告する（REQ-26 正常系・
-//! TASK-26.1-1・issue #100）。将来 CLI の `evaluate` 工程（REQ-33）・
-//! 作り直し判定（[`crate::significance`] と対になる `RebuildDecision` 接続・
-//! TASK-20.1）から呼ばれる想定で、本 issue では回帰件数の算出のみを担う。
+//! 同じ評価データで作り直し後のモデルを旧モデルと比較し、「正解→不正解（回帰）」「不正解→正解（改善）」の件数を報告する
+//! （REQ-26 正常系・TASK-26.1-1）。CLI の `evaluate` 工程（REQ-33）から呼ばれる。作り直し判定（TASK-20.1。親 #99）への接続は範囲外。
+//! 移植元は PoC-19 `exp_rebuild.py` の `b`/`c` 集計で、ペアブートストラップ CI は移植せず Wilson 95% CI を採用する（`.claude/rules/evaluation-contract.md`「有意性・指標」）。
 //!
-//! 移植元は PoC-19（`03-poc/model-lifecycle/scripts/exp_rebuild.py` の
-//! `paired_bootstrap_ci` 内の `b`/`c` 集計）。ただし PoC のペアブートストラップ
-//! CI は移植しない。信頼区間の付与は Wilson 95% CI を採用する
-//! （`.claude/rules/evaluation-contract.md`「有意性・指標」・
-//! TASK-26.1-2・issue #101）。
+//! # 信頼区間（TASK-26.1-2。PoC-19 の区間は移植しない）・方向の対応
 //!
-//! # 信頼区間（TASK-26.1-2・issue #101）
+//! [`RegressionCounts::correct_to_incorrect_ci95`]・[`RegressionCounts::incorrect_to_correct_ci95`]（TASK-26.1-2）は遷移件数を総件数 `n` で割った率の
+//! Wilson 95% 区間で、z は常に [`crate::wilson::WILSON_Z_95`]（任意の z は受け取らない）。[`crate::mcnemar::paired_counts`] へは
+//! `candidate_correct = 新`・`baseline_correct = 旧` で渡し、`b_candidate_only` = **不正解→正解（改善）**、`c_baseline_only` =
+//! **正解→不正解（回帰）**（PoC-19 の `b_correct_to_incorrect` とは b/c が逆）。
 //!
-//! [`RegressionCounts::correct_to_incorrect_ci95`]・
-//! [`RegressionCounts::incorrect_to_correct_ci95`] は、それぞれの遷移件数を
-//! 比較対象の総件数 `n` で割った率（`correct_to_incorrect / n`・
-//! `incorrect_to_correct / n`）に対する Wilson 95% 信頼区間を返す。
-//! 評価契約（`.claude/rules/evaluation-contract.md`「有意性・指標」）が
-//! 採用する Wilson を [`crate::wilson`]（TASK-24.1-2・issue #60）から
-//! そのまま再利用し、評価器を層内で再実装しない。
+//! # ラベル集合相違時の前提明記（TASK-26.2。Wilson 区間は TASK-24.1-2）
 //!
-//! PoC-19 の `paired_bootstrap_ci` が出していたのは、正解率の差
-//! （`acc_new - acc_old`）に対する**ペアブートストラップ**信頼区間であり、
-//! 本モジュールが返す「遷移率（正解→不正解・不正解→正解）の Wilson 区間」
-//! とは対象が異なる。ペアブートストラップは移植せず、評価契約の定める
-//! Wilson を採用する。
-//!
-//! z は常に [`crate::wilson::WILSON_Z_95`]（1.96）を使う。任意の z を
-//! 受け取る API は公開しない（評価契約は 95% と定めている）。
-//!
-//! # 方向の対応（取り違え防止）
-//!
-//! [`crate::mcnemar::paired_counts`] を
-//! `paired_counts(candidate_correct = current(新), baseline_correct = previous(旧))`
-//! と呼ぶ。このとき:
-//!
-//! - `b_candidate_only`（新のみ正解） = **不正解→正解（改善）** =
-//!   [`RegressionCounts::incorrect_to_correct`]
-//! - `c_baseline_only`（旧のみ正解） = **正解→不正解（回帰）** =
-//!   [`RegressionCounts::correct_to_incorrect`]
-//!
-//! PoC-19 の `b_correct_to_incorrect`（旧→新で「正解→不正解」を `b` と
-//! 呼んでいた）とは文字（b/c）の対応が逆になる点に注意する。
-//!
-//! # ラベル集合相違時の前提明記（TASK-26.2・issue #102）
-//!
-//! 選択肢の追加・削除・統合で旧・新の `label_order` が異なる場合、回帰件数・
-//! 改善件数は「同じ問題での差分」ではない（PoC-19「main のレビュー」節。
-//! P3 の統合は旧 9 ラベル・新 8 ラベルをそれぞれ自分のラベル空間で採点して
-//! おり、統合後のほうが問題がやさしい。P1・P2 は共通レコードに絞った比較）。
-//! [`regression_report`] は件数（[`RegressionCounts`]）と比較の前提
-//! （[`ComparisonPremise`]）を [`RegressionReport`] にまとめ、前提を落として
-//! 件数だけが独り歩きしないようにする。
-//!
-//! - 相違はエラーにしない（REQ-26 異常系は「明記すること」を求めており、拒否は
-//!   求めていない）。警告付きのレポートとして返す
-//! - 比較はラベルの集合として行い、並び順の違いだけなら同一集合として扱う
-//!   （正誤判定はラベルの並び順に依存しないため）
-//! - 集合差分からは「削除＋追加」と「統合」を区別できず、評価器層は定義ファイル
-//!   の `merges` に依存しないため、統合と断定せず削除側・追加側の差分を返す
-//!
-//! # 対象外（本 issue の範囲外）
-//!
-//! - `merges` 対応表で旧の予測を統合後のラベルへ写して比較する処理
-//!   （PoC-19 でも未実施。未実装）
-//! - どのレコードを比較対象にするかの決定（共通レコードの抽出は呼び出し側）
-//! - 再現性（3 seed の CI 重なり。TASK-26.3）
-//! - TASK-20.1 の作り直し判定（`RebuildDecision`）を受けて作り直し後にのみ
-//!   比較する接続（親 #99 / 後続）
-//! - CLI `evaluate` 工程への配線・JSON 化（cli の `previous_comparison` が担う。#488・#489）
-//!
-//! # 評価契約との関係（REQ-27）
-//!
-//! 入力は `&` 参照でのみ受け取り、書き換えない。推論関数には触れず、
-//! 既に得られている [`Outcome`]（評価済みの予測結果）を受け取るだけ。
-//! ファイル I/O は行わない。
+//! 旧・新の `label_order` が異なると回帰・改善件数は「同じ問題での差分」ではない（PoC-19 の P3 統合は旧 9・新 8 ラベルをそれぞれの空間で
+//! 採点し、統合後のほうがやさしい）。[`regression_report`]（TASK-26.2）は件数と前提（[`ComparisonPremise`]）を [`RegressionReport`] にまとめ、
+//! 相違はエラーにせず警告付きで返す（REQ-26 異常系は「明記」を求める）。比較はラベルの集合として行う。範囲外: `merges` による予測の写像、
+//! 再現性（TASK-26.3）、作り直し判定（TASK-20.1）への接続、CLI の配線・JSON 化（cli の `previous_comparison` が担う）。入力は `&` 参照のみで書き換えない（REQ-27）。
 
 use crate::baseline;
 use crate::mcnemar::{self, McNemarError};
@@ -355,16 +295,11 @@ impl RegressionCounts {
 /// 旧モデル・新モデルそれぞれの行ごとの正誤（bool 列。正解なら `true`）から
 /// [`RegressionCounts`] を求める。
 ///
-/// 各モデル自身のラベル空間で求めた正誤ビットを渡す経路のため、旧・新で
-/// ラベル集合が異なる場合（PoC-19 P3 の統合パターン）もここへ渡せるが、
-/// 本関数はラベル集合の前提を検査しない。旧・新でラベル集合が異なりうる
-/// 呼び出し元は、前提を明記する [`regression_report`]（TASK-26.2）を使う。
-///
-/// 本関数自体は受け取ったスライスをそのまま検査するだけで、追加の
-/// `Vec` を確保しない（2 本の `Vec<bool>` を確保するのは呼び出し元
-/// [`compare_with_previous`] 側）。ただし件数の上限規則は
-/// [`compare_with_previous`] と揃え、検査前に同じ [`MAX_EVAL_RECORDS`]
-/// で拒否する。
+/// 各モデル自身のラベル空間で求めた正誤ビットを渡す経路のため、旧・新でラベル集合が
+/// 異なる場合（PoC-19 P3 の統合パターン）も渡せるが、本関数はラベル集合の前提を検査しない。
+/// 前提を明記する [`regression_report`]（TASK-26.2）を使うこと。追加の `Vec` は確保せず
+/// （2 本の `Vec<bool>` は [`compare_with_previous`] 側）、件数の上限規則は
+/// [`compare_with_previous`] と揃えて検査前に [`MAX_EVAL_RECORDS`] で拒否する。
 ///
 /// # エラー
 ///
@@ -416,14 +351,10 @@ pub fn regression_counts(
 /// 求める（旧・新が同一のラベル集合を持つ場合の record 単位 API。ラベル集合が
 /// 異なる比較は [`regression_report`] を使う）。
 ///
-/// 手順: [`baseline::validate_label_order`] でラベル検証 →（空・上限）
-/// チェック → 各行で gold を検証しつつ [`crate::significance::is_correct`]
-/// （評価器の正誤規則。TASK-24.1-2 と同じ規則）で旧・新の正誤を求める →
-/// [`regression_counts`]。
-///
-/// `labels` の検証規則（空・空 ID・重複・上限超過）は
-/// [`crate::significance::correctness`]・[`crate::baseline::fit_majority`] と
-/// 揃える（Review 前例。TASK-25.1-2・issue #65）。
+/// 手順: [`baseline::validate_label_order`] でラベル検証 →（空・上限）チェック →
+/// 各行で gold を検証しつつ [`crate::significance::is_correct`]（TASK-24.1-2 と同じ
+/// 正誤規則）で旧・新の正誤を求める → [`regression_counts`]。`labels` の検証規則は
+/// [`crate::significance::correctness`]・[`crate::baseline::fit_majority`] と揃える（TASK-25.1-2）。
 ///
 /// # エラー
 ///

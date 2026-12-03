@@ -1,39 +1,23 @@
 //! 正解率・ラベル別指標（適合率・再現率・F1）・Macro-F1・混同行列の算出。
 //!
-//! CLI の `evaluate` 工程（REQ-33）から、データ契約層で検証済みの
-//! gold・推論結果を受け取って呼ばれる想定（本モジュール自体はファイル I/O・
-//! JSON 逆シリアル化を行わず、型付きのメモリ上のスライスだけを受け取る）。
-//! REQ-24（評価器の正しさ）の正常系・TASK-24.1-1・issue #59 に対応する。
+//! CLI の `evaluate` 工程（REQ-33）が、データ契約層で検証済みの gold・推論結果を渡して呼ぶ（REQ-24 正常系・TASK-24.1-1）。
+//! ファイル I/O・JSON 逆シリアル化は行わず、型付きのメモリ上のスライスだけを受け取る。
 //!
 //! # 評価契約との関係
 //!
-//! - 分母が 0 の指標は `Option<f64>` の `None` として返し、0 や 1 で埋めない
-//!   （`.claude/rules/evaluation-contract.md`「有意性・指標」）。平均から
-//!   除いたラベルの列挙は [`MacroF1::excluded_labels`] が担う（REQ-24 異常系・
-//!   TASK-24.2・issue #61）。`None` を JSON の `null` へ写す直列化は本 crate の
-//!   責務ではなく、CLI の `evaluate` 工程（TASK-33.1）が担う（本 crate は
-//!   JSON 逆シリアル化・直列化を行わない方針。モジュール冒頭参照）
-//! - 入力（[`EvalRecord`]）は `&` 参照でのみ受け取り、書き換えない
-//!   （REQ-27: 評価の前後で評価データのハッシュが一致すること）
-//! - F1 は `2*TP / (2*TP + FP + FN)` で定義する（適合率・再現率の調和平均
-//!   ではない）。調和平均で書くと、適合率が未定義（`None`）のラベルの F1 まで
-//!   `None` になり、Macro-F1 の算出から誤って除外されてしまう
-//!   （PoC-9 manifest.md「11. 凍結前の修正」2026-09-23。この誤りにより
-//!   既知解データセットの Macro-F1 が 49/78・0.4 という誤った値になっていた
-//!   経緯がある。本実装ではこの誤りを再現しない）
+//! - 分母が 0 の指標は `Option<f64>` の `None` として返し、0 や 1 で埋めない（`.claude/rules/evaluation-contract.md`「有意性・指標」）。
+//!   平均から除いたラベルは [`MacroF1::excluded_labels`] に列挙する（REQ-24 異常系・TASK-24.2）。`null` への直列化は CLI（TASK-33.1）の責務。
+//! - 入力（[`EvalRecord`]）は `&` 参照でのみ受け取り、書き換えない（REQ-27）。
+//! - F1 は `2*TP / (2*TP + FP + FN)` で定義する（調和平均ではない）。調和平均で書くと適合率が未定義（`None`）のラベルの F1 まで
+//!   `None` になり、Macro-F1 から誤って除外される（既知解データセットで 49/78・0.4 という誤った値になる。PoC-9 manifest.md「11. 凍結前の修正」）。
 //!
-//! Wilson 95% 信頼区間は本モジュールではなく [`crate::wilson`] に実装し、
-//! [`Ratio::ci95`] から呼び出す（TASK-24.1-2・issue #60）。
+//! Wilson 95% 信頼区間は [`crate::wilson`] に実装し、[`Ratio::ci95`] から呼ぶ（TASK-24.1-2）。
 //!
 //! # 資源上限
 //!
-//! 計算量は `records` の長さとラベル数に比例し、確保するメモリは
-//! ラベル数の 2 乗程度（混同行列）に限られる。呼び出し側の定義ファイル検査
-//! （`fandhe-edge-core::MAX_DEFINITION_FILE_BYTES`）はファイルサイズの上限のみで
-//! ラベル（選択肢）件数の上限を持たないため、本モジュール自身が
-//! [`ConfusionMatrix::new`] の確保前に [`MAX_LABELS`] でラベル数を検証し、
-//! 超過時は確保せず [`EvalError::TooManyLabels`] を返す（REQ-39 ガード層
-//! 「資源の上限」。`records` の件数上限は呼び出し側の責務のまま）。
+//! 計算量は `records` の長さとラベル数に比例し、確保は混同行列に限る。ラベル件数の上限は定義ファイル検査に無いため、
+//! [`ConfusionMatrix::new`] の確保前に [`MAX_LABELS`] で検証し、超過時は [`EvalError::TooManyLabels`] を返す（REQ-39）。
+//! `records` の件数上限は呼び出し側の責務。
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -400,10 +384,9 @@ impl ConfusionMatrix {
 ///
 /// 除外の条件は「F1 が定義できない（[`LabelMetrics::f1`] が `None`。
 /// `tp+fp+fn_ == 0`）」ラベルだけで、`precision`・`recall` 単独の `None`
-/// （予測 0 件・正解 0 件）では除外しない。PoC-9 manifest「11. 凍結前の
-/// 修正」（2026-09-23）で、この境界を誤って広げた（precision が None の
-/// ラベルまで除外した）ことで既知解データセットの Macro-F1 が
-/// 49/78（誤り）になった経緯があり、本実装ではこの誤りを再現しない。
+/// （予測 0 件・正解 0 件）では除外しない（precision が `None` のラベルまで
+/// 除外すると、既知解データセットの Macro-F1 が 49/78 という誤った値になる。
+/// PoC-9 manifest「11. 凍結前の修正」）。
 ///
 /// フィールドは非公開にし、構築は [`evaluate_single_select`] 内に集約する
 /// （壊れた値、例えば `value.is_some()` なのに全ラベルが `excluded_labels`
@@ -794,7 +777,7 @@ mod tests {
         assert_eq!(result, Err(EvalError::EmptyRecords));
     }
 
-    /// REQ-39・TASK-24.1-1（codex/review 指摘対応）: ラベル数が [`MAX_LABELS`]
+    /// REQ-39・TASK-24.1-1: ラベル数が [`MAX_LABELS`]
     /// を超える場合、混同行列を確保する前に `TooManyLabels` で拒否する。
     #[test]
     fn too_many_labels_is_rejected_before_allocation() {

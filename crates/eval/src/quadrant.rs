@@ -1,45 +1,23 @@
-//! 型の正しさと意味の正しさの分離集計（REQ-24 境界値・TASK-24.3・issue #62）。
+//! 型の正しさと意味の正しさの分離集計（REQ-24 境界値・TASK-24.3）。
 //!
-//! 評価契約（`.claude/rules/evaluation-contract.md`「有意性・指標」）は
-//! 「型の正しさと意味の正しさは別々に数える（`type_meaning_quadrant`）」を
-//! 不変条件としている。PoC-9（`03-poc/evaluation-contract` manifest.json
-//! `type_and_meaning_definition`）の定義に従うと、単一選択（single-select）
-//! では型不正の行は意味を判定できないため、常に「意味 NG」として扱う。
-//! そのため単一選択の区分は次の 5 セルになる（構造上 0 になる
-//! 「型不正だが意味は正しい」セルは作らない）:
+//! 評価契約（`.claude/rules/evaluation-contract.md`「有意性・指標」）は「型の正しさと意味の正しさは別々に数える
+//! （`type_meaning_quadrant`）」を不変条件とする。PoC-9（`evaluation-contract` manifest.json
+//! `type_and_meaning_definition`）に従い、単一選択では型不正の行は意味を判定できず常に「意味 NG」として扱うため、
+//! 区分は次の 5 セルになる（「型不正だが意味は正しい」セルは作らない）:
 //!
 //! - `type_ok_meaning_ok`: 型が正しく（宣言済みラベルへの予測）、意味も正しい（gold と一致）
 //! - `type_ok_meaning_ng`: 型が正しいが、意味が誤り（gold と不一致）
 //! - `type_ng_count`: 型が不正（未知ラベル・空文字列・[`crate::metrics::Outcome::Invalid`]）
-//! - `abstain`: 判定保留（[`crate::metrics::Outcome::Abstain`]）
-//! - `error`: 推論エラー（[`crate::metrics::Outcome::Error`]）
+//! - `abstain`: 判定保留（[`crate::metrics::Outcome::Abstain`]）／`error`: 推論エラー（[`crate::metrics::Outcome::Error`]）
 //!
-//! # multi-item（複数項目選択）の拡張点（未実装）
+//! multi-item（未実装。#62）: PoC-9 では `type_ng_count` が `type_ng_intent_ok` / `type_ng_intent_ng` に分かれる
+//! （known/multi-item の実測値 3/3/2/0/1/1）。[`crate::metrics::Outcome`] は単一選択専用で、
+//! `fandhe-edge-core::JudgmentType` も `multi_select` を `OutOfScope` として拒否するため、core が対応するまで実装しない。
 //!
-//! PoC-9 の multi-item モードでは「型は不正だが意味（intent レベル）は正しい」
-//! （`type_ng_intent_ok`）というセルが存在し、`type_ng_count` を
-//! `type_ng_intent_ok` / `type_ng_intent_ng` の 2 つに分割した 4 区分＋
-//! abstain/error になる（PoC-9 known/multi-item の実測値: 3/3/2/0/1/1）。
-//! 本 crate が受け取る [`crate::metrics::Outcome`] は単一選択専用で、
-//! `fandhe-edge-core::JudgmentType` も現状 `SingleSelect` のみを扱い
-//! `multi_select` を `OutOfScope` として拒否するため、この分割は
-//! core が multi-item に対応する時点までの後続事項とする（本モジュールでは
-//! 実装しない。issue #62 実装計画「本 PR で行わないこと」）。
-//!
-//! # 呼び出し元・層の境界
-//!
-//! [`crate::metrics::evaluate_single_select`] の集計ループから呼ばれる。
-//! JSON への直列化は CLI の `evaluate` 工程（TASK-33.x）の責務であり、
-//! 本モジュールはフィールド名を PoC-9 の JSON キーに 1:1 で揃えるところ
-//! までを担う。
-//!
-//! `status` が ok/abstain/error のいずれでもない行（PoC-9 追補 A-3 の
-//! unknown_status）は、CLI 層・データ契約層で
-//! [`crate::metrics::Outcome::Invalid`] へ正規化してから本 crate へ渡す前提
-//! とする（本 crate は型付きのスライスだけを受け取る。`lib.rs` の既存方針）。
-//!
-//! 証拠の種別: テストハーネス（PoC-9 の手計算値・評価器出力の転記との照合。
-//! 実機計測なし）。
+//! 呼び出し元: [`crate::metrics::evaluate_single_select`] の集計ループ。JSON 直列化は CLI の `evaluate` 工程
+//! （TASK-33.x）の責務で、フィールド名は PoC-9 の JSON キーに 1:1 で揃える。`status` が ok/abstain/error のいずれ
+//! でもない行（PoC-9 追補 A-3 の unknown_status）は、CLI 層・データ契約層で [`crate::metrics::Outcome::Invalid`] へ
+//! 正規化してから渡す前提。証拠の種別: テストハーネス（実機計測なし）。
 
 use crate::metrics::EvalError;
 

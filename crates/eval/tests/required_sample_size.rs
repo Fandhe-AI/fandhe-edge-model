@@ -10,7 +10,7 @@
 //! `required_sample_size_mcnemar` は評価データ総件数を仮定した正確検定の
 //! 実際の検出力を探索して返すため、正規近似（Connor 式）の `ceil(n)` とは
 //! 一致しない（正確検定は正規近似より保守的なため、真の必要件数は正規
-//! 近似を上回る。PR #230 レビュー指摘・P0 の修正）。
+//! 近似を上回る）。
 //!
 //! 証拠の種別: テストハーネス（PoC 実測なし。判定不能分岐が実際に発火した
 //! 実例は PoC に存在しない。`p_b=0.15`・`p_c=0.05`・`power=0.8` は PoC-10・
@@ -41,9 +41,8 @@ fn approx_eq(actual: f64, expected: f64) -> bool {
 /// `fixtures/sample_size/known_values.json` の参照値と一致することを
 /// 確認する。`required_sample_size_mcnemar`（正確検定の検出力探索）は
 /// 正規近似の `ceil(n)`（同フィクスチャの `ceil_n`）とは一致しない
-/// （正確検定は正規近似より保守的なため、真の必要件数は正規近似を上回る。
-/// PR #230 レビュー指摘・P0 の修正）ため、フィクスチャとは別に期待値を
-/// 固定する。
+/// （正確検定は正規近似より保守的なため、真の必要件数は正規近似を上回る）ため、
+/// フィクスチャとは別に期待値を固定する。
 #[test]
 fn poc10_poc24_required_sample_sizes_match_known_values() {
     // (alpha, 丸め前の n の参照値〔fixtures/sample_size/known_values.json

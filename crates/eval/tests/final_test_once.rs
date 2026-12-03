@@ -462,7 +462,7 @@ fn req27_same_weights_under_renamed_config_is_rejected() {
     assert_eq!(calls.get(), 1);
 }
 
-/// P0 回帰（レビュー指摘）: 事前登録に無い ID・別重みでの最終 test 再適用は
+/// P0 回帰: 事前登録に無い ID・別重みでの最終 test 再適用は
 /// 拒否され、ロックも作られず予測も呼ばれない。
 #[test]
 fn req27_unregistered_config_is_rejected_without_lock() {
@@ -711,7 +711,7 @@ fn req27_record_contains_digests_and_id_only() {
         assert_eq!(mode & 0o777, 0o600);
     }
 }
-/// P0 回帰（レビュー指摘）: 登録済みだが未使用の ID に、登録と異なる重みを当てて
+/// P0 回帰: 登録済みだが未使用の ID に、登録と異なる重みを当てて
 /// 最終 test を再適用することはできない。ロックも作られず予測も呼ばれない。
 #[test]
 fn req27_registered_id_with_different_weights_is_rejected() {
@@ -792,7 +792,7 @@ fn req39_registry_fifo_is_rejected_without_blocking() {
     assert_eq!(calls.get(), 0);
 }
 
-/// P0 回帰（レビュー指摘）: 重みが登録と一致しても、しきい値が登録と異なる（または
+/// P0 回帰: 重みが登録と一致しても、しきい値が登録と異なる（または
 /// 登録に無いのに付いている・登録にあるのに無い）場合は拒否され、ロックも作られず
 /// 予測も呼ばれない。未使用構成 B のしきい値を A の結果を見てから調整する迂回の拒否。
 #[test]
@@ -961,7 +961,7 @@ fn req27_decode_failure_consumes_application() {
     assert_eq!(calls.get(), 0);
 }
 
-// ---- 事前登録の改変検出（REQ-27・TASK-27.3・issue #72。codex P0 指摘の回帰）----
+// ---- 事前登録の改変検出（REQ-27・TASK-27.3）----
 
 #[cfg(unix)]
 fn ledger_file(dir: &TempDir, prefix: &str) -> PathBuf {
@@ -1156,7 +1156,7 @@ fn req27_registry_made_writable_is_rejected_even_if_unchanged() {
 }
 
 /// 登録と封印を、適用済み ID を含まない互いに素な ID 集合の正規の組へ差し替えても、
-/// 台帳内の既存ロックをすべて照合するため拒否される（Bugbot・codex 指摘の回帰）。
+/// 台帳内の既存ロックをすべて照合するため拒否される。
 #[cfg(unix)]
 #[test]
 fn req27_registry_replaced_with_disjoint_id_set_is_rejected() {
@@ -1227,7 +1227,7 @@ fn req39_prediction_error_body_does_not_leak_into_display_or_debug() {
 }
 
 /// 別の評価データのロックが大量にある・壊れている・登録ダイジェストが違っていても、
-/// 対象の評価データは適用できる（codex P1 指摘の回帰）。
+/// 対象の評価データは適用できる。
 #[cfg(unix)]
 #[test]
 fn req27_foreign_eval_data_locks_do_not_affect_application() {

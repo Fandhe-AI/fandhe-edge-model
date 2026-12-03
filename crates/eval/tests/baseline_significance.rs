@@ -30,11 +30,10 @@ use fandhe_edge_eval::significance::{
 /// 求め直した値。
 ///
 /// PoC-10 の事前登録値は 221（正規近似〔Connor 式〕の `ceil(n)`）だが、
-/// 本関数が返す値はそれとは一致しない（PR #230 レビュー指摘・P0 の修正:
-/// 正規近似の `ceil(n)` をそのまま採用するだけでは、実際に使う正確検定の
-/// 検出力を保証できなかったため、評価データ総件数を仮定した正確検定の
-/// 検出力探索に置き換えた。正確検定は正規近似より保守的なため、真の必要
-/// 件数は正規近似を上回る229 になる。
+/// 本関数が返す値はそれとは一致しない（正規近似の `ceil(n)` では実際に
+/// 使う正確検定の検出力を保証できないため、評価データ総件数を仮定した
+/// 正確検定の検出力探索で求める。正確検定は正規近似より保守的なため、真の
+/// 必要件数は正規近似を上回る 229 になる。
 /// `poc10_required_sample_size_is_229` 参照）。
 fn poc10_required_sample_size() -> u64 {
     let assumption = McNemarSampleSizeAssumption::new(0.15, 0.05, 0.0125, 0.8)
@@ -100,9 +99,8 @@ fn wrong_outcome_for_gold_b(i: u64) -> Outcome {
 ///
 /// 下限基準は常に `majority`（[`fit_majority`] が学習データから求めた
 /// 多数決ラベルの戻り値。呼び出し側から渡す）を予測する多数決分類器を模す
-/// （gold が `majority` の行でのみ正解する。Codex 指摘。PR #219。以前は
-/// `"A"` を関数内でハードコードしており、[`fit_majority`] の戻り値とは
-/// 独立に決め打ちしていた）。
+/// （gold が `majority` の行でのみ正解する。`"A"` を関数内でハードコード
+/// せず、[`fit_majority`] の戻り値に従う）。
 ///
 /// - both_correct 行: gold=`majority`、候補・下限基準ともに `Label(majority)`
 ///   （正解）
@@ -253,10 +251,9 @@ const CASES: &[Case] = &[
 /// ため 8 通り）のすべてが「有意」（`SignificantlyBetter`）と判定される
 /// （REQ-25・TASK-25.1-2・issue #65）。
 ///
-/// Codex 指摘（PR #219）: 下限基準の予測列は [`fit_majority`] の戻り値
-/// （学習ラベルから求めた多数決ラベル）で生成し、その列を
-/// [`compare_with_baseline`] へ渡す。以前は `build_rows` 内部で `"A"` を
-/// 直接埋め込んでおり、`fit_majority` の結果とは独立に決め打ちしていた。
+/// 下限基準の予測列は [`fit_majority`] の戻り値（学習ラベルから求めた
+/// 多数決ラベル）で生成し、その列を [`compare_with_baseline`] へ渡す
+/// （`build_rows` 内部で `"A"` を決め打ちしない）。
 #[test]
 fn all_poc10_cases_are_significantly_better_than_majority() {
     let labels = ["A", "B", "C"];

@@ -131,7 +131,7 @@ fn req27_eval_data_hash_unchanged_across_real_evaluation_path() {
     };
 
     // 評価前後ダイジェストの hex を、実装と独立に（`sha256sum` で事前計算した）
-    // 既知の SHA-256 固定値と比較する（Codex/review 指摘・PR #229: 実装と同じ
+    // 既知の SHA-256 固定値と比較する（実装と同じ
     // `Sha256Digest::of_bytes` で期待値を計算すると、ハッシュ実装自体が誤った
     // 値を返す回帰を検出できないため）。
     //   $ printf 'A\nA\nA\nA\nB\nB\n' | sha256sum

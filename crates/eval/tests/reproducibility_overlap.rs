@@ -10,7 +10,7 @@ use fandhe_edge_eval::reproducibility::{OverlapVerdict, SeedRun, judge_reproduci
 
 /// 全テスト共通の「同一凍結評価データ」を表す固定ハッシュ。値そのものに
 /// 意味はなく、`run` ヘルパーの全呼び出しが同じ評価データへ適用した体で
-/// 動作させるための定数（REQ-17。issue #104 レビュー指摘・PR #243）。
+/// 動作させるための定数（REQ-17）。
 fn same_eval_data_hash() -> Sha256Digest {
     Sha256Digest::of_bytes(b"reproducibility_overlap test fixture eval data")
 }
@@ -37,13 +37,11 @@ fn pair_tuples(report: &fandhe_edge_eval::reproducibility::OverlapReport) -> Vec
 }
 
 /// (a) 公開 API は seed を検証できる `judge_reproducibility` のみで、区間
-/// だけを受け取る内部関数 `judge_overlap` は crate 外から呼べない
-/// （issue #104 レビュー指摘・PR #243）。同一 seed を複数の run で渡すと、
-/// 全 run が同一の (correct, total) で区間も同一（重なりは必ず成立する）
-/// であっても `DuplicateSeed` で fail-closed に拒否され、区間だけを見て
-/// `AllPairsOverlap`（3 seed 以上の再現性ありと誤判定）を返す経路が無い
-/// ことを確認する。修正前は区間単位の公開関数へ同一区間を 3 回渡すことで
-/// この検証を迂回できていた。
+/// だけを受け取る内部関数 `judge_overlap` は crate 外から呼べない。
+/// 同一 seed を複数の run で渡すと、全 run が同一の (correct, total) で区間も
+/// 同一（重なりは必ず成立する）であっても `DuplicateSeed` で fail-closed に
+/// 拒否され、区間だけを見て `AllPairsOverlap`（3 seed 以上の再現性ありと誤判定）
+/// を返す経路が無いことを確認する。
 #[test]
 fn duplicate_seed_cannot_bypass_reproducibility_check_via_identical_runs() {
     let runs = [run(0, 214, 650), run(0, 214, 650), run(0, 214, 650)];

@@ -1,65 +1,23 @@
 //! 評価データ（正解ラベルを含む本体）の評価前後ハッシュ比較・凍結記録との接続
-//! （REQ-27「評価の独立性」・REQ-17「データの分割と凍結」・TASK-27.1-2・issue #70）。
+//! （REQ-27「評価の独立性」・REQ-17「データの分割と凍結」・TASK-27.1-2）。
 //!
-//! CLI の `evaluate` 工程（REQ-33・#314 で接続済み）から、データ契約層
-//! （`fandhe-edge-data`）が凍結した評価データの sha256・バイト長を受け取り、
-//! 実際の評価処理（`eval` クロージャ）を前後のディスク再読み込み＋ハッシュ比較で
-//! 包むために呼ばれる想定。[`invariance`][crate::invariance]（モデルパッケージ側。
-//! TASK-27.1-1・issue #69）と対になる評価データ側の実装で、同じ
-//! [`fandhe_edge_core::hash::Sha256Digest`] とスナップショット比較の形を使う。
+//! CLI の `evaluate` 工程（REQ-33）が、データ契約層の凍結した sha256・バイト長を渡し、`eval` クロージャを前後のディスク再読み込み＋
+//! ハッシュ比較で包むために呼ぶ。モデルパッケージ側の [`invariance`][crate::invariance]（TASK-27.1-1）と対になる。
 //!
 //! # 処理順（評価契約の中核。この順序を固定する）
 //!
 //! 1. [`fandhe_edge_core::fs::read_bounded`] で評価データを **1 回だけ** 読む
-//! 2. 読んだバイト列から sha256・バイト長を計算し、[`FrozenEvalData`]（呼び出し側が
-//!    データ契約層の凍結記録から作る期待値）と照合する。不一致なら
-//!    [`EvalDataInvarianceError::FrozenRecordMismatch`] を返し、**`eval` を呼ばない**
-//!    （TASK-17.3「凍結後にハッシュが変化した状態で評価を実行しようとしたら警告なく
-//!    実行せず停止」と同じ条件。モデルパッケージ側〔[`crate::invariance`]〕と異なり
-//!    評価データ側は呼び出し側が期待値を持っているため、評価前の時点でも停止できる）
-//! 3. `eval(&bytes)` を実行する（ハッシュを取った時点で検証済みのバイト列そのものを
-//!    渡すため、ハッシュ計算と評価実行の間に差し替えの余地が無い）
-//! 4. **`bytes` を drop してから** [`fandhe_edge_core::fs::sha256_file_bounded`] で
-//!    ディスクを読み直す（評価前バッファと評価後の読み直しを同時に保持しない。
-//!    [`crate::invariance`] の「構成要素の生バイト列を二重に保持しない」設計と同じ
-//!    観点。`eval` が `Err` を返しても、この手順は必ず実行する）
-//! 5. 評価前ダイジェストと評価後ダイジェストが不一致なら
-//!    [`EvalDataInvarianceError::ChangedDuringEvaluation`] を返し、`eval` の結果
-//!    （`Ok` であっても）は捨てる（fail-closed）
-//! 6. 一致すれば `eval` の結果を返す（`Err` は
-//!    [`EvalDataInvarianceError::Evaluation`] として包む）
+//! 2. sha256・バイト長を [`FrozenEvalData`] と照合し、不一致なら [`EvalDataInvarianceError::FrozenRecordMismatch`] を返して
+//!    **`eval` を呼ばない**（TASK-17.3「凍結後にハッシュが変化した状態で評価を実行しようとしたら警告なく実行せず停止」）
+//! 3. 検証済みのバイト列そのものを `eval(&bytes)` に渡す（差し替えの余地を残さない）
+//! 4. **`bytes` を drop してから** [`fandhe_edge_core::fs::sha256_file_bounded`] で読み直す（`eval` が `Err` でも必ず実行する）
+//! 5. 前後が不一致なら [`EvalDataInvarianceError::ChangedDuringEvaluation`] を返し、`eval` の結果（`Ok` でも）は捨てる（fail-closed）。
+//!    一致なら結果を返す（`Err` は [`EvalDataInvarianceError::Evaluation`] で包む）
 //!
-//! 評価後の照合は sha256 の一致のみで行い、バイト長を別途照合しない。
-//! [`fandhe_edge_core::fs::sha256_file_bounded`] はダイジェストしか返さず、
-//! sha256 の一致は内容（＝長さ）の一致を含意する。評価後にもう一度
-//! `read_bounded` で全体を読み直すとメモリ使用量が最大 2 倍になるため使わない。
-//!
-//! # `eval` へ渡すもの（責務の境界）
-//!
-//! `eval` クロージャが受け取る `&[u8]` は正解ラベルを含む評価データ本体そのもので、
-//! 評価器側の経路（本モジュール）を通る。「推論関数には `input` だけを渡す」
-//! （`.claude/rules/evaluation-contract.md`「評価の独立性」・TASK-27.2）は別の話で、
-//! 推論関数へ渡す情報を絞るのは TASK-27.2（[`crate::input_only`]）の責務であり、本モジュールは
-//! 評価データ本体の完全性（改変されていないこと）だけを保証する。
-//!
-//! # 資源上限
-//!
-//! 1 ファイルあたり [`MAX_EVAL_DATA_BYTES`] まで（暫定値。REQ-39 の資源上限が
-//! 正式に決まり次第見直す。`crates/eval/src/invariance.rs` の
-//! `MAX_MODEL_COMPONENT_BYTES` と同じ位置づけの暫定値）。通常ファイル判定・
-//! サイズ上限・TOCTOU 対策（`O_NONBLOCK`）は共通コアの [`fandhe_edge_core::fs`]
-//! に委ね、本モジュールでは複製しない。経路の閉じ込め（`../` 等の拒否）・
-//! 形式の許可リストは呼び出し側のガード層（REQ-39・パス未確定）の責務。
-//!
-//! # 現状（実装済みを装わない）
-//!
-//! - 凍結記録との不一致・改変検出を**呼び出し側へ返す**ところまでが本モジュールの
-//!   範囲。停止分岐の本体（台帳との突き合わせ・来歴の記録）は
-//!   `fandhe_edge_data::eval_freeze`（TASK-17.2-1・issue #47）が既に実装しており、
-//!   台帳連携（TASK-17.3・issue #49）は本モジュールの対象外
-//! - 終了コード（[`fandhe_edge_core::exitcode::ExitCode`]）への写像は行わない
-//!   （`fandhe_edge_data::eval_freeze::FreezeError::exit_code` の写像と、CLI の `error_report` に委ねる）
-//! - CLI `evaluate` 工程へは #314 で接続済み（`stages::evaluate` が [`FrozenEvalData`] を組み立てる）
+//! 評価後の照合は sha256 のみ（内容の一致が長さの一致を含み、全体の再読みはメモリが最大 2 倍になる）。`eval` が受け取る `&[u8]` は
+//! 正解ラベルを含む本体で、推論関数には `input` だけを渡す（TASK-27.2 の [`crate::input_only`]）。本モジュールは本体の完全性だけを保証する。
+//! 1 ファイルは [`MAX_EVAL_DATA_BYTES`] まで（暫定値。REQ-39）で、経路の閉じ込め・形式の許可リストはガード層の責務。
+//! 凍結記録との不一致で止める分岐の本体は `fandhe_edge_data::eval_freeze`（TASK-17.2-1）。台帳連携（TASK-17.3・#49）は本モジュールの対象外。
 
 use fandhe_edge_core::fs::{self, FsError};
 use fandhe_edge_core::hash::Sha256Digest;

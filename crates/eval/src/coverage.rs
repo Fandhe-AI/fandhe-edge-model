@@ -1,33 +1,22 @@
-//! 評価データ適用時の coverage の記録と表示（REQ-22 境界値・TASK-22.3・issue #98）。
+//! 評価データ適用時の coverage の記録と表示（REQ-22 境界値・TASK-22.3）。
 //!
-//! 校正済みの T・τ を評価データへ適用したとき、保留にならず実際に答えた行の
-//! 割合（coverage）を [`CoverageReport`] として記録する。記録は
-//! [`crate::abstention::compare_abstention_with_out_of_scope`] の同一走査で行い
-//! （[`crate::abstention::AbstentionComparison::coverage`]）、件数を別経路で
-//! 再計算しない。評価ロジックは TASK-24.1 の 1 つだけに集約する方針で、本モジュール
-//! は集計済みの件数から比率を組み立てて表示するだけである。
+//! 校正済みの T・τ を適用したとき、保留にならず実際に答えた行の割合（coverage）を [`CoverageReport`] として
+//! 記録する。記録は [`crate::abstention::compare_abstention_with_out_of_scope`] の同一走査で行い
+//! （[`crate::abstention::AbstentionComparison::coverage`]）、件数を別経路で再計算しない（TASK-24.1 に集約）。
 //!
 //! # 定義
 //!
-//! coverage = (全件 − 保留件数) / 全件。argmax が「対象外」ラベルの行
-//! （TASK-22.2）は保留ではなく答えた側に数える。これは `adopted_error` の分母
-//! （全件 − 保留）と同じ数え方で、内訳は [`CoverageReport::out_of_scope`] と
-//! [`CoverageReport::in_scope_answered`] で読み分けられる。対象外ラベルを指定した
-//! 場合、coverage は「確信度 ≥ τ の割合」（PoC-12 の定義）とは一致しない
-//! （確信度が τ 未満でも argmax が対象外なら答えた側）。指定しない場合のみ一致する。
+//! coverage = (全件 − 保留件数) / 全件。argmax が「対象外」ラベルの行（TASK-22.2）は
+//! 答えた側に数える（`adopted_error` の分母と同じ。内訳は [`CoverageReport::out_of_scope`] と
+//! [`CoverageReport::in_scope_answered`]）。対象外ラベルを指定した場合、coverage は
+//! 「確信度 ≥ τ の割合」（PoC-12 の定義）と一致しない（指定しない場合のみ一致する）。
 //!
 //! # 80% は参考値であり合否条件ではない
 //!
-//! PoC-12 の実測では validation の coverage 80.2% に対し評価データでは
-//! 65.5〜78.8%、PoC-25 でも 80% を下回った（証拠種別: 実機。本モジュールでは再現
-//! しない）。Conditional Go 条件により 80% 到達は合否条件にしない。そのため
-//! 参考目標との比較は真偽値ではなく情報用の [`ReferenceTargetComparison`] で表し、
-//! coverage の値は `compare_abstention*` の戻り値・エラーに影響しない。
-//!
-//! # 対象外
-//!
-//! JSON への直列化と CLI `evaluate` 工程への配線は CLI 側（issue #140・
-//! TASK-33.x）の責務。REQ-29 の診断レポート（abstain_rate 等）は別タスク。
+//! PoC-12 の実測では validation の coverage 80.2% に対し評価データは 65.5〜78.8%、PoC-25 でも
+//! 80% を下回った（証拠種別: 実機）。Conditional Go 条件により合否条件にせず、参考目標との比較は
+//! 情報用の [`ReferenceTargetComparison`] で表す。coverage は `compare_abstention*` の結果に影響しない。
+//! JSON 直列化と CLI 配線は CLI 側（TASK-33.x）、REQ-29 の診断レポート（abstain_rate 等）は別タスクの責務。
 
 use std::fmt;
 
