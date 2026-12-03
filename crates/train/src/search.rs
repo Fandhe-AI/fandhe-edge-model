@@ -15,7 +15,7 @@
 //! - 予算到達（TASK-18.2・REQ-18 異常系。時間配分は TASK-18.1-1。PoC-17 の `budget_reached`・PoC-10 の `status = "budget_reached"` の規約に対応）は探索全体の予算（[`BudgetReachedScope::SearchBudget`]）と候補ごとの持ち時間（[`BudgetReachedScope::CandidateTimeLimit`]）の両方（2026-09-27 オーナー判断）。
 //!   [`CandidateSearchResult::budget_reached`] だけから求め（単一真実源）、予算到達の候補は合格とも不合格とも別の状態で、[`run_search`] が「選ばれた候補が `Evaluated` かつ予算到達でない」ことを fail-closed で照合する。
 //!   成功した候補の持ち時間判定は厳密な `>`（`TrainingExceededTimeLimit` doc 参照）で、spec の「達した」との差はオーナー判断待ち。
-//! - スコープ外: McNemar・Holm の有意性判定（TASK-18.3-1。[`crate::selection_significance`]）、推論ランタイム（REQ-28 系）での採点、PoC-17 の threshold／pareto 選定、最終 test の適用（TASK-18.4。見送り確定）。
+//! - スコープ外: McNemar・Holm の有意性判定（TASK-18.3-1・#87。[`crate::selection_significance`]）、推論ランタイム（REQ-28 系）での採点、PoC-17 の threshold／pareto 選定、最終 test の適用（TASK-18.4。見送り確定）。
 //! - 実機確認（人間担当・未実施・証拠種別: 実機）: 既定候補 C1・C3 を `device:"gpu"` で探索予算（既定 3600 秒）内に収め、選定結果が記録に残ること、
 //!   予算超過構成の未着手候補が `not_started/budget_exhausted` になることを Mac 実機（PoC-17 相当）で見る。Agent は実行しない。
 

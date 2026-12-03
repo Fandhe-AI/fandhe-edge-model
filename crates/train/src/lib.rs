@@ -13,7 +13,7 @@
 //!
 //! # スコープ外
 //!
-//! - `kind` ごとの `config` 検証（JSON オブジェクトであることだけを検査）と、定義ファイルへの `kind` 追加（ユーザー承認事項。TASK-33.1-2・TASK-33.2-2）。
+//! - `kind` ごとの `config` 検証（JSON オブジェクトであることだけを検査）と、定義ファイルへの `kind` 追加（ユーザー承認事項。TASK-33.1-2・TASK-33.2-2・#136）。
 //! - 経路の閉じ込め（`root`・`train_path`・`out_dir` は構文検査に留める。ワーカーの `guard.py` とガード層〔TASK-39.x〕が担い、`artifact_dir` は [`result::TrainOutcome::from_worker_stdout`] が検証）。
 //! - Rust 側の RSS 監視。壁時計超過時は直接の子だけを `Child::kill()` し、子孫の掃除はワーカーが supervisor の死を検知する「lifeline」方式に委ねる（[`process`] のモジュール doc。native `kill(2)` は依存追加・`unsafe` でユーザー承認事項）。
 //! - `trainer_dir` の CLI 引数・設定からの解決（現行は環境変数の暫定。TASK-33.x）。

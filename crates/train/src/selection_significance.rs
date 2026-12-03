@@ -11,7 +11,7 @@
 //! - α・「有意に上回る」の判定規則（`b > c` かつ `p < 0.05`）・Holm 補正の手順は [`fandhe_edge_eval`] に一任し、再定義・緩和しない。
 //! - Holm の族サイズ（[`fandhe_edge_eval::holm::FamilySize`]）は呼び出し側が事前登録した値（脱落候補を含む）をそのまま渡し、実行時の候補数から自動算出しない。
 //! - 必要件数（[`fandhe_edge_eval::significance::RequiredSampleSize`]）は既定値を持たず、呼び出し側が必須引数で渡す（TASK-25.2 の Connor 式による算出値）。
-//! - 対象外: 選定そのもの（TASK-18.1-2）、件数不足の「判定不能」を合格扱いにしない確認（`tests/selection_undeterminable.rs`・TASK-18.3-2。`verdict()` が
+//! - 対象外: 選定そのもの（TASK-18.1-2・#84）、件数不足の「判定不能」を合格扱いにしない確認（`tests/selection_undeterminable.rs`・TASK-18.3-2。`verdict()` が
 //!   [`fandhe_edge_eval::significance::BaselineVerdict`] をそのまま返す）、「予算到達」候補の判定（`crate::search`・TASK-18.2。`validation_outcomes` を持たず `family_size` の脱落候補として数える）、
 //!   「3 seed すべてで有意」の集約、脱落候補を個別に「有意でない」と記録する規則（族サイズを事前登録値で固定する保守側の補正のみ）、JSON 直列化・終了コード写像（TASK-33.x）。
 

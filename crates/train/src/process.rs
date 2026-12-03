@@ -5,7 +5,7 @@
 //! - 子孫の掃除は lifeline（学習ワーカー側）に委ねる: Rust 側は直接の子（supervisor）だけを把握し、`_worker` を含む子孫へは触れない
 //!   （プロセスグループ・`/bin/kill`・`kill -0` は使わない。pgid の再利用・ゾンビ残りによる誤判定を避けるため）。supervisor がどう終了しても（本モジュールの `SIGKILL` を含む）
 //!   カーネルが lifeline の書き込み端を閉じ、`_worker` が EOF を観測して自身と子孫を `killpg` で終了させる（`supervisor.py` モジュール docstring「lifeline」節）。
-//!   `setsid` 等で読み取り端を引き継がない孫プロセスは対象外（限界）。
+//!   `setsid` 等で読み取り端を引き継がない孫プロセスは対象外（限界。#178）。
 //! - 完了検知・タイムアウト時の回収順序（REQ-39）: 標準出力の完了を待ち、**残りの壁時計予算の範囲で** `Child::try_wait()` をポーリングする（[`poll_wait_bounded`]）。期限内に終了しなければ
 //!   `SIGKILL` → [`wait_after_kill_until`] で回収し [`TrainProcessError::WallTimeout`]（`LimitExceeded`＝20）とする。`try_wait()` が `Ok(Some(status))` を返した後は
 //!   reap 済みで pid が再利用されうるため `kill()` を送らず、[`WaitOutcome::LateExit`] として区別して `WallTimeout` にする。
