@@ -1,47 +1,21 @@
 //! 経路の閉じ込め（`safe_join` 相当。REQ-39・PoC-20 ケース 1・TASK-39.4-1・#158）。
 //!
-//! 利用者由来のパス（`--package`・パッケージ内メタデータの `onnx_file` 等）が、指定した
-//! ルート（workspace・パッケージディレクトリ）の外を指していないかを、読み込みの手前で検査する。
-//! `../` による外向き相対パス・ルート外への絶対パス・symlink による外部参照を区別して拒否する。
+//! 利用者由来のパス（`--package`・パッケージ内メタデータの `onnx_file` 等）が、指定したルート（workspace・パッケージディレクトリ）の外を
+//! 指していないかを、読み込みの手前で検査する。`../` による外向き相対パス・ルート外への絶対パス・symlink による外部参照を区別して拒否する。
 //!
-//! # 呼び出し文脈
-//!
-//! - CLI の `infer --package` や、パッケージ内の `onnx_file` を開く前に、TASK-39.4-2
-//!   （#159）が [`crate::package`] 経由で本モジュールを呼ぶ（CLI 側の組み込みは
-//!   `fandhe_edge_cli::infer_guard`）
-//! - 検査の順序は「経路 → サイズ → 形式」。ファイルを読む場合は [`open_confined`] が返す
-//!   [`File`] を使い、サイズ上限（TASK-39.5）・形式の検査へ渡す。[`ConfinedPath`] を
-//!   `fandhe_edge_core::fs` 等でパスから開き直してはならない（検証後に親ディレクトリを
-//!   symlink へ差し替えられる TOCTOU が残る）。[`safe_join`] 単体はパスの検証のみで、
-//!   開く処理の安全性は保証しない
-//!
-//! # 判定（fail-closed）
-//!
-//! 1. 字句的な事前判定: 相対パスの `..` がルートより上へ戻るなら [`EscapeKind::ParentTraversal`]
-//! 2. `canonicalize` で `..` と symlink を実体まで解決し、正準化したルートとの包含を
-//!    成分単位（`Path::starts_with`）で判定する。文字列の前方一致は使わない
-//!    （`/ws` が `/ws-evil` を受け入れる誤りを防ぐ）
-//! 3. 解決できない・存在しない対象は拒否する。まだ存在しない出力先パスの検証は本モジュールの対象外
-//!
-//! `link/../..` のように symlink の後ろへ `..` を置く形は、字句判定側で拒否しうる。安全側の
-//! 偽陽性として許容する。
-//!
-//! # TOCTOU への対処（[`open_confined`]）
-//!
-//! パスを繰り返し解決して同一性を推定する方式は使わない。ルートのディレクトリ fd を最初に
-//! 開いて保持し、そこを起点に各成分を `openat`（中間は `O_DIRECTORY | O_NOFOLLOW`、最後は
-//! `O_NOFOLLOW`）で開く。検証後に親ディレクトリや対象が symlink へ差し替えられても
-//! `O_NOFOLLOW` により開けず、外部ファイルは通らない。`openat` は `rustix`
-//! （2026-09-29 オーナー承認。`unsafe` 不要）を使う。開いた fd は `fstat` で通常ファイルか
-//! 確認する（`O_NONBLOCK` で FIFO・デバイスの open が停止しない）。加えて fd の実パス
-//! （Linux: `/proc/self/fd`・macOS: `F_GETPATH`）が最初に確定したルートの実パス配下であることを
-//! 確認する（検証後にルート自体が外へ移動されても拒否する。実パスを得られなければ拒否）。
-//!
-//! - Linux・macOS 以外（Windows・他の unix 等）は [`PathRejection::UnsupportedPlatform`] で
-//!   拒否する（fail-closed。M10 時点で対象外）
-//!
-//! 拒否結果は [`PathRejection::exit_code`] と [`PathRejection::reason_code`] で、REQ-21 の
-//! 終了コード（`invalid_input`=64 等）と機械可読な理由コードへ写せる。
+//! - 呼び出し: CLI の `infer --package` や `onnx_file` を開く前に、TASK-39.4-2（#159）が [`crate::package`] 経由で呼ぶ（`fandhe_edge_cli::infer_guard`）。
+//!   検査の順序は「経路 → サイズ → 形式」。ファイルを読むときは [`open_confined`] が返す [`File`] を使い、サイズ上限（TASK-39.5）・形式の検査へ渡す。
+//!   [`ConfinedPath`] をパスから開き直してはならない（検証後に親を symlink へ差し替える TOCTOU が残る）。[`safe_join`] 単体は検証のみで、開く処理の安全性は保証しない
+//! - 判定（fail-closed）: 相対パスの `..` がルートより上へ戻るなら字句的に [`EscapeKind::ParentTraversal`]。次に `canonicalize` で実体まで解決し、
+//!   正準化したルートとの包含を成分単位（`Path::starts_with`）で判定する（文字列の前方一致は `/ws` が `/ws-evil` を受け入れる）。
+//!   解決できない・存在しない対象は拒否する（まだ存在しない出力先の検証は対象外）。`link/../..` のように symlink の後ろへ `..` を置く形は
+//!   字句判定側で拒否しうるが、安全側の偽陽性として許容する
+//! - [`open_confined`] の TOCTOU 対処: ルートのディレクトリ fd を最初に開いて保持し、そこを起点に各成分を `openat`（中間は `O_DIRECTORY | O_NOFOLLOW`、
+//!   最後は `O_NOFOLLOW`）で開く。検証後に差し替えられても `O_NOFOLLOW` により開けない。`openat` は `rustix`（2026-09-29 オーナー承認。`unsafe` 不要）。
+//!   開いた fd は `fstat` で通常ファイルか確認し（`O_NONBLOCK` で FIFO・デバイスの open が停止しない）、fd の実パス（Linux: `/proc/self/fd`・
+//!   macOS: `F_GETPATH`）が最初に確定したルートの実パス配下であることも確認する（ルート自体が外へ移動されても拒否。実パスを得られなければ拒否）
+//! - Linux・macOS 以外は [`PathRejection::UnsupportedPlatform`] で拒否する（fail-closed。M10 時点で対象外）。拒否結果は [`PathRejection::exit_code`] と
+//!   [`PathRejection::reason_code`] で、REQ-21 の終了コード（`invalid_input`=64 等）と機械可読な理由コードへ写せる
 
 use std::fmt;
 use std::fs::File;
