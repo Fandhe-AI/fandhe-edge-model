@@ -1,23 +1,31 @@
 """Mac 実機での動作確認（項目 A〜K）の実行・要約・記録（record.json / record.md）の生成。
 
-REQ-18・REQ-21・REQ-26・REQ-27・REQ-28・REQ-30・REQ-31・REQ-32・REQ-33・REQ-34・REQ-38・REQ-39・
-REQ-41（K。TASK-41.11-1）。特定の TASK には対応しない横断の確認ツール。REQ-38 の sandbox 下の通信 0
-件の判定は `sandbox-monitor.sh` の担当。通信を起こさない側に倒す（cargo は `--locked`、A 以外の
-子には `CARGO_NET_OFFLINE`、全ての子には `RUSTUP_AUTO_INSTALL=0`）。
+REQ-18・REQ-21・REQ-26・REQ-27・REQ-28・REQ-30・REQ-31・REQ-32・REQ-33・REQ-34・REQ-38・
+REQ-39・REQ-41（K。TASK-41.11-1・#441）。特定の TASK には対応しない横断の確認ツール。
+REQ-38 のうち sandbox 下の通信 0 件の判定は対象外（`sandbox-monitor.sh` の担当）。
+本スクリプトは通信を起こさない側に倒す（cargo は `--locked`、A 以外の子には `CARGO_NET_OFFLINE`、
+A を含む全ての子には rustup のツールチェーン自動取得を止める `RUSTUP_AUTO_INSTALL=0`）。
 
-- 呼び出し元: `scripts/real-machine-check.sh`（引数検証・作業ディレクトリの用意の後に `python3 -I`
-  で `run` を起動する）。製品には入らない検証用で、標準ライブラリだけ（Python 3.9 の文法）。
-- 責務: 項目 A〜K の子プロセス起動（上限時間・出力サイズ上限つき。中断時は子のグループを止める。
-  REQ-39）・実行全体の上限時間 `--overall-timeout-sec`・環境採取の子の固定パスと最小の環境での
-  起動（REQ-38・REQ-39）・CLI の JSON の要約と `sanitize_record` への集約・`record.json`・
-  `record.md`・stdout の固定 JSON 1 行の書き出し。
-- 記録の規則（最重要）: 書くのは件数・ハッシュ・サイズ・終了コード・固定語彙・検証済みの数値と
-  真偽値だけ（許可リスト方式）。失敗時の `message` はバイト数とハッシュだけにする。パス（例外は D の
-  ライブラリ名）・データ本文・利用者が決めた文字列（選択肢 ID・`input`・`text`・`id` の値）・stderr
-  の内容は書かない。最後の関門 `sanitize_record` は、文字列を持ってよいキーの集合に無い位置の
-  文字列を伏せる。
-- 証拠種別: 測定と整形までを行い、「実機」の証拠としての確定は人が行う（`evidence_hint` は
-  `requires_human_review` か `test_harness`）。
+呼び出し元: `scripts/real-machine-check.sh`（引数検証・作業ディレクトリの用意の後に
+`python3 -I` で `run` を起動する）。製品（CLI・推論経路・配布物）には入らない検証用スクリプトで、
+標準ライブラリだけを使う（依存の追加なし。Python 3.9 の文法で書く）。
+
+責務:
+- 項目 A〜K の子プロセス起動（上限時間・出力サイズ上限つき。中断時は子のグループを止める。REQ-39）
+- 実行全体の上限時間（`--overall-timeout-sec`）と、環境採取の子（git・sysctl・sw_vers・otool）の
+  固定パス・最小の環境での起動（PATH・GIT_* に左右されない。REQ-38・REQ-39）
+- CLI の JSON の要約と、記録へ出してよい値だけへの絞り込み（伏せ処理は `sanitize_record` に集約）
+- `record.json`・`record.md` の書き出しと、stdout への固定メッセージ JSON 1 行
+
+記録の規則（最重要）: 記録に書くのは件数・ハッシュ・サイズ・終了コード・固定語彙・検証済みの
+数値と真偽値だけ（許可リスト方式）。工程の要約は工程ごとの許可した欄だけを組み立て、失敗時の
+`message` は本文でなくバイト数とハッシュだけにする。パス（`/` や `\\` などを含む文字列。例外は D の
+ライブラリ名）・データ本文・利用者が決めた文字列（選択肢 ID・`input`・`text`・`id` の値）・
+stderr の内容は書かない。最後の関門 `sanitize_record` は、文字列を持ってよいキーの集合に無い
+位置の文字列を伏せる。
+
+証拠種別: このスクリプトは測定と整形までを行い、「実機」の証拠としての確定は人が行う
+（`evidence_hint` は `requires_human_review` か `test_harness` のみ）。
 """
 
 from __future__ import annotations

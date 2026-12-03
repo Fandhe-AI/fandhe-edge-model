@@ -1,24 +1,54 @@
 """`allow(unsafe_code)` の出現箇所を許可リスト（unsafe-allowlist.json）と照合する。
 
-REQ-39。ワークスペースは `unsafe_code = "deny"` で、
+REQ-39・#335。ワークスペースは `unsafe_code = "deny"` で、
 FFI などやむを得ない箇所だけを `#[allow(unsafe_code)]` と `// SAFETY:` コメントで局所的に許可する
-（`.claude/rules/coding-rust.md`）。出現箇所（ファイル・対象 item）を承認記録付きの許可リストと
-fail-closed で照合し、「`unsafe` の新規追加はオーナー承認」を機械的に担保する
-（`docs/design/unsafe-allowlist-flow.md`）。`unsafe` ブロックは `deny` のコンパイルエラーが担う。
+（`.claude/rules/coding-rust.md`「unsafe・FFI」）。「`unsafe` の新規追加はオーナー承認」の規約を
+機械的に担保するため、出現箇所（ファイル・対象 item）を承認記録付きの許可リストと fail-closed で
+照合する。手順は `docs/design/unsafe-allowlist-flow.md`。
 
-- 呼び出し元: `make check-unsafe-allowlist`（`make ci` の前提）・lefthook。通信・書き込みなし。
-  `python3 -I` で起動する。
-- 入力: 引数 `--root` のみ。`crates/` 配下の `*.rs`（`target/` を除く）・`Cargo.toml`・
-  `.cargo/config*`・許可リストを `lstat` で通常ファイル（symlink 拒否）・サイズ上限（REQ-39）を
-  確認して読み、cfg を問わず文字列走査する。`src/` を含む symlink ディレクトリは入力不正。
-- 出力: stdout に JSON 1 行（本文なし）。終了コード（REQ-21）は 0=ok・10=judged_fail・
-  64=invalid_input・70=runtime_error。
-item の特定は rustfmt 済みが前提（所属する `mod` はインデントで判定。`make fmt-check` が担保）。
-- 照合: 許可リストに無い出現・`count` 超過・出現の無い記録・本体ハッシュ（`body_sha256`）の不一致・
-  解釈できない属性（out-of-line の `mod name;` に付けた許可を含む）・lint レベルの緩和と迂回など
-  を失敗にする。`--print-hashes` は照合せず現在の本体ハッシュを出す。
-- 限界: 同じ PR で許可リストを書き換えれば通る（承認の実在は PR で確認）。マクロ展開の `allow` は
-  対象外。証拠種別: テストハーネス（合成リポジトリでの陰性対照）。
+呼び出し元: `make check-unsafe-allowlist`（`make ci` の前提）・lefthook の pre-commit・
+`trainer/tests/test_unsafe_allowlist.py`（python-ci の `make py-ci` 経由で全 PR に効く）。
+製品には入らない検証用スクリプトで、標準ライブラリだけを使う（依存の追加なし）。通信・子プロセス
+起動・書き込みは一切しない。`python3 -I` で起動する想定（`tomllib` は Python 3.11 以上）。
+
+rustc / clippy の lint ではなくソースの文字列走査にしている理由: macOS 専用コード
+（`#[cfg(target_os = "macos")]`）は Linux のビルドで除外されコンパイルされないため、lint では OS に
+よって見逃す。走査なら cfg を問わず全ファイルを見るので、どの OS の CI でも検出できる。
+
+入力（引数 `--root` のみ。環境変数は読まない）: `crates/` 配下の全 `*.rs`（`target/` を除く）・
+ルートとメンバー crate の `Cargo.toml`・`.cargo/config*`・`unsafe-allowlist.json`。読み込む前に
+`lstat` で通常ファイルであること（symlink を拒否）とサイズ上限を確認する（REQ-39）。
+
+出力: stdout に JSON 1 行（キーは英語。ソース本文は含めず、ファイル・item・種別のみ）。
+終了コードは 0=ok・10=judged_fail・64=invalid_input・70=runtime_error（REQ-21）。
+
+照合規則（fail-closed）:
+- 許可リストに無い (file, item, level) の出現は `unlisted_allow`、`count` 超過は `count_exceeded`、
+  許可リストにあって出現が無い記録は `stale_entry`（削除・移動にも承認記録の更新を要求する）。
+- 属性に `unsafe_code` が現れ、`allow` / `expect` / `warn` / `deny` / `forbid` のどれとも解釈
+  できないものは `unparsed_attribute`。`deny` / `forbid` のみは通す。
+- ルート `[workspace.lints.rust] unsafe_code` が deny / forbid 以外なら `lint_level_relaxed`。
+  メンバー crate の `[lints]` が `workspace = true` のみでなければ `lints_override`。
+  `.cargo/config*` に `unsafe_code` が現れたら `cargo_config_lint`（迂回経路の封じ込め）。
+
+out-of-line の `mod name;` に付けた許可は別ファイルの内容に及ぶため、本体ハッシュで担保できず
+`unparsed_attribute` とする（`#[allow]` は `mod name { .. }` の内側か、対象の item に直接付ける）。
+属性は `allow(..)` 等の lint 指定ごとに引数を調べ、`unsafe_code` が属するレベルだけで判定する
+（`cfg_attr(.., allow(dead_code), deny(unsafe_code))` は deny 扱い）。
+
+item の特定は rustfmt 済みのソースを前提にする（enclosing `mod` はインデントで判定。
+`make fmt-check` が前提を担保する）。
+
+承認済み item の本体の変更検出: 各記録は `body_sha256`（対象 item の本文を空白正規化したものの
+sha256。複数出現は各ハッシュを昇順に改行連結して再ハッシュ）を持ち、item 内に `unsafe` ブロックを
+足すなどの本体の変更は `body_changed` で止まる（再承認と記録の更新を要求する）。新しい値は
+`--print-hashes` で得る（照合はせず、現在の出現ごとのハッシュを JSON で出す）。
+
+走査対象内の symlink ディレクトリは Cargo が辿れて走査を回避できるため `src/` を含め入力不正とする。
+
+限界（証拠種別: テストハーネス〔合成リポジトリでの陰性対照〕）: 許可リストを同じ PR で書き換えれば
+機械照合は通る（承認の実在は PR レビューで確認する。AGENTS.md）。マクロ展開で生成される `allow` は
+対象外。`unsafe` ブロック自体は `deny` のコンパイルエラーが担う。
 """
 
 from __future__ import annotations

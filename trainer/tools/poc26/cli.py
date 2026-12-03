@@ -1,12 +1,16 @@
 """PoC-26 学習・採点 CLI の入口（argparse・サブコマンドの配線・終了コード写像）。
 
-REQ-41・TASK-41.1-5。ローカルの Qwen2.5-0.5B-Instruct を LoRA で追加学習し、26 ラベルを「選択肢の
-採点」で選んで評価器が読める `pred.jsonl` を書く PoC 用の使い捨てスクリプト群の入口で、本番の
-学習ワーカー・推論ランタイム・CLI には入らない（REQ-32）。通信しない（REQ-38）。評価ロジックは
-持たない（評価器は TASK-24.1 の 1 つだけ。REQ-24〜27）。事前登録は
-`docs/design/poc26-preregistration.md` と追補 `...-addendum-1.md`。`python -m tools.poc26.lora_poc`
-が呼ぶ（`lora_poc.py` は薄い入口）。サブコマンド: `train`・`predict`・`probe`・`compare-probe`・
-`export-onnx`・`verify-onnx`（ONNX 書き出し可否）。
+REQ-41・TASK-41.1-5・#390。ローカルの Qwen2.5-0.5B-Instruct を LoRA で追加学習し、26 ラベルを
+「選択肢の採点」で選んで評価器が読める `pred.jsonl` を書く PoC 用の使い捨てスクリプト群の入口で、
+本番の学習ワーカー・推論ランタイム・CLI には入らない（REQ-32）。通信しない（REQ-38）。評価ロジック
+（正解率・有意性）は持たない（評価器は TASK-24.1 の 1 つだけ。REQ-24〜27）。事前登録
+`docs/design/poc26-preregistration.md` と追補 `docs/design/poc26-preregistration-addendum-1.md`
+に従う。`python -m tools.poc26.lora_poc` が呼ぶ（`lora_poc.py` は薄い入口）。
+
+サブコマンド: `train`（`train.py`）・`predict`（`predict.py`）・`probe`・`compare-probe`
+（`probe.py`）・`export-onnx`・`verify-onnx`（`export_onnx.py`。ONNX 書き出し可否）。
+共通部品は `common.py`、入出力は `io_records.py`、資産は `assets.py`、採点は
+`score.py`、ファイルを安全に読む処理は `safe_io.py`。
 
 契約:
 

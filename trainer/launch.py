@@ -9,15 +9,22 @@
 
     <venv の python> -I trainer/launch.py <サブコマンド> [引数...]
 
-- `train`: `--request <path>` に加え、opt-in の `--cancel-on-stdin-eof` を取る（REQ-34・
-  TASK-34.1-2）。付けると標準入力をキャンセル用パイプとして監視し、EOF で worker を止めて予約を
-  解放する。パイプでなければ起動前に `invalid_request` で拒否する。
-- `-I`（隔離モード）は必須: `PYTHON*` 環境変数とユーザーサイトを無視させ、無関係な
-  モジュール探索パスの紛れ込みを防ぐ（ガード層の観点。REQ-39 に準ずる防御）。`trainer/.venv` の依存
-  （mlx・numpy・onnx）は `pyvenv.cfg` 経由で `-I` でも解決できる（`PYTHONPATH=/bogus` でも
-  `sys.path` に venv の site-packages が含まれることを確認した。証拠種別: 実機）。
-- `supervisor.py::worker_argv` は本ファイルを `_worker` の起動にも使う
-  （`-I <本ファイル> _worker --out-fd <n>`）。
+`train` は `--request <path>` に加え、opt-in の `--cancel-on-stdin-eof` を取る
+（REQ-34・TASK-34.1-2・#145）。付けると標準入力をキャンセル用パイプとして
+監視し、EOF で worker を止めて予約を解放する（`supervisor.py` の協調キャンセル）。
+標準入力がパイプでなければ起動前に `invalid_request` で拒否する。
+
+`-I`（隔離モード）は必須である。`-I` は `PYTHONPATH`・`PYTHONHOME` 等の
+`PYTHON*` 環境変数とユーザーサイトパッケージ（`site-packages` の外側の
+`~/.local` 等）を無視させ、呼び出し元の環境変数に無関係なモジュール探索パスが
+紛れ込むのを防ぐ（ガード層の観点。REQ-39 に準ずる防御）。venv 自体は
+`pyvenv.cfg` を起点に解決されるため、`-I` を付けても `trainer/.venv` に
+インストール済みの依存（mlx・numpy・onnx）は通常どおり解決できる（実機確認済み:
+`PYTHONPATH=/bogus trainer/.venv/bin/python3 -I -c "import sys; print(sys.path)"`
+の出力に venv の site-packages が含まれることを確認した。証拠種別: 実機）。
+
+`supervisor.py::worker_argv` は本ファイルを `_worker` の起動にも使う
+（`-I <本ファイルの絶対パス> _worker --out-fd <n>` という argv を組み立てる）。
 """
 
 from __future__ import annotations

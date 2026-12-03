@@ -1,27 +1,60 @@
 #!/bin/sh
-# `scripts/sandbox-run.sh` を `log stream` の拒否ログ監視で包み、本ツールの実行プロセスに起因する通信拒否が 0 件かを自動判定する
-# （REQ-38・TASK-38.1-2。出典は PoC-16 の monitored_vertical.sh）。`log show`（事後検索）では拒否ログが取れないため（PoC-16 の実測）、
-# 実行の前に `log stream` を開始し後に止める。集計・判定は `scripts/sandbox_deny_report.py`（`python3 -I`）が行う。
-# 呼び出し元: 人が macOS 実機で直接実行する（実機での確認と拒否ログの記録は人の担当）／crates/cli/tests/sandbox_monitor_script.rs
-#   （偽の `log`・偽の launcher を使うテストハーネス）。
-# 使い方: sandbox-monitor.sh --definition PATH --project-dir DIR --out-dir DIR [--candidates N] [--infer-text TEXT] [--smoke] [--extended]
-#   オプション体系・--project-dir / --out-dir の条件・前提条件は sandbox-run.sh と同じ（違反は invalid_input(64)）。
+# `scripts/sandbox-run.sh`（sandbox 下の 7 工程実行）を `log stream` の拒否ログ監視で包み、
+# 本ツールの実行プロセスに起因する通信拒否が 0 件かを自動判定するスクリプト
+# （REQ-38・TASK-38.1-2。手法の出典は PoC-16 の monitored_vertical.sh）。
+#
+# `log show`（事後検索）では Sandbox の拒否ログが取れないことが PoC-16 で実測されているため、
+# 実行の前に `log stream` を開始し、実行の後に止める（ライブ監視）。集計・判定は
+# `scripts/sandbox_deny_report.py`（標準ライブラリのみ。`python3 -I` で起動）が行う。
+#
+# 呼び出し元: 人が macOS 実機で直接実行する（実機での完走確認と拒否ログの記録は人の担当）／
+# crates/cli/tests/sandbox_monitor_script.rs（偽の `log`・偽の launcher を使うテストハーネス）。
+#
+# 使い方:
+#   sandbox-monitor.sh --definition PATH --project-dir DIR --out-dir DIR
+#                      [--candidates N] [--infer-text TEXT] [--smoke] [--extended]
+#   sandbox-run.sh と同じオプション体系（`--key VALUE` と `--key=VALUE`）。--project-dir は
+#   存在しないこと、--out-dir は存在しないか空であること（違反は invalid_input(64)）。
+#
 # 契約:
-#   - `/usr/bin/log stream --style ndjson --predicate 'process == "kernel" AND eventMessage CONTAINS "deny"'` を sandbox-run.sh の前に
-#     開始し後に停止する。述語・style は定数で弱める経路を設けない。log は絶対パスで PATH を探さない。待機は開始後 3 秒・停止前 60 秒で、
-#     FANDHE_EDGE_LOG_STREAM_WARMUP_SECS・FANDHE_EDGE_LOG_STREAM_TAIL_SECS で上書きできる（不正値は既定へ戻す）。
-#     テスト専用の FANDHE_EDGE_LOG_CMD は log_stream_override:true を記録し evidence_hint を test_harness にする。既定と異なる待機は evidence_hint を test_harness にするだけ。
-#   - 出力先: <out-dir>/run/・log_stream.ndjson（生ログ。0600。他アプリのイベントを含むので PR・Issue へ転記しない）・network_report.json・
-#     monitor.meta.json。工程の stdout・stderr・--infer-text・パスは保存しない。stdout は集計 JSON 1 行（REQ-33）、終了コードは 7 種のみ（REQ-21）。
-#   - fail-closed（runtime_error(70)）: log が実行可能な通常ファイルでない・待機後に生存とヘッダ行を確認できない・陽性対照が失敗した場合は
-#     sandbox-run.sh を起動しない。監視が無効になる条件（stream の実行中の終了・容量超過・ヘッダ欠落・集計器の異常終了）は
-#     network_verdict:"undeterminable"・70。
-#   - 資源上限（REQ-39）: 生ログの容量上限（超過で log を KILL して判定不能）・停止の期限（TERM の後 5 秒で KILL）・独立プロセスグループと監視役。
-#   - 陽性対照（REQ-38・TASK-38.2）: 監視開始とゲート確認の後、sandbox-run.sh の前に、同じ sandbox プロファイルで /usr/bin/curl に
-#     https://example.com（PoC-16 と同じ）へ通信させ、同じ窓で拒否が検出されることを集計器が確かめる。省略する経路は設けない。起動不能・期限（10 秒）超過・
-#     curl 成功・拒否行が 5 秒以内に記録されない場合は 70、最終判定で検出されなければ「0 件」とせず判定不能(70)。上書きは
-#     FANDHE_EDGE_CURL_CMD。記録は <out-dir>/positive_control.meta.json（0600。PID・時刻・終了コード・上書きの有無のみ）。
-#     残るリスク: sandbox が効かない故障時に限り example.com へ 1 回リクエストが出る。
+#   - `/usr/bin/log stream --style ndjson --predicate 'process == "kernel" AND eventMessage CONTAINS "deny"'`
+#     を sandbox-run.sh の実行前に開始し、終了後に停止する。述語・style は定数で、
+#     弱める経路（オプション・環境変数）を設けない。log は絶対パスで PATH を探さない。
+#     テスト専用の上書きは環境変数 FANDHE_EDGE_LOG_CMD で、上書き時は stdout・レポートに
+#     log_stream_override:true・evidence_hint:"test_harness" を記録する
+#   - log が実行可能な通常ファイルでなければ sandbox-run.sh を起動せず runtime_error(70)
+#     （監視なしで実行して証拠を装わない。fail-closed）
+#   - 待機時間: 開始後 3 秒・停止前の余裕 60 秒（PoC-16 と同じ）。環境変数
+#     FANDHE_EDGE_LOG_STREAM_WARMUP_SECS（0〜60）・FANDHE_EDGE_LOG_STREAM_TAIL_SECS（0〜600）で
+#     上書きでき（不正値は既定へ戻す）、既定と異なる値のときは evidence_hint を test_harness にする
+#   - 出力先: <out-dir>/run/（sandbox-run.sh の出力。run.meta.json）・log_stream.ndjson（生ログ。
+#     0600）・network_report.json（集計レポート）・monitor.meta.json
+#   - 生ログには他アプリのイベントが含まれるため PR・Issue へ転記しない（件数は
+#     network_report.json を記録する）。工程の stdout・stderr・--infer-text・パスは保存しない
+#   - stdout は集計 JSON を 1 行だけ出す（REQ-33。固定の文字列と件数のみ。利用者の値は出さない）。
+#     終了コードは 7 種のみ（REQ-21）。判定の意味は sandbox_deny_report.py を参照
+#   - 待機の後、log の生存とヘッダ行の出力を確認できなければ sandbox-run.sh を起動せず
+#     runtime_error(70)（fail-closed）
+#   - 監視が無効になる条件（stream の実行中の終了・容量超過・ヘッダ欠落・集計器の異常終了）は
+#     network_verdict:"undeterminable"・runtime_error(70)
+#   - 資源上限（REQ-39）: 生ログの容量上限（超過で log を KILL して判定不能）・停止の期限
+#     （TERM の後 5 秒で KILL）・独立プロセスグループと監視役（本スクリプトが突然死しても
+#     log を KILL する）
+#   - 陽性対照（REQ-38・TASK-38.2）: 監視の開始とゲートの確認の後、sandbox-run.sh の前に、
+#     同じ sandbox プロファイルの下で curl に意図的な通信（PoC-16 と同じ https://example.com）を
+#     させ、同じ監視窓の中で拒否が検出されることを集計器が確かめる。省略する経路（オプション・
+#     環境変数）は設けない（人が忘れる PoC-16 の逸脱 1 を構造的に防ぐ）。curl は絶対パス
+#     /usr/bin/curl で、テスト専用の上書きは FANDHE_EDGE_CURL_CMD（上書き時は集計器が
+#     evidence_hint を test_harness にする）。起動できない・期限（10 秒）を超えた・curl が成功した・
+#     拒否行が 5 秒以内に記録されない場合は sandbox-run.sh を起動せず runtime_error(70)
+#     （本実行のゲート）。最終判定でも検出されなければ「0 件」とは判定せず判定不能(70)。
+#     記録は <out-dir>/positive_control.meta.json（0600。PID・時刻・終了コード・
+#     上書きの有無のみで、対象 URL は書かない）。
+#     残るリスク: sandbox が効いていない故障時に限り example.com へ 1 回リクエストが出る
+#     （それを検出するのが陽性対照の役割。実行は人が macOS 実機で行う）
+#
+# 前提条件: sandbox-run.sh と同じ（cargo build・uv sync は sandbox の外で先に済ませる。
+# 本スクリプトは通信せず、それらを実行しない）。
 set -eu
 
 # process group 隔離（set -m）のため通常モードの bash で再実行する（1 回だけ。無ければ fail-closed）

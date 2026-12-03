@@ -1,26 +1,83 @@
 #!/bin/sh
-# Mac 実機での動作確認（項目 A〜K）を、PC を変えても同じ手順で再現する入口スクリプト。特定の TASK に対応しない横断の確認ツール
-# （REQ-18・REQ-21・REQ-26・REQ-27・REQ-28・REQ-30・REQ-31・REQ-32・REQ-33・REQ-34・REQ-39・REQ-41〔K。TASK-41.11-1〕）。REQ-38 の
-# sandbox 下の通信 0 件は `sandbox-monitor.sh` の担当で対象外。呼び出し元: 人が macOS 実機で直接実行する（`make real-machine-check
-# ARGS='...'`。`make ci` には含めない）／crates/cli/tests/real_machine_check_script.rs（偽の make・cargo を使うテストハーネス）。本スクリプトは引数検証・作業ディレクトリの用意・
-# CLI の特定だけを行い、項目の実行・要約・伏せ処理・record.json / record.md の生成は scripts/real_machine_check_record.py が行う（「実機」の証拠としての確定は人が行う）。
-# 使い方: real-machine-check.sh --work-dir DIR [--items LIST] [--repeat N] [--quiet-machine] [--with-ci] [--p95-limit-us N]
-#   [--package-limit-bytes N] [--overall-timeout-sec N] [--g-budget-seconds N] [--i-device cpu|gpu] [--k-package DIR] [--k-runs N]
-#   `--key VALUE` と `--key=VALUE` の両方を受ける（値の範囲は引数検証が正）。--work-dir は必須で、存在しないか空、リポジトリ配下でないこと（物理パスで比較）。
-#   --items: A〜K の部分集合（カンマ区切り・大文字・重複不可。既定 B,C,D,E,F,G,H,J。実行順は A→K）。E・J は B と一緒に指定する。
-#     A（--with-ci が要る。通信しうる）・I（GPU を長く占有）・K（--k-package が必須。人が用意し読み取りのみ。REQ-41）は明示したときだけ実行する。
-#   --quiet-machine: 静かな状態という人の申告。あり、かつ低電力モードがオフのときだけ p95 の区分が real_machine。
-#   --i-device: I の証拠種別の申告（cpu→cpu_real_machine・gpu→gpu_real_machine_declared。既定 cpu）。train は現状 CPU 固定で、gpu は人が別手段で切り替えたときだけ指定する。
-#   --overall-timeout-sec: 全体の上限（既定 14400 秒。契約に定めのない暫定値。REQ-39）。超えたら実行中の項目は failed・残りは not_run。
-# 環境変数: FANDHE_EDGE_BIN は CLI のバイナリ（`/` を含むパス。不在・実行不能なら 64）で、未設定なら cargo build --locked --release で作る。
-#   FANDHE_EDGE_MAKE_CMD・FANDHE_EDGE_CARGO_CMD・FANDHE_EDGE_TIME_CMD はテスト専用の代役（絶対パス）で、設定すると evidence_hint は test_harness。
+# Mac 実機での動作確認（項目 A〜K）を、PC を変えても同じ手順で再現するための入口スクリプト
+# （REQ-18・REQ-21・REQ-26・REQ-27・REQ-28・REQ-30・REQ-31・REQ-32・REQ-33・REQ-34・REQ-39・REQ-41（K。TASK-41.11-1）。
+# 特定の TASK には対応しない横断の確認ツール。
+# REQ-38 の sandbox 下の通信 0 件は対象外で、`sandbox-monitor.sh` の担当）。
+#
+# 呼び出し元: 人が macOS 実機で直接実行する（`make real-machine-check ARGS='...'`。`make ci` には含めない）／
+# crates/cli/tests/real_machine_check_script.rs（偽の make・cargo を使うテストハーネス）。
+# このスクリプトは引数の検証・作業ディレクトリの用意・CLI の特定だけを行い、項目の実行・JSON の要約・
+# 伏せ処理・record.json と record.md の生成は scripts/real_machine_check_record.py（標準ライブラリのみ。
+# jq には依存しない）が行う。実行と記録の整形までが責務で、「実機」の証拠としての確定は人が行う。
+#
+# 使い方:
+#   real-machine-check.sh --work-dir DIR [--items LIST] [--repeat N] [--quiet-machine] [--with-ci]
+#                         [--p95-limit-us N] [--package-limit-bytes N] [--overall-timeout-sec N]
+#                         [--g-budget-seconds N] [--i-device cpu|gpu]
+#                         [--k-package DIR] [--k-runs N]
+#   値を取るオプションは `--key VALUE` と `--key=VALUE` の両方を受け付ける。
+#   --work-dir: 必須。存在しないか空のディレクトリで、リポジトリ配下でないこと（物理パスで比較）
+#   --items:    A,B,C,D,E,F,G,H,I,J,K の部分集合（カンマ区切り・大文字・重複不可）。既定は B,C,D,E,F,G,H,J。
+#               実行順は常に A→K。E・J は B の成果物を使うため B と一緒に指定する（B なしの E・J は
+#               invalid_input(64)）。A は通信しうる（--with-ci が要る）、I は 4 回の学習で GPU・時間を
+#               長く占有しうる（#103）ため、既定に入れず `--items I` で明示したときだけ実行する。
+#               K も既定に入れず、`--items K --k-package DIR` で明示したときだけ実行する
+#   G:          `train --all`（探索予算内の全候補の学習。REQ-18）。実 trainer を使う
+#   H:          `train --cancel`・`--status`・クラッシュ検出（REQ-34・REQ-39）。実 trainer を使う
+#   I:          3 seed の再現性と前のモデルとの比較（REQ-26・REQ-27）。学習 4 回
+#   J:          前の版への復帰（REQ-39。B の project を旧プロジェクトに使う）
+#   K:          追加学習の種類（qwen2_lora）のパッケージの容量・最大 RSS・E2E p95（REQ-41・REQ-30・
+#               REQ-31・REQ-39）。パッケージは人が別の手段で用意して --k-package で渡す（読み取りのみ）。
+#               p95 は `infer` 1 回ごとの E2E（プロセスの起動と読み込みを含む。推論のみの p95 ではない）。
+#               infer が exit 64 などで失敗したパッケージは failed になる（正直に記録する）
+#   --k-package: K を指定したら必須（K が無いのに指定すると invalid_input）。存在するディレクトリ
+#               （symlink 不可）で、名前は [A-Za-z0-9_][A-Za-z0-9._-]{0,63}
+#   --k-runs:   K の計測回数（1〜1000。既定 20。別に先頭 1 回のウォームアップを実行する）
+#   --with-ci:  A（make ci）を実行する明示の同意。A は通信を伴いうる（uv sync・advisory DB・npx）。
+#               --items に A があり --with-ci が無ければ invalid_input(64) で何も実行しない
+#   --repeat:   F の回数（1〜1000。既定 50）
+#   --quiet-machine: 他のアプリを閉じた静かな状態という人の申告。あり、かつ低電力モードがオフのときだけ p95 の区分が real_machine
+#   --p95-limit-us / --package-limit-bytes: C-1・C-2 の limits（既定 50000 / 1000）。
+#               --p95-limit-us は 1〜3600000000（定義ファイル側の上限と同じ）、
+#               --package-limit-bytes は 1〜999999999999999（15 桁まで）
+#   --g-budget-seconds: G の探索予算（秒。1〜921600。既定 3600。CLI の `--budget-seconds` と同じ上限）。
+#               小さくすると全候補が予算到達（exit 20）になりうる（それも想定内の結果として記録する）
+#   --i-device: I の証拠種別の申告（cpu・gpu。既定 cpu）。cpu → cpu_real_machine、gpu →
+#               gpu_real_machine_declared。CLI の train は現状 CPU 固定のため、gpu は人が別の手段で
+#               GPU 学習へ切り替えたときだけ指定する
+#   --overall-timeout-sec: 実行全体の上限時間（秒。1〜86400。既定 14400）。契約に定めのない値（自分で決めた暫定値。
+#               REQ-39）。超えたら子のグループを止め、実行中の項目は failed、残りは not_run（reason は
+#               overall_timeout）で record を書いて exit 10。F の --repeat を大きくするときは併せて上げる
+#
+# 環境変数:
+#   FANDHE_EDGE_BIN        CLI のバイナリ（`/` を含むパス。相対は呼び出し時のカレント基準で絶対化する）。
+#                          存在しない・実行できない場合は invalid_input(64)。未設定なら cargo build --locked --release の `compiler-artifact` の executable を使う
+#   FANDHE_EDGE_MAKE_CMD   make の代役（テスト専用。絶対パスの実行ファイル）
+#   FANDHE_EDGE_CARGO_CMD  cargo の代役（テスト専用。絶対パスの実行ファイル）
+#   FANDHE_EDGE_TIME_CMD   /usr/bin/time の代役（テスト専用。絶対パスの実行ファイル。K が使う）。
+#                          未設定なら /usr/bin/time 固定（PATH で探さない）
+#   FANDHE_EDGE_TRAINER_DIR  CLI の train が読む trainer の場所。値は読まず、設定の有無だけを記録する
+#   MAKE_CMD・CARGO_CMD・TIME_CMD のいずれかを設定すると record の evidence_hint は test_harness になる
+#
 # 契約:
-#   - 引数の誤りは CLI・make・cargo を起動する前に {"code":"invalid_input","message":"<固定>"} を 1 行出して exit 64。
-#   - 終了コード（REQ-21）: 全項目 ok なら 0、項目の失敗（未実行の要求項目を含む）や実行中の commit・worktree_clean・CLI の sha256 の変化は
-#     10、スクリプト自身の実行不能や最終 JSON を stdout へ書けない場合は 70。stdout は最後に JSON を 1 つだけ（REQ-33）。パスは書かない。
-#   - 子プロセスには上限時間と出力サイズ上限を設ける（REQ-39。値は real_machine_check_record.py の定数）。cargo は --locked、A 以外の子には
-#     CARGO_NET_OFFLINE=true、全ての子に RUSTUP_AUTO_INSTALL=0（REQ-38）。環境採取は固定の絶対パスと最小の環境で起動し PATH・GIT_* を引き継がない。
-#   - SIGINT・SIGTERM・SIGHUP は子のグループを止め、その時点までの record を書いて exit 70。2 回受けたら KILL して即 exit 70（record なし）。
+#   - 引数の誤りは CLI・make・cargo を起動する前に {"code":"invalid_input","message":"<固定>"} を 1 行出して exit 64
+#   - 終了コード: 全項目 ok なら 0、項目の失敗（または未実行の要求項目）は 10、引数の誤りは 64、
+#     実行中に commit・worktree_clean・CLI の sha256 が変わった場合も 10、
+#     スクリプト自身の実行不能（python3 が無い・作業ディレクトリを作れない・CLI のビルド失敗等。
+#     起動前に分かる入力の誤りの FANDHE_EDGE_BIN の不在・実行不可は 64）は 70（REQ-21）
+#   - 最終 JSON を stdout へ書けなかった場合（閉じたパイプ等）は本来の値によらず 70（REQ-21。record は先に書き終えている）
+#   - stdout は最後に JSON を 1 つだけ出す（REQ-33）: {"code":..,"message":..,"record":"record.json"}。
+#     パスは書かない。進行状況は stderr へ出す。record にはパス・データ本文・stderr の内容を書かない
+#   - 子プロセスには上限時間と出力サイズ上限を設ける（REQ-39。値は real_machine_check_record.py の定数）。
+#     A 以外の子プロセスには CARGO_NET_OFFLINE=true を渡し、cargo は --locked で起動する（REQ-38）。
+#     rustup のツールチェーン自動取得（通信）を止めるため、A を含む全ての子に RUSTUP_AUTO_INSTALL=0 も渡す
+#     （CARGO_NET_OFFLINE は rustup を止めない。A には CARGO_NET_OFFLINE を渡さない）。
+#     全体の上限時間（--overall-timeout-sec）も同様に設ける。上限超過は stdout が固定 JSON
+#     `overall time limit exceeded`・exit 10（終了時の再採取と記録の書き出しは上限の外で行う）。
+#     環境採取（git・sysctl・sw_vers・otool）は固定の絶対パスと最小の環境で起動し、PATH・GIT_* を引き継がない（REQ-38・REQ-39）。
+#     SIGINT・SIGTERM・SIGHUP を受けたら子のグループを止め、その時点までの record を書いて exit 70。
+#     後始末が終わらないときのため、シグナルを 2 回受けたら子のグループへ KILL を送って即座に
+#     exit 70 する（record なし。stdout は固定 JSON `interrupted (forced exit)`。REQ-39）
 # -f: パス名展開を止める（`--items '*'` がカレントのファイル名に化けて検証を通るのを防ぐ）
 set -euf
 # SIGPIPE で shell が死ぬと 141 になる。無視して printf の失敗を戻り値で受け、70 へ写す（REQ-21）

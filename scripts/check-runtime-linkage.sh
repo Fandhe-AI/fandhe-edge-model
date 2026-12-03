@@ -6,7 +6,8 @@
 # cargo は `--locked` で起動し、Cargo.lock を暗黙に更新しない（REQ-38）。
 #
 # 確認対象:
-#   1. CLI バイナリ `fandhe-edge`（`fandhe-edge-train` は Python へ子プロセスでしか到達しない）
+#   1. CLI バイナリ `fandhe-edge`（`fandhe-edge-train` を含むが、Python へは子プロセスでしか
+#      到達せず動的リンクは無い見込み）
 #   2. 推論ランタイムの結合テスト実行ファイル `env_isolation`
 # Darwin では依存ライブラリを再帰的に辿る（直接リンクのみだと間接依存を見逃すため）。
 # 続けて `env -i PATH=/usr/bin:/bin` で env_isolation を実行し、実機での実行記録を採る。
