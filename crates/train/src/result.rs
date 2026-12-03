@@ -1,30 +1,18 @@
 //! 学習ワーカーの標準出力（結果 JSON）の検証済み型（REQ-21・REQ-39）。
 //!
-//! `trainer/src/fandhe_edge_trainer/cli.py::main`・`supervisor.py` が
-//! `print(json.dumps(...))` で出す JSON 1 行を、信頼しない外部入力として
-//! 解析する（学習ワーカーは Rust 側から見て子プロセス。起動そのものは
-//! `crate::process::run_train`〔issue #178〕が担う）。成功時は
-//! `artifact.py::build_artifact` と同じ 11 項目の
-//! 成果物記録、失敗時は `{"status":"error","code":...,"message":...}` を扱う。
+//! `trainer/src/fandhe_edge_trainer/cli.py::main`・`supervisor.py` が `print(json.dumps(...))` で出す JSON 1 行を、信頼しない外部入力として解析する
+//! （起動そのものは `crate::process::run_train` が担う）。成功時は `artifact.py::build_artifact` と同じ 11 項目の成果物記録、
+//! 失敗時は `{"status":"error","code":...,"message":...}` を扱う。
 //!
-//! **ガード層（REQ-39「経路の閉じ込め」「完全性と版」）との関係**: 唯一の
-//! 公開の組み立て経路 [`TrainOutcome::from_worker_stdout`] は、この結果に
-//! 対応する [`crate::request::TrainRequest`] を必須で受け取り、`artifact_dir`
-//! がその `root`／`out_dir` 配下に閉じ込められていること、`kind`・
-//! `kind_version`・`label_order`・`max_bytes`・`candidate_label` が依頼内容と
-//! 一致することを検査する（ワーカーが依頼と異なる種類・未対応の版・root 外
-//! のパス・別種類を名乗る成果物を返しても成功扱いにしない）。`config` は
-//! 「`kind` ごとの既定値（共有 fixture `fixtures/train_contract/
-//! kind_defaults.json`）に `request.config` を上書きした実効 config」との
-//! 完全一致で検査する（[`crate::kind_defaults::effective_config`] 参照。
-//! `kinds/c1.py`・`kinds/c3.py::train` の `{**DEFAULT_CONFIG,
-//! **request.config}` と同じ上書き規則）。fixture に登録の無い `kind` は
-//! 実効 config を算出できないため拒否する。`root` の symlink 解決
-//! （`std::fs::canonicalize`）を挟む点を除き照合は文字列レベルの検査に留まり、
-//! 実際の FS 上の閉じ込め（dir_fd 等の多層防御）は学習ワーカー自身
-//! （`guard.py::confine`）が担う（`crates/train/src/request.rs` のモジュール
-//! doc と同じ設計。詳細は [`expected_artifact_dir`]・
-//! [`canonicalize_root_best_effort`] 参照）。
+//! **ガード層（REQ-39「経路の閉じ込め」「完全性と版」）との関係**: 唯一の公開の組み立て経路 [`TrainOutcome::from_worker_stdout`] は、
+//! 対応する [`crate::request::TrainRequest`] を必須で受け取り、`artifact_dir` がその `root`／`out_dir` 配下に閉じ込められていること、
+//! `kind`・`kind_version`・`label_order`・`max_bytes`・`candidate_label` が依頼内容と一致することを検査する
+//! （依頼と異なる種類・未対応の版・root 外のパス・別種類を名乗る成果物を成功扱いにしない）。
+//! `config` は「`kind` ごとの既定値（共有 fixture `fixtures/train_contract/kind_defaults.json`）に `request.config` を上書きした実効 config」との完全一致で検査する
+//! （[`crate::kind_defaults::effective_config`]。`kinds/c1.py`・`kinds/c3.py::train` の `{**DEFAULT_CONFIG, **request.config}` と同じ上書き規則）。
+//! fixture に登録の無い `kind` は実効 config を算出できないため拒否する。`root` の symlink 解決（`std::fs::canonicalize`）を除き照合は文字列レベルに留まり、
+//! FS 上の閉じ込め（dir_fd 等の多層防御）は学習ワーカー自身（`guard.py::confine`）が担う（`request.rs` のモジュール doc と同じ設計。
+//! 詳細は [`expected_artifact_dir`]・[`canonicalize_root_best_effort`]）。
 
 use fandhe_edge_core::artifact_meta::PackageInputRepresentation;
 use fandhe_edge_core::exitcode::ExitCode;
@@ -42,7 +30,7 @@ use crate::request::{LabelOrder, TrainRequest};
 /// [`RawOutcome`] の各フィールドは素の `Option<T>` のままだと、キー欠落時の
 /// `None` とキーはあるが値が `null` の場合の `None` を区別できない。結果
 /// `"status":"ok"` に余分な `"code":null` を足した出力まで正当な成功結果として
-/// 受理してしまっていた（REQ-21・REQ-39・P1。codex 指摘 PR #220）。
+/// 受理してしまう（REQ-21・REQ-39）。
 fn deserialize_present<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     T: Deserialize<'de>,
@@ -205,8 +193,8 @@ impl ArtifactRecord {
 /// に限定する（`errors.py`・`contract.py`・`guard.py`・`artifact.py`・
 /// `cli.py`・`supervisor.py`・`budget.py`・`kinds/__init__.py`・`kinds/c1.py`・
 /// `kinds/c3.py`）。任意の `[a-z_]+` 文字列を検証済みとして受理すると、
-/// ワーカーが本来返さないコード（例: `"success"`）を許してしまう（PR #220
-/// レビュー指摘 P1）ため、許可リストで検証し、未知のコードは
+/// ワーカーが本来返さないコード（例: `"success"`）を許してしまうため、
+/// 許可リストで検証し、未知のコードは
 /// [`TrainResultError::InvalidFailureCode`]（呼び出し元は
 /// `runtime_error`／`RuntimeError`〔70〕として扱う）として拒否する
 /// （fail-closed）。この一致は `crates/train/tests/failure_code_matches_trainer.rs`
@@ -396,7 +384,7 @@ impl WorkerFailure {
 /// フィールドから別 crate が検証済み [`ArtifactRecord`] を使って任意の
 /// `artifact_dir` を持つ成功結果を直接組み立て、`from_worker_stdout` の経路
 /// 検証（ガード層「経路の閉じ込め」）を迂回できてしまうため
-/// （REQ-39・P0。codex review PR #220）。`enum` の `pub` バリアントは
+/// （REQ-39）。`enum` の `pub` バリアントは
 /// フィールド単位で非公開にできない（フィールドが public な struct-like
 /// variant になる）ため、フィールド非公開の struct を経由させて型で防ぐ
 /// （`crates/core/src/definition.rs`・本 crate の `TrainRequest` と同じ設計）。
@@ -419,7 +407,7 @@ pub enum ValidationPredictionStatus {
 
 /// 学習ジョブ内で採点した validation の予測 1 件（`{id,status,predicted_label}`。
 /// 既存の推論出力〔`prediction_record_to_json_line`〕と同じ形から `scores` を
-/// 除いたもの。REQ-27・issue #84 PR #238・選択肢 2）。
+/// 除いたもの。REQ-27）。
 ///
 /// `Debug` は `status` のみで、`id`・`predicted_label`（学習・評価データ由来の
 /// 予測ラベル）を出力しない（`.claude/rules/security.md`）。構築できるのは
@@ -532,7 +520,7 @@ struct RawOutcome {
     // `"key":null` が明示された場合。`TrainOutcome::from_worker_stdout` は
     // どちらも「値が確定していない」として拒否するが、フィールドの組み合わせ
     // 検査自体は「キーが無いこと」だけを許可し、「値が null であること」は
-    // 許可しない（REQ-21・REQ-39・P1。codex 指摘 PR #220）。
+    // 許可しない（REQ-21・REQ-39）。
     #[serde(default, deserialize_with = "deserialize_present")]
     artifact_dir: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_present")]
@@ -567,7 +555,7 @@ struct RawArtifact {
     // `#[serde(default)]` を付けない: 11 項目の成果物契約（REQ-21）で
     // `config` は必須フィールド。ワーカー出力に `config` が欠落した場合、
     // 空オブジェクトへ暗黙補完すると契約を満たさない出力を成功として
-    // 受理してしまう（REQ-39「完全性と版」・P1。codex review PR #220）。
+    // 受理してしまう（REQ-39「完全性と版」）。
     // 欠落時は `serde_json::from_str` がここでエラーになり、呼び出し元は
     // `TrainResultError::NotJson` として拒否する（`kind`・`label_order` 等
     // 他の必須フィールドと同じ扱い）。
@@ -691,13 +679,12 @@ fn is_syntactically_valid_created_utc(value: &str) -> bool {
 /// `artifact_dir` を組み立てるため、`root` が `.`・連続スラッシュを
 /// 含む正当な絶対パスの場合（`..` は #256 以降 `TrainRequest` が拒否するが、
 /// 本関数の `..` 処理は多層防御として残す）、正規化しない文字列比較では正常な結果まで
-/// `runtime_error` にしてしまっていた（REQ-39・P1。codex review・cursor[bot]
-/// 重複指摘。PR #220）。
+/// `runtime_error` にしてしまう（REQ-39）。
 ///
 /// 本関数自体は `..`／`.`／連続スラッシュの除去のみを行い、symlink の解決は
 /// しない（ファイルシステムへ触れない純粋な文字列操作）。symlink を含む
 /// `root` の解決は [`expected_artifact_dir`] が `std::fs::canonicalize` で
-/// 別途行う（REQ-39・P1。codex 指摘 PR #220）。
+/// 別途行う（REQ-39）。
 fn normalize_absolute_path(path: &str) -> String {
     let mut components: Vec<&str> = Vec::new();
     for part in path.split('/') {
@@ -766,9 +753,8 @@ fn canonicalize_root_best_effort(root: &str) -> String {
 /// は `predicted_label` が文字列、`abstain`／`error` は `null` でなければならない。
 /// `id` の順序・件数の一致は検査しない（呼び出し元の `crate::search` が
 /// 既存の record_id 照合で候補単位に処理する）。件数が入力より多い場合も
-/// ここでは拒否しない（Cursor 指摘対応。issue #84 PR #238 レビュー: 結果全体の
-/// 拒否は探索全体の失敗になる。件数は結果のバイト長上限〔リクエストごとに
-/// 正確に計算〕で有界）。
+/// ここでは拒否しない（結果全体の拒否は探索全体の失敗になる。件数は結果の
+/// バイト長上限〔リクエストごとに正確に計算〕で有界）。
 fn parse_validation_predictions(
     items: Vec<RawValidationPrediction>,
 ) -> Result<Vec<ValidationPrediction>, TrainResultError> {
@@ -856,7 +842,7 @@ impl TrainOutcome {
                 // （`Some(Some(_))`）、`code`／`message` はキー自体が無いこと
                 // （`None`）を要求する。`"code":null` のようにキーは在るが値が
                 // `null` の場合（`Some(None)`）は、キー欠落と区別してここで
-                // 拒否する（REQ-21・REQ-39・P1。codex 指摘 PR #220）。
+                // 拒否する（REQ-21・REQ-39）。
                 let (
                     Some(Some(artifact_dir)),
                     Some(Some(mut raw_artifact)),
@@ -894,8 +880,8 @@ impl TrainOutcome {
                         field: "artifact_dir",
                     });
                 }
-                // 依頼内容との一致（REQ-39・P1）: `kind` ごとの許可版一覧は
-                // 本 crate では確定していない（PR #220）ため、ここでは
+                // 依頼内容との一致（REQ-39）: `kind` ごとの許可版一覧は
+                // 本 crate では確定していないため、ここでは
                 // 「依頼した内容がそのまま返ってきたか」だけを検査する。
                 if raw_artifact.kind != request.kind() {
                     return Err(TrainResultError::ArtifactMismatch { field: "kind" });
@@ -905,9 +891,8 @@ impl TrainOutcome {
                         field: "kind_version",
                     });
                 }
-                // `config` は完全一致で検査する（REQ-19・REQ-21・REQ-39・P1。
-                // codex 指摘 PR #220「成果物の追加 config 値を検証せず成功
-                // 扱いにしている」）: `kinds/c1.py`・`kinds/c3.py::train` は
+                // `config` は完全一致で検査する（REQ-19・REQ-21・REQ-39。成果物の
+                // 追加 config 値を検証せず成功扱いにしないため）: `kinds/c1.py`・`kinds/c3.py::train` は
                 // `{**DEFAULT_CONFIG, **request.config}` で `kind` ごとの既定値を
                 // 補完した実効 config を `trained.config` として返し、
                 // `cli.py::run_worker_train` はその値を成果物へ記録する。
@@ -919,9 +904,8 @@ impl TrainOutcome {
                 // 「defaults(kind) に request.config を上書きした実効 config」
                 // を Rust 側でも独立に算出して完全一致を要求する。これにより
                 // 未知のキーの追加・既定値の書き換え・明示値の書き換えを
-                // すべて拒否できる（旧 `config_matches_explicit_keys` の
-                // 部分一致では、`request.config` が空の場合に成果物の
-                // `config` を無検査で受理してしまっていた）。
+                // すべて拒否できる（部分一致では、`request.config` が空の場合に
+                // 成果物の `config` を無検査で受理してしまう）。
                 let Some(expected_config) =
                     crate::kind_defaults::effective_config(request.kind(), request.config())
                 else {
@@ -952,9 +936,9 @@ impl TrainOutcome {
                 if raw_artifact.onnx_file != "model.onnx" {
                     return Err(TrainResultError::MalformedArtifact { field: "onnx_file" });
                 }
-                // 完全性と版（REQ-39・P1）: `selector_version` は対応版の許可
+                // 完全性と版（REQ-39）: `selector_version` は対応版の許可
                 // リストで検証する。空文字列・未対応版の成功結果を検証済みと
-                // して受理しない（codex review PR #220）。
+                // して受理しない。
                 if !crate::limits::ALLOWED_SELECTOR_VERSIONS
                     .contains(&raw_artifact.selector_version.as_str())
                 {
@@ -962,7 +946,7 @@ impl TrainOutcome {
                         field: "selector_version",
                     });
                 }
-                // 依頼内容との一致（REQ-21・REQ-39・P1。codex 指摘 PR #220）:
+                // 依頼内容との一致（REQ-21・REQ-39）:
                 // `cli.py::run_worker_train` は `candidate_label=request.kind`
                 // を記録する（`artifact.py` モジュール doc「複数候補からの
                 // 選定は行わないため `candidate_label` は `kind` と同じ」）。
@@ -1096,8 +1080,7 @@ mod tests {
     // `config` は `test_request()` の `config`（空オブジェクト）に対応する
     // 実効 config、すなわち `c3.DEFAULT_CONFIG` そのもの
     // （`fixtures/train_contract/kind_defaults.json` の `c3` と同じ値。
-    // REQ-19・REQ-21・REQ-39・P1。codex 指摘 PR #220「成果物の追加 config
-    // 値を検証せず成功扱いにしている」対応で完全一致検査に変更したため、
+    // REQ-19・REQ-21・REQ-39。`config` は完全一致検査のため、
     // 空オブジェクトのままでは拒否されてしまう）。
     const VALID_OK_JSON: &str = r#"{"status":"ok","artifact_dir":"/fandhe-edge-fixture-root/out","artifact":{"kind":"c3","kind_version":1,"selector_version":"0.1","config":{"lr":0.001,"weight_decay":0.0001,"epochs":40,"batch_size":64,"emb":64,"filters":128,"widths":[3,5,7],"dropout":0.3},"label_order":["a","b"],"output_type":"choice","max_bytes":512,"onnx_file":"model.onnx","onnx_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","created_utc":"2026-09-28T00:00:00Z","candidate_label":"c3"},"empty_input_ids":[0]}"#;
 
@@ -1166,7 +1149,7 @@ mod tests {
         }
     }
 
-    /// REQ-21・REQ-39・P1（codex 指摘 PR #220）: `code` は許可リスト
+    /// REQ-21・REQ-39: `code` は許可リスト
     /// （[`FailureCode`]）に一致する値のみ受理する。ワーカーが返しえない
     /// コード（`"[a-z_]+"` には一致するが許可リスト外。例: `"success"`）は
     /// `InvalidFailureCode` として拒否し、検証済みとして受理しない。
@@ -1269,7 +1252,7 @@ mod tests {
         );
     }
 
-    /// REQ-39・P0（codex review PR #220）: `artifact_dir` が `request` の
+    /// REQ-39: `artifact_dir` が `request` の
     /// `root`／`out_dir` と無関係な絶対パスの場合は拒否する。
     #[test]
     fn req39_rejects_artifact_dir_outside_request_root() {
@@ -1314,7 +1297,7 @@ mod tests {
         ));
     }
 
-    /// REQ-39・P1（codex review PR #220）: `kind` が依頼内容と異なる場合は
+    /// REQ-39: `kind` が依頼内容と異なる場合は
     /// 成功扱いにしない。
     #[test]
     fn req39_rejects_artifact_kind_mismatching_request() {
@@ -1387,7 +1370,7 @@ mod tests {
         .expect("test request params must be valid")
     }
 
-    /// REQ-19・REQ-21・REQ-39・P1（codex 指摘 PR #220）: リクエストが明示した
+    /// REQ-19・REQ-21・REQ-39: リクエストが明示した
     /// `config` のキーが成果物で書き換わっている場合は成功扱いにしない
     /// （`kind` ごとの既定値補完の陰に、依頼したハイパーパラメータの書き換え
     /// を隠せてはいけない）。
@@ -1434,7 +1417,7 @@ mod tests {
         serde_json::to_string(&config).expect("serialize config fragment")
     }
 
-    /// REQ-18・REQ-19・REQ-21・REQ-39・P1（codex 指摘 PR #220）: `config` を
+    /// REQ-18・REQ-19・REQ-21・REQ-39: `config` を
     /// 省略した・一部だけ指定したリクエストでは、`kinds/c1.py`・
     /// `kinds/c3.py::train` が `kind` ごとの既定値で補完した実効 config を
     /// 成果物へ記録する。「defaults(kind) に request.config を上書きした
@@ -1526,8 +1509,7 @@ mod tests {
         }
     }
 
-    /// REQ-19・REQ-21・REQ-39・P1（codex 指摘 PR #220 P1「成果物の追加
-    /// config 値を検証せず成功扱いにしている」）: `request.config` が空でも、
+    /// REQ-19・REQ-21・REQ-39: `request.config` が空でも、
     /// 成果物の `config` が `kind` の既定値と異なれば拒否する（空リクエスト
     /// に対して任意の `config` を成功扱いにしない）。
     #[test]
@@ -1564,9 +1546,8 @@ mod tests {
         ));
     }
 
-    /// REQ-19・REQ-21・REQ-39・P1: リクエストが明示していないキー（既定値
-    /// 側）が書き換えられている場合も拒否する（旧・部分一致では検出できな
-    /// かった。codex 指摘の中心ケース）。
+    /// REQ-19・REQ-21・REQ-39: リクエストが明示していないキー（既定値
+    /// 側）が書き換えられている場合も拒否する（部分一致では検出できない）。
     #[test]
     fn req39_rejects_artifact_config_with_altered_default_value() {
         let mut requested = serde_json::Map::new();
@@ -1622,7 +1603,7 @@ mod tests {
         ));
     }
 
-    /// REQ-21・REQ-39・P1（codex 指摘 PR #220）: `candidate_label` が依頼した
+    /// REQ-21・REQ-39: `candidate_label` が依頼した
     /// `kind` と異なる場合は成功扱いにしない
     /// （`cli.py::run_worker_train` は `candidate_label=request.kind` を記録する）。
     #[test]
@@ -1657,7 +1638,7 @@ mod tests {
         .expect("test request params must be valid")
     }
 
-    /// REQ-39・P1（codex review・cursor[bot] 重複指摘。PR #220）: `root` が
+    /// REQ-39: `root` が
     /// `.`・連続スラッシュ・末尾スラッシュを含む正当な絶対パスでも、正規化後に一致する
     /// `artifact_dir` は拒否しない。
     #[test]
@@ -1677,7 +1658,7 @@ mod tests {
         }
     }
 
-    /// REQ-39・P1（完全性と版。codex review PR #220）: `selector_version` が
+    /// REQ-39（完全性と版）: `selector_version` が
     /// 対応版の許可リストに無い場合は成功扱いにしない（空文字列を含む）。
     #[test]
     fn req39_rejects_unsupported_selector_version() {
@@ -1700,7 +1681,7 @@ mod tests {
         }
     }
 
-    /// REQ-39・P1（codex 指摘 PR #220）: `root` の途中に symlink を含む正当な
+    /// REQ-39: `root` の途中に symlink を含む正当な
     /// リクエストで、`root` を `os.path.realpath` した先を `artifact_dir` と
     /// して返すワーカー出力を拒否しない（symlink 解決なしの文字列正規化だけ
     /// では実在パスの相違により `runtime_error` を誤検出していた）。
@@ -1752,7 +1733,7 @@ mod tests {
         }
     }
 
-    /// REQ-21・REQ-39・P1（codex 指摘 PR #220）: 成功結果で `config` が欠落
+    /// REQ-21・REQ-39: 成功結果で `config` が欠落
     /// している場合、空オブジェクトへ補完せず拒否する（11 項目の成果物契約を
     /// 満たさない出力を成功扱いにしない）。
     #[test]
@@ -1762,8 +1743,7 @@ mod tests {
         assert!(matches!(err, TrainResultError::NotJson { .. }));
     }
 
-    /// REQ-21・REQ-39・P1（codex 指摘 PR #220「成功結果の余分な null フィール
-    /// ドを拒否する」）: `status:"ok"` に `"code":null`／`"message":null` を
+    /// REQ-21・REQ-39: `status:"ok"` に `"code":null`／`"message":null` を
     /// 加えた出力を成功扱いにしない。`Option<String>` のままだとキー欠落と
     /// 区別できず誤って受理していた（[`deserialize_present`] 参照）。
     #[test]
@@ -1804,8 +1784,7 @@ mod tests {
     /// 未知フィールド名（秘密風の文字列を想定）が、`Display`／`Debug` の
     /// どちらにも現れない。`serde_json::Error::to_string()` を経由すると
     /// `unknown field \`secret_key_XYZ\`, expected ...` のように出力の
-    /// キー名がそのまま出てしまうため、位置情報のみを保持する（PR #220
-    /// レビュー指摘 P0）。
+    /// キー名がそのまま出てしまうため、位置情報のみを保持する。
     #[test]
     fn req39_unknown_field_secret_does_not_leak_into_error_text() {
         let without_trailing_brace = &VALID_OK_JSON[..VALID_OK_JSON.len() - 1];
@@ -1836,7 +1815,7 @@ mod tests {
         }
     }
 
-    // ---- validation_predictions（REQ-18・REQ-27・REQ-39。issue #84 PR #238・選択肢 2）----
+    // ---- validation_predictions（REQ-18・REQ-27・REQ-39）----
 
     fn request_with_validation(n: usize) -> TrainRequest {
         let inputs = (0..n)
@@ -1971,7 +1950,7 @@ mod tests {
         ));
     }
 
-    /// (Cursor 指摘対応・issue #84 PR #238 レビュー) 予測列が入力より多くても、
+    /// 予測列が入力より多くても、
     /// 結果の解析では拒否しない（結果全体の拒否は探索全体の失敗になるため）。
     /// 件数の不一致は呼び出し元（`crate::search`）が候補単位の `ScoringFailed`
     /// にする。

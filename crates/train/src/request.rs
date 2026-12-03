@@ -1,26 +1,16 @@
-//! 学習リクエスト JSON（Rust 側 CLI が学習ワーカーへ渡す入力。子プロセスへの
-//! 配線は `crate::process::run_train`〔issue #178〕）の検証済み型
-//! （REQ-18・REQ-19・REQ-39）。
+//! 学習リクエスト JSON（Rust 側 CLI が学習ワーカーへ渡す入力。配線は `crate::process::run_train`）の検証済み型（REQ-18・REQ-19・REQ-39）。
 //!
-//! スキーマは `trainer/src/fandhe_edge_trainer/contract.py`（schema_version 1）
-//! と同じ 13 項目に加え、任意項目 `validation_inputs`（学習ジョブ内での採点用
-//! validation 入力。`{id,input}` のみで正解ラベルは持たない。[`ValidationInput`]・
-//! REQ-27）を持つ。値の検証は同モジュール・`limits.py`・`guard.py` の
-//! 実装を書き起こしたもので、Python 側が返す `code`／終了コードと一致する
-//! ことを共有 fixture（`fixtures/train_contract/`）で照合する
-//! （`crates/train/tests/train_contract_fixture.rs`）。
+//! スキーマは `trainer/src/fandhe_edge_trainer/contract.py`（schema_version 1）と同じ 13 項目に加え、任意項目 `validation_inputs`
+//! （学習ジョブ内での採点用 validation 入力。`{id,input}` のみで正解ラベルは持たない。[`ValidationInput`]・REQ-27）を持つ。
+//! 値の検証は同モジュール・`limits.py`・`guard.py` の実装を書き起こしたもので、Python 側が返す `code`／終了コードと一致することを
+//! 共有 fixture（`fixtures/train_contract/`）で照合する（`crates/train/tests/train_contract_fixture.rs`）。
 //!
 //! # 経路の閉じ込めについて
 //!
-//! `root`・`train_path`・`out_dir` はここでは**文字列としての構文検査のみ**を
-//! 行う（空・NUL・絶対/相対の取り違え・`..` 構成要素の拒否は 3 フィールド共通。
-//! `.` のみの拒否は相対パスの `train_path`・`out_dir` のみで、`root` は `.`・
-//! 末尾 `/`・連続 `/` を受理する。`root` の `..` 拒否は #256）。
-//! ファイルシステムへの実際の閉じ込め（存在確認・dir_fd による symlink 対策）
-//! は行わない。これは学習ワーカー自身が多層防御として `guard.py::confine` で
-//! 検証する設計（`contract.py` のモジュール docstring 参照）であり、Rust 側
-//! ガード層（TASK-39.x）が別途 fs 上の検証を担う計画のため、本 crate では
-//! 二重実装しない。
+//! `root`・`train_path`・`out_dir` は**文字列としての構文検査のみ**を行う（空・NUL・絶対/相対の取り違え・`..` 構成要素の拒否は 3 フィールド共通。
+//! `.` のみの拒否は相対パスの `train_path`・`out_dir` のみで、`root` は `.`・末尾 `/`・連続 `/` を受理する。`root` の `..` 拒否は #256）。
+//! ファイルシステム上の閉じ込め（存在確認・dir_fd による symlink 対策）は、学習ワーカー自身の多層防御（`guard.py::confine`。`contract.py` の
+//! モジュール docstring 参照）と Rust 側ガード層（TASK-39.x）が担うため、本 crate では二重実装しない。
 
 use std::collections::HashSet;
 
@@ -197,7 +187,7 @@ fn json_escaped_len_bound(s: &str) -> usize {
 }
 
 /// `validation_inputs` 付きリクエストの結果 JSON の最大バイト数（読み取り上限）を
-/// 正確に計算する（P1 指摘対応。issue #84 PR #238 レビュー）。
+/// 正確に計算する。
 ///
 /// `MAX_RESULT_BYTES`（従来の上限。artifact 等）＋ 配列の余裕 ＋
 /// Σ（予測 1 件の固定部分 ＋ その `id` のエスケープ後の最大長 ＋ ラベル集合のうち
@@ -309,8 +299,7 @@ struct RawTrainRequest {
     /// 拒否する（`deserialize_present` 参照）。`contract.py::validate_request`
     /// が `raw.get(field, DEFAULT)` を使うため、キーが存在して値が `null` の
     /// 場合は `DEFAULT` へ解決されず `isinstance(None, int)` が `False` に
-    /// なって `invalid_request` を返すことと揃える（REQ-39・Bugbot 指摘。
-    /// PR #220）。
+    /// なって `invalid_request` を返すことと揃える（REQ-39）。
     #[serde(default, deserialize_with = "deserialize_present")]
     time_limit_seconds: Option<u32>,
     #[serde(default, deserialize_with = "deserialize_present")]
@@ -325,7 +314,7 @@ struct RawTrainRequest {
 /// 解析する（`T::deserialize` は JSON `null` を受け付けないため、明示的な
 /// `null` はここでエラーになる）。`Option<T>::deserialize` を素の型で使うと
 /// 「省略」と「明示的な `null`」を区別できず、どちらも `None` になってしまう
-/// ため必要（REQ-39・Bugbot 指摘。PR #220。標準的な serde イディオム）。
+/// ため必要（REQ-39。標準的な serde イディオム）。
 fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -408,7 +397,7 @@ pub(crate) fn relative_path_components(value: &str) -> Vec<&str> {
 /// `limit` を超えた時点で `Err` を返し、以降の書き込み（`serde_json` の
 /// 直列化）を打ち切る。`validation_inputs` 等との合計が大きくなっても、
 /// [`MAX_REQUEST_BYTES`] を大幅に超えるメモリを先に確保しないための資源上限
-/// （REQ-39「資源の上限」・P1。codex review PR #220）。
+/// （REQ-39「資源の上限」）。
 struct LimitedVecWriter {
     buf: Vec<u8>,
     limit: usize,
@@ -519,7 +508,7 @@ impl TrainRequest {
     /// は生バイト長を先に [`MAX_REQUEST_BYTES`] 以下へ制限済みで、`config` は
     /// その一部）に限って使う。解析後の再直列化の長さ（指数表記の数値等で
     /// 伸びうる）で、上限内の入力を Rust 側だけが拒否しないようにする
-    /// （入出力契約を変えない。codex review PR #260）。
+    /// （入出力契約を変えない）。
     fn new_with_bounded_config(params: TrainRequestParams) -> Result<Self, TrainRequestError> {
         if params.kind.is_empty() {
             return Err(TrainRequestError::EmptyKind);
@@ -563,8 +552,8 @@ impl TrainRequest {
         })
     }
 
-    /// 学習ジョブ内での採点用 validation 入力を付ける（REQ-18・REQ-27。
-    /// issue #84 PR #238・選択肢 2）。正解ラベルは受け取らない。検証は
+    /// 学習ジョブ内での採点用 validation 入力を付ける（REQ-18・REQ-27）。
+    /// 正解ラベルは受け取らない。検証は
     /// [`validate_validation_inputs`] と同じ規則で fail-closed に行い、
     /// 入力は 1 件以上でなければならない（付けない場合は
     /// `validation_inputs` キー自体を出力しない）。
@@ -575,8 +564,7 @@ impl TrainRequest {
         validate_validation_inputs(&inputs)?;
         // 結果の上限をリクエストごとに正確に計算し、固定の上限
         // （`MAX_RESULT_BYTES_WITH_VALIDATION`）を超えるなら、学習を始める前に
-        // 拒否する（正常な結果が上限で弾かれる状況を作らない。P1 指摘対応。
-        // issue #84 PR #238 レビュー）。
+        // 拒否する（正常な結果が上限で弾かれる状況を作らない）。
         let bound = validation_result_bytes_bound(
             self.label_order.as_slice(),
             inputs.iter().map(ValidationInput::id),
@@ -655,9 +643,7 @@ impl TrainRequest {
     /// リクエスト全体の大きさはここで検査する。[`LimitedVecWriter`] へ書き込みながら
     /// [`MAX_REQUEST_BYTES`] 超過を検出した時点で直列化を打ち切ることで、
     /// 外部由来の巨大な `config` を渡された場合でも上限を超える確保を
-    /// 先に行わない（REQ-39 ガード層「資源の上限」・P1。codex review
-    /// PR #220: 旧実装は `serde_json::to_vec` で全体を確保してから長さを
-    /// 検査していた）。
+    /// 先に行わない（REQ-39 ガード層「資源の上限」）。
     pub fn to_json_vec(&self) -> Result<Vec<u8>, TrainRequestError> {
         let wire = WireTrainRequest {
             schema_version: REQUEST_SCHEMA_VERSION,
@@ -854,7 +840,7 @@ mod tests {
         assert!(!text.contains("SECRET"));
     }
 
-    /// REQ-39・codex review PR #260: 生バイト長が上限以下なら、再直列化で `config` が
+    /// REQ-39: 生バイト長が上限以下なら、再直列化で `config` が
     /// 上限を超える入力（指数表記の数値を多数含む）も `from_json_slice` は受理する。
     #[test]
     fn req39_from_json_slice_accepts_input_whose_config_grows_on_reserialize() {
@@ -994,8 +980,7 @@ mod tests {
     /// 風の文字列を含めても、`Display`／`Debug` のどちらにも現れない
     /// （`serde_json::Error::to_string()` を経由すると
     /// `unknown field \`secret_key_XYZ\`, expected ...` のように入力由来の
-    /// キー名がそのまま出てしまうため、位置情報のみを保持する。PR #220
-    /// レビュー指摘 P0）。
+    /// キー名がそのまま出てしまうため、位置情報のみを保持する）。
     #[test]
     fn req39_unknown_field_secret_does_not_leak_into_error_text() {
         let json = br#"{
@@ -1025,7 +1010,7 @@ mod tests {
     /// `-Infinity`）を含むリクエストは、`serde_json::Value` へのデシリアライズ
     /// 自体が構文エラーとして拒否する（学習ワーカーの
     /// `contract.py::parse_request_bytes` が同じトークンを全体として拒否する
-    /// ことと揃える。PR #220 Bugbot 指摘の確認）。
+    /// ことと揃える）。
     #[test]
     fn req39_rejects_non_json_number_tokens_in_config() {
         for token in ["NaN", "Infinity", "-Infinity"] {

@@ -39,8 +39,7 @@ pub enum TrainRequestError {
     /// 保持しない。エラー文言には解析対象のキー名・値がそのまま埋め込まれ
     /// うるため（例: 未知フィールド名。`config` は利用者が任意のキーを
     /// 指定できる）、位置情報だけを渡すことでデータ本文の転記を防ぐ
-    /// （`.claude/rules/security.md`「秘密情報の混入防止」。PR #220
-    /// レビュー指摘 P0）。
+    /// （`.claude/rules/security.md`「秘密情報の混入防止」）。
     NotJson {
         line: usize,
         column: usize,
@@ -281,7 +280,7 @@ pub enum TrainResultError {
     /// JSON として解析できない（構文エラー・重複キー・未知フィールド・型
     /// 不一致等）。`TrainRequestError::NotJson` と同じ理由で、位置情報
     /// （`line`／`column`）と `classify()` の分類のみを保持し、エラー文言
-    /// は保持しない（`.claude/rules/security.md`。PR #220 レビュー指摘 P0）。
+    /// は保持しない（`.claude/rules/security.md`）。
     NotJson {
         line: usize,
         column: usize,
@@ -308,12 +307,11 @@ pub enum TrainResultError {
     /// [`crate::request::TrainRequest`] の値と完全一致しない（REQ-39 ガード層
     /// 「完全性と版」・REQ-21 入出力契約。ワーカーが依頼と異なる種類・
     /// 未対応の版・別種類を名乗る成果物を返しても成功扱いにしないための検査。
-    /// `kind` ごとの許可版一覧は本 crate の対象外〔未確定。PR #220 参照〕
-    /// のため、ここでは「依頼内容と一致するか」だけを検査する）。`config`
-    /// は「defaults(kind) に `request.config` を上書きした実効 config」との
-    /// 完全一致で検査する（[`crate::kind_defaults::effective_config`] 参照。
-    /// codex 指摘 PR #220 P1「成果物の追加 config 値を検証せず成功扱いに
-    /// している」。旧・部分一致の `config_matches_explicit_keys` は撤去した）。
+    /// `kind` ごとの許可版一覧は本 crate の対象外〔未確定〕のため、ここでは
+    /// 「依頼内容と一致するか」だけを検査する）。`config` は「defaults(kind)
+    /// に `request.config` を上書きした実効 config」との完全一致で検査する
+    /// （[`crate::kind_defaults::effective_config`] 参照。成果物の追加 config
+    /// 値を検証せず成功扱いにしないため）。
     ArtifactMismatch { field: &'static str },
     /// `kind` が [`crate::kind_defaults`] の共有 fixture
     /// （`fixtures/train_contract/kind_defaults.json`）に登録されていない
@@ -437,18 +435,15 @@ pub enum TrainProcessError {
     /// でも本バリアント（`exit_code()` は常に `LimitExceeded`）を返す。
     /// 回収の失敗を理由に `WallTimeout` の代わりに回収エラーを返すと、
     /// 壁時計タイムアウトが `LimitExceeded`（20）ではなく `RuntimeError`
-    /// （70）に化けてしまい REQ-21 の終了コード契約に違反する（codex/review
-    /// 指摘 P1「wall timeout 超過後 wait_after_kill(...)? 失敗で WallTimeout
-    /// が KillWaitTimedOut／Wait に化ける」。issue #178 PR #233 レビュー。
-    /// Cursor Bugbot 指摘 Medium も同一事象）。`child_reaped: false` は
+    /// （70）に化けてしまい REQ-21 の終了コード契約に違反する。
+    /// `child_reaped: false` は
     /// プロセスが OS 上にゾンビとして残り続ける可能性があることを呼び出し元
     /// へ伝える診断情報として使う。
     WallTimeout { limit_ms: u64, child_reaped: bool },
     /// `SIGKILL` 送出後の直接の子プロセスの終了待ちが
     /// [`crate::process::KILL_WAIT_TIMEOUT`] 以内に完了しなかった
-    /// （割り込み不可能な OS 側の待ち〔D state〕等、極めて稀なケース。
-    /// Cursor Bugbot 指摘 Medium「Timeout wait can block forever」。issue
-    /// #178 PR #233 レビュー）。無期限に `Child::wait()` を待ち続けると
+    /// （割り込み不可能な OS 側の待ち〔D state〕等、極めて稀なケース）。
+    /// 無期限に `Child::wait()` を待ち続けると
     /// 呼び出しスレッド自体が資源の上限なくブロックしてしまうため、上限で
     /// 打ち切って呼び出し元へ制御を返す（プロセス自体は OS 上にゾンビ
     /// として残り続ける可能性があり、確実な後始末を主張しない。fail-closed。
@@ -466,8 +461,7 @@ pub enum TrainProcessError {
     /// （`StdoutIncomplete` と同じ原因〔孤児プロセスがパイプを保持〕で
     /// 起こりうる。標準出力側だけを検査し標準エラー側のタイムアウトを
     /// `stderr_truncated: true` のまま成功扱いにすると、学習が継続中でも
-    /// 成功として返してしまう〔codex/review 指摘。issue #178 PR #233
-    /// レビュー〕ため、読み取り未完了は標準出力と同様にエラーとして扱う。
+    /// 成功として返してしまうため、読み取り未完了は標準出力と同様にエラーとして扱う。
     /// REQ-39「資源の上限」）。
     StderrIncomplete,
     /// [`crate::process::RunLimits::with_wall_timeout`] に渡した値が不正

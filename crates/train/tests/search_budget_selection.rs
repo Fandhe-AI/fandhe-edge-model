@@ -78,8 +78,7 @@ impl Groupable for SplitGroupable {
 }
 
 /// `VALIDATION_RECORD_IDS` を validation split の record_ids として持つ
-/// [`SplitRecord`] を組み立てる（P0 指摘対応・REQ-17・REQ-27。issue #84
-/// PR #238 レビュー）。比率 `validation: 1.0`（train・test は `0.0`）を
+/// [`SplitRecord`] を組み立てる（REQ-17・REQ-27）。比率 `validation: 1.0`（train・test は `0.0`）を
 /// 指定すると、`fandhe_edge_data::split::alloc_counts` の契約
 /// （比率が厳密に `0.0` の split には一切割り付けない）により、全レコード
 /// が validation split に入る。各レコードを別 group にして group 単位分割の
@@ -180,8 +179,8 @@ fn candidate_params(out_dir: &str, seed: u32) -> TrainRequestParams {
 }
 
 /// `VALIDATION_RECORD_IDS` とは異なる record_ids（"x0".."x9"）を validation
-/// split として持つ [`SplitRecord`] を組み立てる（P0 指摘対応・REQ-17・
-/// REQ-27 テスト専用。issue #84 PR #238 レビュー: `validation_split_record_fixture`
+/// split として持つ [`SplitRecord`] を組み立てる（REQ-17・
+/// REQ-27 テスト専用。`validation_split_record_fixture`
 /// との不一致を確認するための対照）。
 fn mismatched_split_record_fixture() -> SplitRecord {
     let records: Vec<SplitGroupable> = (0..VALIDATION_LEN)
@@ -574,10 +573,10 @@ fn task18_1_2_default_budget_selects_highest_accuracy_candidate() {
 
 /// (T2・予算の消費) 予算 100 秒・`Fixed(50)`・4 候補（各 50,000ms）。
 /// c3-a は評価済み。c3-b は学習ジョブだけでちょうど探索予算全体を使い切るため
-/// 評価器を呼ばず `scoring_skipped_budget_exhausted` になる（P0 指摘対応・
-/// REQ-39・issue #84 PR #238 レビュー）。c3-c・c3-d は c3-b の時点で実行順が
+/// 評価器を呼ばず `scoring_skipped_budget_exhausted` になる（
+/// REQ-39）。c3-c・c3-d は c3-b の時点で実行順が
 /// 一度も回ってこず、どちらも `elapsed_at_start_ms: None`・
-/// `not_started/budget_exhausted` になる（P1 指摘対応・REQ-18「候補ごとの選定
+/// `not_started/budget_exhausted` になる（REQ-18「候補ごとの選定
 /// 記録」。4 候補目は「予算切れ候補の直後だけでなく、さらにその後ろの候補」も
 /// 記録されることを検証するため）。
 #[test]
@@ -802,7 +801,7 @@ fn task18_1_2_validation_split_hash_mismatch_is_rejected_before_training() {
 /// （`SearchError`）ではなく、その候補を `training_timed_out` として記録する。
 /// **候補単位の時間切れと探索全体の予算切れは別**: 探索予算 3600 秒・2 候補
 /// （各 1800 秒）で、1 つ目が 1800 秒で時間切れになっても、残り 1800 秒で
-/// 2 つ目が実行・評価され選定される（P1 指摘の回帰テスト）。
+/// 2 つ目が実行・評価され選定される。
 #[test]
 fn task18_1_2_candidate_timeout_does_not_stop_remaining_candidates_while_budget_remains() {
     let clock = FakeClock::new(0);
@@ -1263,8 +1262,8 @@ fn task18_1_2_prediction_length_mismatch_is_recorded_and_search_continues() {
 
 /// (T7b・Cursor 指摘対応・REQ-27。issue #84 PR #238 レビュー) 予測列が入力より
 /// **多い**場合も、少ない場合（T7）・`id` が合わない場合（T8b・T8c）と同じく候補単位の
-/// `scoring_failed` になり、他の候補の記録が残って探索が続く（以前は結果の解析が
-/// 結果全体を拒否し、探索全体が `SearchError` で止まっていた）。
+/// `scoring_failed` になり、他の候補の記録が残って探索が続く（結果の解析が
+/// 結果全体を拒否して探索全体が `SearchError` で止まることはない）。
 #[test]
 fn task18_1_2_extra_prediction_rows_fail_only_that_candidate_and_search_continues() {
     let clock = FakeClock::new(0);
@@ -1570,9 +1569,9 @@ fn task18_1_2_candidate_search_entry_debug_does_not_leak_predicted_labels() {
 
 /// (T11・P0/P1・REQ-39) 学習ジョブ（学習＋予測）が探索予算全体を超えて終わった
 /// 場合、評価器を呼ばずに `scoring_skipped_budget_exhausted` として打ち切る
-/// （正解率は算出しない。P1 指摘対応: 期限後に評価器という重い処理を呼び出さ
-/// ない）。1 候補しかないため `NoEligibleCandidate`（超過後も最後の候補なら
-/// `Selected` を返してしまう不具合の再現・修正確認）。
+/// （正解率は算出しない。期限後に評価器という重い処理を呼び出さない）。
+/// 1 候補しかないため `NoEligibleCandidate`（超過後も最後の候補なら
+/// `Selected` を返してしまわないことの確認）。
 #[test]
 fn task18_1_2_job_exceeding_budget_skips_evaluator_and_is_excluded_from_selection() {
     let clock = FakeClock::new(0);
@@ -1637,7 +1636,7 @@ fn task18_1_2_search_budget_default_matches_constant() {
     );
 }
 
-/// REQ-18・TASK-18.1-2・REQ-39（P0 指摘対応）: `SearchBudget::new` は
+/// REQ-18・TASK-18.1-2・REQ-39: `SearchBudget::new` は
 /// [`fandhe_edge_train::search::MAX_SEARCH_BUDGET_SECONDS`] ちょうどは受理し、
 /// 1 秒でも超えると `None` を返す。
 #[test]

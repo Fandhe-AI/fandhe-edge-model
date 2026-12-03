@@ -1,33 +1,16 @@
-//! REQ-21・REQ-39（PR #220 レビュー指摘 P1）: 学習ワーカー（Python）が実際に
-//! 出す失敗 `code` の集合と、Rust 側の許可リスト
-//! [`fandhe_edge_train::result::FailureCode`] が一致することを機械照合する。
+//! REQ-21・REQ-39: 学習ワーカー（Python）が実際に出す失敗 `code` の集合と、Rust 側の許可リスト [`fandhe_edge_train::result::FailureCode`] が一致することを機械照合する。
 //!
-//! `trainer/src/fandhe_edge_trainer/` 配下（`kinds/` サブディレクトリを含め
-//! 再帰的に走査。`kind` ごとの失敗コード〔`unsupported_kind`・`invalid_config`
-//! 等〕は `kinds/__init__.py`・`kinds/c1.py`・`kinds/c3.py` にあるため、直下
-//! だけを見ると取りこぼす）から、失敗コードを出す 2 つの経路をどちらも
-//! 走査する:
+//! `trainer/src/fandhe_edge_trainer/` 配下を `kinds/` を含めて再帰的に走査する（`kind` ごとの失敗コード〔`unsupported_kind`・`invalid_config` 等〕は `kinds/` にあり、直下だけでは取りこぼす）。
+//! 失敗コードを出す 2 つの経路をどちらも見る:
 //!
-//! 1. `errors.py::WorkerError(code, ...)` 呼び出し（`raise`／`return` の両方）
-//!    の第 1 引数
-//! 2. `supervisor.py`／`cli.py` が `WorkerError` を経由せず直接組み立てる
-//!    `{"status": "error", "code": "...", ...}`（`_emit` へ渡す辞書リテラル）
-//!    の `"code":` の次の文字列リテラル
+//! 1. `errors.py::WorkerError(code, ...)` 呼び出し（`raise`／`return` の両方）の第 1 引数
+//! 2. `supervisor.py`／`cli.py` が `WorkerError` を経由せず組み立てる `{"status": "error", "code": "...", ...}`（`_emit` へ渡す辞書リテラル）の `"code":` の次の文字列リテラル
 //!
-//! いずれも文字列リテラルでない場合（例: `class WorkerError(Exception):` の
-//! クラス定義、`"code": e.code` のように変数を渡す箇所）は該当なしとして
-//! スキップする。値そのものは既知の固定コード（学習データ本文ではない）の
-//! ため、本テストで読み込み・比較してよい。
+//! いずれも文字列リテラルでない場合（`class WorkerError(Exception):` のクラス定義、`"code": e.code` のような変数）は該当なしとしてスキップする。
+//! 値は既知の固定コード（学習データ本文ではない）のため読み込み・比較してよい。依存追加なし（正規表現クレートを使わず手書きスキャナで足りる。`.claude/rules/dependency-policy.md`）。
 //!
-//! 依存追加なし（正規表現クレートを使わず、マーカー文字列の直後に続く最初
-//! の文字列リテラルだけを抜き出す手書きスキャナで足りる。`.claude/rules/
-//! dependency-policy.md`）。
-//!
-//! 本ファイルはさらに（issue #178 実装計画 3.6・step 3）、`WorkerError(code,
-//! ..., ExitCode.<NAME>)` の第 3 引数（対応する終了コード）を抜き出し、
-//! [`fandhe_edge_train::result::FailureCode::exit_code`] が学習ワーカー側の
-//! 実際の対応と一致すること・1 つの `code` が複数の `ExitCode` に対応して
-//! いないことを照合する（[`req178_failure_code_exit_code_matches_trainer_worker_error_calls`]）。
+//! さらに `WorkerError(code, ..., ExitCode.<NAME>)` の第 3 引数を抜き出し、[`fandhe_edge_train::result::FailureCode::exit_code`] が学習ワーカー側の対応と一致すること・
+//! 1 つの `code` が複数の `ExitCode` に対応していないことを照合する（[`req178_failure_code_exit_code_matches_trainer_worker_error_calls`]）。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

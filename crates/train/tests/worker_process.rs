@@ -1,24 +1,15 @@
-//! `crate::process::run_train`（issue #178。REQ-21・REQ-34・REQ-39）の結合
-//! テスト兼 MLX 不要の偽ワーカー。
+//! `crate::process::run_train`（REQ-21・REQ-34・REQ-39）の結合テスト兼 MLX 不要の偽ワーカー。
 //!
 //! # なぜ `harness = false` の単一バイナリに同居させるか
 //!
-//! libtest（既定の harness）付きのテストバイナリを、学習ワーカーの代わりに
-//! 子プロセスとして再実行すると、本体（`running 1 test` 等）が標準出力へ
-//! 出てしまい、学習結果契約の「JSON 1 行」を守れない。`[[bin]]` にすると
-//! 製品バイナリとして出荷されてしまい、`CARGO_BIN_EXE_*` は `[[bin]]` にしか
-//! 使えない。シェル・Python の偽ワーカーは Windows・venv の無い rust-ci で
-//! 動かない。そのため本ファイル自身を `WorkerLauncher` の `python` として
-//! 渡し、`main()` が「学習ワーカーとして起動されたか」「テストランナーとして
-//! 実行されたか」を argv で分岐する（issue #178 実装計画 3.8）。
+//! libtest（既定の harness）付きのテストバイナリを学習ワーカーの代わりに子プロセスとして再実行すると、本体（`running 1 test` 等）が標準出力へ出てしまい、学習結果契約の「JSON 1 行」を守れない。
+//! `[[bin]]` にすると製品バイナリとして出荷されてしまい、`CARGO_BIN_EXE_*` は `[[bin]]` にしか使えない。シェル・Python の偽ワーカーは Windows・venv の無い rust-ci で動かない。
+//! そのため本ファイル自身を `WorkerLauncher` の `python` として渡し、`main()` が「学習ワーカーとして起動されたか」「テストランナーとして実行されたか」を argv で分岐する。
 //!
 //! # 偽ワーカーへの挙動の指定
 //!
-//! `run_train` は子プロセスの環境を `env_clear()` するため、環境変数では
-//! 挙動を渡せない。代わりに `WorkerLauncher` の `launch_script`（実体は
-//! `launch.py` という名前の任意のテキストファイル。`WorkerLauncher::new` は
-//! ファイル名だけを検査し中身は検査しない）に挙動を表す短いモード文字列を
-//! 書き込み、偽ワーカーはそれを読んで分岐する。
+//! `run_train` は子プロセスの環境を `env_clear()` するため、環境変数では挙動を渡せない。代わりに `WorkerLauncher` の `launch_script`
+//! （実体は `launch.py` という名前の任意のテキストファイル。`WorkerLauncher::new` はファイル名だけを検査し中身は検査しない）に挙動を表す短いモード文字列を書き込み、偽ワーカーはそれを読んで分岐する。
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

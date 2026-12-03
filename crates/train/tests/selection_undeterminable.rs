@@ -1,24 +1,10 @@
-//! REQ-18・REQ-25（TASK-18.3-2・issue #88）: 評価件数が McNemar 比較の
-//! 必要件数（[`RequiredSampleSize`]）に満たない場合、選定結果の有意性判定が
-//! 判定不能（[`BaselineVerdict::Undeterminable`]）になり、合格扱い
-//! （[`BaselineVerdict::SignificantlyBetter`]）にならないことを、件数不足の
-//! 合成データで確認する結合テスト（証拠種別: テストハーネス）。
-//!
-//! 親 issue #86（TASK-18.3）の 1 つ目の子 #87（TASK-18.3-1・PR #236）で
-//! `fandhe_edge_train::selection_significance::assess_selection_significance`
-//! （評価器 `fandhe-edge-eval` の `baseline::fit_majority`・
-//! `significance::compare_with_baseline`・`holm::compare_candidates_with_holm`
-//! を接続するだけの本リポの層）が実装済み。本ファイルは**テストの追加のみ**で、
-//! 判定規則（[`fandhe_edge_eval::significance::judge`]）の再実装・変更は
-//! 行わない（`.claude/rules/coding-rust.md`「評価器は 1 つに集約」・
-//! `.claude/rules/evaluation-contract.md`「件数不足は判定不能として返し、
-//! 合格扱いにしない」）。
-//!
-//! 選定記録型（TASK-18.1-2・issue #84）は未実装のため、本ファイルでは
-//! `SelectionSignificance::verdict()`（Holm 補正後の最終判定）と
-//! `raw_verdict()`（補正前）がともに `Undeterminable(InsufficientSamples)`
-//! であり `SignificantlyBetter` でないことをもって「合格扱いにならない」と
-//! 確認する。`crates/eval`・`Cargo.toml`・`docs/spec` は参照・変更しない。
+//! REQ-18・REQ-25（TASK-18.3-2。親は TASK-18.3）: 評価件数が McNemar 比較の必要件数（[`RequiredSampleSize`]）に満たない場合、選定結果の有意性判定が判定不能（[`BaselineVerdict::Undeterminable`]）になり、
+//! 合格扱い（[`BaselineVerdict::SignificantlyBetter`]）にならないことを、件数不足の合成データで確認する結合テスト（証拠種別: テストハーネス）。
+//! - `fandhe_edge_train::selection_significance::assess_selection_significance`（評価器 `fandhe-edge-eval` の `baseline::fit_majority`・`significance::compare_with_baseline`・
+//!   `holm::compare_candidates_with_holm` を接続するだけの本リポの層。TASK-18.3-1）に対する**テストの追加のみ**で、判定規則（[`fandhe_edge_eval::significance::judge`]）の再実装・変更はしない
+//!   （`.claude/rules/coding-rust.md`「評価器は 1 つに集約」・`.claude/rules/evaluation-contract.md`「件数不足は判定不能として返し、合格扱いにしない」）。
+//!   選定記録型（TASK-18.1-2）を介さず、`SelectionSignificance::verdict()`（Holm 補正後の最終判定）と `raw_verdict()`（補正前）がともに `Undeterminable(InsufficientSamples)` であり
+//!   `SignificantlyBetter` でないことをもって「合格扱いにならない」と確認する。`crates/eval`・`Cargo.toml`・`docs/spec` は参照・変更しない。
 
 use fandhe_edge_eval::holm::FamilySize;
 use fandhe_edge_eval::metrics::Outcome;

@@ -407,8 +407,8 @@ fn req39_to_json_vec_rejects_request_exceeding_limit_with_at_limit_config() {
 /// で読むと各項目が具体値と一致し、Serialize し直した Value が fixture と
 /// 一致する。`result_ok.json` の `artifact` の各値（`kind`・`kind_version`・
 /// `config`・`label_order`・`max_bytes`）と `artifact_dir`（`root`＋`out_dir`
-/// の結合）は `request_full.json` と揃えてある（REQ-39・P0/P1。PR #220
-/// レビュー対応。`crates/train/src/result.rs` の `from_worker_stdout` doc
+/// の結合）は `request_full.json` と揃えてある（REQ-39。
+/// `crates/train/src/result.rs` の `from_worker_stdout` doc
 /// 参照）ため、ここでは `request_full.json` から組み立てた `TrainRequest`
 /// を渡して検証する。
 #[test]
@@ -453,8 +453,7 @@ fn req21_result_ok_and_error_round_trip_fixture() {
     assert_eq!(actual_error, expected_error);
 }
 
-/// REQ-18・REQ-19・REQ-21・REQ-39・P1（codex 指摘 PR #220「成果物の追加
-/// config 値を検証せず成功扱いにしている」）: `result_ok.json` の
+/// REQ-18・REQ-19・REQ-21・REQ-39: `result_ok.json` の
 /// `artifact.config` は「`kind_defaults.json` の `c3` に `request_full.json`
 /// の `config`（`{"epochs":2}`）を上書きした実効 config」と完全一致する。
 /// `crates/train/src/kind_defaults.rs` が埋め込む fixture の内容が
@@ -528,7 +527,7 @@ fn req27_validation_request_and_result_round_trip_fixtures() {
     assert!(TrainOutcome::from_worker_stdout(ok_line.as_bytes(), &plain).is_err());
 }
 
-/// P1（issue #84 PR #238 レビュー）: リクエストごとの結果上限の計算
+/// リクエストごとの結果上限の計算
 /// （`validation_result_bytes_bound`）が、独立に計算した共有 fixture
 /// `result_cap_cases.json` と一致する（Python 側と同じ fixture で照合する）。
 #[test]

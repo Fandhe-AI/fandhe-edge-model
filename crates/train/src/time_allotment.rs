@@ -1,50 +1,16 @@
-//! 探索予算のうち候補 1 件へ配分する持ち時間の算出・記録（REQ-18・REQ-39。
-//! TASK-18.1-1・issue #83）。
+//! 探索予算のうち候補 1 件へ配分する持ち時間の算出・記録（REQ-18・REQ-39・TASK-18.1-1）。
 //!
-//! # 呼び出し文脈
-//!
-//! 2026-09-27 のオーナー判断により、探索予算（既定 1 時間）は全候補の合計に
-//! 対する予算とし、候補ごとの持ち時間も別途設ける。全候補の合計予算の管理・
-//! 候補の比較・選定の記録は [`crate::search`]（issue #84・TASK-18.1-2）が
-//! 本モジュールの [`allot`]・[`run_candidate`] を繰り返し呼ぶ形で実装済みで、
-//! 本モジュールはそこから呼ばれる「残り予算・残り候補数から 1 候補分の
-//! 持ち時間を決め、その候補を実行し、実行結果を記録する」部分だけを担う。
-//!
-//! 学習ワーカー（`trainer/`）を実際に子プロセスとして起動する処理は #178
-//! （REQ-34。CLI・ジョブ管理からの子プロセス起動・タイムアウトでの kill・
-//! 終了コード写像）の対象で、本モジュールには含まない。[`CandidateRunner`]
-//! は #178 がその実行器を実装するための差し替え可能な接合点（trait）を
-//! 用意するだけのスタブである。
-//!
-//! 本モジュールが返す [`CandidateTimeStatus`] は観測結果の記録に留め、
-//! 「予算到達」の判定・合格扱いしない規則は `crate::search`
-//! （`CandidateSearchResult::budget_reached`・TASK-18.2）が行う。
-//!
-//! # 持ち時間の決め方
-//!
-//! PoC-17 の `--per-candidate-seconds` と同じ考え方（残り予算を残り候補数で
-//! 均等割りする）を [`PerCandidatePolicy::EvenSplit`] として実装する。
-//! 早く終わった候補の余り時間は、次回の呼び出しで残り予算が増えている
-//! ことで自然に後続候補へ回る（`allot` を毎回呼び直す設計。呼び出し元が
-//! 状態を持ち回す必要はない）。[`PerCandidatePolicy::Fixed`] は固定値を
-//! 指定する場合に使う。いずれも [`crate::limits::MAX_TRAIN_WALL_SECONDS`]
-//! （1 学習ジョブあたりの壁時計上限。学習ワーカー側の絶対上限）を超えない。
-//!
-//! # 実機での確認手順（人間担当・未実施・証拠種別: 実機）
-//!
-//! 本 Issue の受け入れ条件はテストハーネス（`FakeClock`／`FakeRunner` 相当の
-//! モック。`crates/train/tests/candidate_time_limit.rs`）で満たすが、実際の
-//! 学習ワーカーに対する打ち切りの実効性は
-//! Mac 実機（Apple Silicon）で別途確認する（PoC-17 相当）。Agent はこの
-//! 手順を実行しない。
-//!
-//! 1. `device:"gpu"` で `time_limit_seconds` を小さく（例: 5）指定した学習
-//!    リクエスト JSON を用意する
-//! 2. `trainer/launch.py train` で学習ワーカーを起動する
-//! 3. 標準出力が `{"status":"error","code":"limit_exceeded",...}`
-//!    （終了コード 20）で終わること、起動から終了までの経過時間が
-//!    「指定した持ち時間 + supervisor.py の猶予 5 秒」以内であることを
-//!    確認する
+//! 2026-09-27 のオーナー判断により、探索予算（既定 1 時間）は全候補の合計に対する予算とし、候補ごとの持ち時間も別途設ける。
+//! 全候補の合計予算の管理・候補の比較・選定の記録は [`crate::search`]（TASK-18.1-2）が本モジュールの [`allot`]・[`run_candidate`] を繰り返し呼ぶ形で担い、
+//! 本モジュールは「残り予算・残り候補数から 1 候補分の持ち時間を決め、その候補を実行し、実行結果を記録する」部分だけを持つ。
+//! 子プロセスの起動・タイムアウトでの kill・終了コード写像は [`crate::process`]（REQ-34）が担い、[`CandidateRunner`] はその実行器を差し込む接合点（trait）。
+//! [`CandidateTimeStatus`] は観測結果の記録に留め、「予算到達」の判定・合格扱いしない規則は `crate::search`（`CandidateSearchResult::budget_reached`・TASK-18.2）が行う。
+//! - 持ち時間の決め方は PoC-17 の `--per-candidate-seconds` と同じ考え方（残り予算を残り候補数で均等割り）を [`PerCandidatePolicy::EvenSplit`] として実装する。
+//!   早く終わった候補の余りは次回の呼び出しで残り予算が増えることで後続候補へ回る（`allot` を毎回呼び直す設計で、呼び出し元は状態を持ち回さない）。
+//!   [`PerCandidatePolicy::Fixed`] は固定値を指定する場合に使う。いずれも [`crate::limits::MAX_TRAIN_WALL_SECONDS`]（学習ワーカー側の絶対上限）を超えない。
+//! - 実機での確認（人間担当・未実施・証拠種別: 実機）: 受け入れ条件はテストハーネス（`FakeClock`／`FakeRunner` 相当のモック。`crates/train/tests/candidate_time_limit.rs`）で満たすが、
+//!   打ち切りの実効性は Mac 実機（Apple Silicon・PoC-17 相当）で確認する。`device:"gpu"` で `time_limit_seconds` を小さく（例: 5）指定した学習リクエストを `trainer/launch.py train` で起動し、
+//!   標準出力が `{"status":"error","code":"limit_exceeded",...}`（終了コード 20）で終わり、経過時間が「持ち時間 + supervisor.py の猶予 5 秒」以内であることを確認する。Agent は実行しない。
 
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -322,12 +288,11 @@ pub trait CandidateRunner {
 /// `code == "limit_exceeded"` は学習ワーカー側で時間以外の資源上限
 /// （RSS・ステップ数・トークン数・モデルサイズ・`RLIMIT_CPU` 等）にも
 /// 使われる共通コードであり、本モジュールはワーカーから打ち切り原因を
-/// 型付きで受け取っていない（実行器は [`crate::process::WorkerCandidateRunner`]〔#178〕。
-/// 打ち切り原因の型付きの受け渡しは本モジュールでは行わない）。そのため `code == "limit_exceeded"`
-/// の打ち切りは [`LimitExceeded`](CandidateTimeStatus::LimitExceeded) 1 種
-/// にまとめ、単調時計で測った経過時間が持ち時間以上だったかを観測値として
-/// 添えるに留め、原因を断定しない（P1 指摘。#178 が原因を型付きで供給する
-/// ようになった時点で分類を分けられるようにする。REQ-18・REQ-39）。
+/// 型付きで受け取っていない（実行器は [`crate::process::WorkerCandidateRunner`]）。
+/// そのため `code == "limit_exceeded"` の打ち切りは
+/// [`LimitExceeded`](CandidateTimeStatus::LimitExceeded) 1 種にまとめ、
+/// 単調時計で測った経過時間が持ち時間以上だったかを観測値として添えるに留め、
+/// 原因を断定しない（打ち切り原因が型付きで供給されれば分類を分けられる。REQ-18・REQ-39）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 #[non_exhaustive]
