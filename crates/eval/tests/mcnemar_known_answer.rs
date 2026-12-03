@@ -1,27 +1,19 @@
-//! 既知値による結合テスト（REQ-25 正常系・TASK-25.1-1・issue #64）。
+//! 既知値による結合テスト（REQ-25 正常系・TASK-25.1-1）。
 //!
-//! 参照値は独立実装（Python の `fractions.Fraction` と `math.comb` による
-//! 有理数の厳密計算）で計画時に算出したもの。`docs/spec` は読み込まず、
-//! 期待値はこのファイルへ直接書く（`.claude/rules/spec-reference.md` の
-//! ビルド独立方針）。生成元スクリプトと再現用のゴールデンベクタは
-//! `fixtures/mcnemar/`（`generate_known_values.py`・`known_values.json`・
-//! `PROVENANCE.md`）にあり、本ファイルの期待値と全件一致することを確認
-//! 済み（review 指摘。issue #64）。このテスト自体は `fixtures/` を実行時に
-//! 読み込まない（期待値は直書きのまま。ビルド・テストの独立性を保つ）。
-//!
+//! 参照値は独立実装（Python の `fractions.Fraction` と `math.comb` による有理数の厳密計算）で計画時に算出した
+//! もの。`docs/spec` は読み込まず、期待値はこのファイルへ直接書く（`.claude/rules/spec-reference.md` のビルド
+//! 独立方針）。生成元スクリプトと再現用のゴールデンベクタは `fixtures/mcnemar/`（`generate_known_values.py`・
+//! `known_values.json`・`PROVENANCE.md`）にあり、本ファイルの期待値と全件一致することを確認済み。
+//! このテスト自体は `fixtures/` を実行時に読み込まない（ビルド・テストの独立性を保つ）。
 //! 証拠の種別: テストハーネス（有理数の厳密計算による独立実装との照合）。
 //!
 //! # 許容差の方針
 //!
-//! `ln`・`exp` はプラットフォームの libm に依存するため `==` では比較しない。
-//! 期待値が正のケースは、絶対誤差 1e-9 **と**相対誤差 1e-9 の両方を要求する
-//! （どちらか一方だけでは、p 値が小さいケース〔1e-9 を大きく下回る値〕で
-//! 絶対誤差判定が `0.0` を誤って許してしまい、意味のある照合にならない）。
-//! これは `.claude/rules/evaluation-contract.md` の許容差 1e-9 を
-//! **厳しくする方向**の運用であり、契約の許容差を緩めるものではない。
-//! `f64` のアンダーフローにより真値が計算結果 `0.0` になるケース
-//! （[`underflow_to_zero_is_not_an_error`]）は、`approx_eq` を使わず
-//! `assert_eq!(..., 0.0)` で厳密に照合する。
+//! `ln`・`exp` は libm 依存のため `==` では比較しない。期待値が正のケースは、絶対誤差 1e-9 **と**相対誤差 1e-9 の
+//! 両方を要求する（絶対誤差だけでは、p 値が小さいケースで `0.0` を誤って許してしまい照合にならない）。これは
+//! `.claude/rules/evaluation-contract.md` の許容差 1e-9 を**厳しくする方向**の運用で、契約を緩めるものではない。
+//! `f64` のアンダーフローで真値が `0.0` になるケース（[`underflow_to_zero_is_not_an_error`]）は `approx_eq` を
+//! 使わず `assert_eq!(..., 0.0)` で厳密に照合する。
 
 use fandhe_edge_eval::mcnemar::mcnemar_exact_two_sided;
 

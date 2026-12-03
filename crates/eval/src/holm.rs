@@ -1,62 +1,22 @@
-//! Holm 法による多重比較補正（REQ-25 境界値・TASK-25.3・issue #67）。
+//! Holm 法による多重比較補正（REQ-25 境界値・TASK-25.3）。
 //!
-//! 評価契約（`.claude/rules/evaluation-contract.md`「有意性・指標」）は
-//! 「複数候補の比較は Holm 補正を行う」と定めている。本モジュールは
-//! [`crate::significance`]（下限基準 1 候補ずつの McNemar 検定＋α 判定。
-//! REQ-25 正常系・TASK-25.1-2・issue #65）が返す生の p 値を、事前登録した
-//! 族サイズ（比較する候補の総数）で Holm 補正し、補正後の p 値で判定を
-//! 出し直す。PoC-10 `03-poc/scratch-classifier/scripts/stats_mcnemar.py`
-//! の `holm()` と同じ手順（PoC-10・PoC-25 で事前登録し実測で採用）を
-//! Rust（std のみ）へ移植したもの。
+//! 評価契約（`.claude/rules/evaluation-contract.md`「有意性・指標」）は「複数候補の比較は Holm 補正を行う」と定める。
+//! [`crate::significance`]（REQ-25・TASK-25.1-2）が返す生の p 値を、事前登録した族サイズ（比較する候補の総数）で補正して判定を出し直す。
+//! PoC-10 `stats_mcnemar.py` の `holm()` と同じ手順（PoC-10・PoC-25 で事前登録し実測で採用）を Rust（std のみ）へ移植したもの。
 //!
 //! # 手順
 //!
-//! 1. p 値を昇順に安定ソートする（同値は入力順を保つ）
-//! 2. 0 始まりで k 番目（ソート後の順位）の p 値に `(m - k)` を掛ける
-//!    （`m` は事前登録した族サイズ）
-//! 3. 累積最大で単調化する（小さい p 値の補正後の値が、それより大きい
-//!    p 値の補正後の値を下回らないようにする）
-//! 4. 1 で打ち切る
+//! p 値を昇順に安定ソート（同値は入力順。`f64::total_cmp`）→ 0 始まりで k 番目に `(m - k)` を掛ける（`m` は族サイズ）→ 累積最大で
+//! 単調化（同値は補正後も等しい）→ 1 で打ち切る。戻り値は入力順で、並列化しない。
 //!
-//! 戻り値は入力順に並べ直す。
+//! # 事前登録の規則・評価契約・資源上限
 //!
-//! # 事前登録の規則（PoC-10・PoC-25 が実測で採用した規則）
-//!
-//! - 族サイズ `m` は呼び出し側が事前登録した値を明示的に渡す。候補が実行時に
-//!   脱落しても `m` は登録値のまま補正する（保守側。脱落した候補は
-//!   「有意に上回らない」と数える。この既定は呼び出し側〔選定・TASK-18.3〕の
-//!   責務であり、本モジュールは渡された候補だけを補正する）
-//! - 「有意に上回る」は、`b > c` かつ Holm 補正後の p が α 未満であることと
-//!   する（[`crate::significance::judge`] と同じ規則を補正後の p 値で適用）
-//!
-//! # 対象外（本 issue の範囲外）
-//!
-//! - CLI の JSON 出力・終了コードへの写像は本モジュールの範囲外（`select` の `significance` へは接続済み）
-//! - 選定への統合（TASK-18.3。`crates/train` の `selection_significance` が担う。#87）
-//! - 「3 seed すべてで有意」の集約
-//! - 必要件数の算出（Connor 式・TASK-25.2）
-//! - `simple_rule` 下限基準
-//!
-//! # 評価契約との関係
-//!
-//! - α（[`crate::significance::SIGNIFICANCE_ALPHA`]）・比較規則（厳密な `<`・
-//!   許容差なし）・「有意に上回る」の向き（`b > c`）は変更しない。本モジュールは
-//!   既存の契約を実装するものであり、緩和・変更ではない
-//! - 件数不足による `Undeterminable` は補正後も維持される
-//!   （[`compare_candidates_with_holm`] のドキュメント参照）
-//!
-//! # 資源上限（REQ-39）
-//!
-//! [`MAX_FAMILY_SIZE`] を `Vec` 確保の前に検証する。値はデータ契約層の
-//! 確定値が無い段階の暫定値（[`crate::mcnemar::MAX_DISCORDANT_PAIRS`]・
-//! [`crate::significance::MAX_EVAL_RECORDS`] と同様。実測に基づく調整は
-//! 後続 TASK）。
-//!
-//! # 決定性
-//!
-//! ソートは `f64::total_cmp` による安定ソートで、同値の p 値は入力順を保つ。
-//! 累積最大の性質上、同値の p 値はソート順に関わらず補正後の値が等しくなる。
-//! 並列化しない。
+//! - 族サイズ `m` は呼び出し側が事前登録した値を渡す（PoC-10・PoC-25 の規則）。候補が脱落しても `m` は登録値のまま補正する（保守側。
+//!   脱落した候補は「有意に上回らない」と数える。この既定は呼び出し側〔TASK-18.3〕の責務）。
+//! - 「有意に上回る」は `b > c` かつ補正後の p が α 未満（[`crate::significance::judge`] と同じ規則。[`crate::significance::SIGNIFICANCE_ALPHA`]・
+//!   厳密な `<`・許容差なし・向きは変更しない）。件数不足の `Undeterminable` は補正後も維持される（[`compare_candidates_with_holm`]）。
+//! - [`MAX_FAMILY_SIZE`] を `Vec` 確保の前に検証する（REQ-39。暫定値）。範囲外: CLI の JSON 出力・終了コード、選定への統合
+//!   （`crates/train` の `selection_significance`）、「3 seed すべてで有意」の集約、必要件数（TASK-25.2）、`simple_rule` 下限基準。
 
 use std::fmt;
 
@@ -558,7 +518,7 @@ mod tests {
 
     /// REQ-39（資源上限）: `family_size` が `MAX_FAMILY_SIZE` を超える場合、
     /// `comparisons` から p 値を集める `Vec` を確保する前に
-    /// `FamilySizeTooLarge` を返す（issue #67 PR #231 レビュー指摘）。
+    /// `FamilySizeTooLarge` を返す。
     /// 1 件の候補でも `family_size` 自体の上限超過を検出できることを
     /// 確認し、検証が `collect()` に先行することを型のレベルで担保する。
     #[test]

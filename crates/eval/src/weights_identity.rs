@@ -1,35 +1,22 @@
-//! 最終 test の台帳が候補（重み）を見分ける識別の算出（REQ-27・REQ-39・#662）。
+//! 最終 test の台帳が候補（重み）を見分ける識別の算出（REQ-27・REQ-39）。
 //!
-//! # 位置づけ
-//!
-//! 識別の定義を評価器の 1 か所に集約する。台帳（[`crate::final_test_once`]）は、呼び出し側が申告した
-//! 識別を信じず、本モジュールが**ファイルから自ら算出した値**を重みロック・代表構成ロックのキーに使う。
-//! 呼び出し側が別の識別を名乗って同じモデルを再適用する、登録後に重みを変えて登録済みの識別を名乗る、
-//! といった迂回を公開 API では作れない。CLI の `evaluate`（登録と適用）と `package`（評価済みの照会）は
-//! 同じ関数を呼ぶ。
+//! 識別の定義を評価器の 1 か所に集約する。台帳（[`crate::final_test_once`]）は呼び出し側が申告した識別を信じず、本モジュールが
+//! **ファイルから自ら算出した値**を重みロック・代表構成ロックのキーに使う（別の識別を名乗った再適用や、登録後に重みを変えて登録済みの
+//! 識別を名乗る迂回を公開 API では作れない）。CLI の `evaluate`（登録と適用）と `package`（評価済みの照会）は同じ関数を呼ぶ。
 //!
 //! # 識別の定義（オーナー決定 2026-10-29）
 //!
-//! - **byte 表現**（`manifest` が無い、または入力表現が `tokenizer` でない）: ONNX ファイルの sha256
-//!   （従来どおり。値は変えない）。
-//! - **tokenizer 表現**（`qwen2_lora`）: 領域名 `fandhe-edge/evaluate/weights-identity/v3\0` ‖ ONNX の
-//!   sha256（32B）‖ `tokenizer.json` の sha256（32B）‖ shard 件数（u64 LE）‖ 各 shard の
-//!   「location の長さ（u64 LE）‖ location のバイト列 ‖ sha256（32B）」を location のバイト列の昇順に並べたものの
-//!   sha256。ランタイムは shard を location で対応づけるため、`external_data` の記載順だけが違う同一モデルは同じ
-//!   識別になる（記載順を入れ替えて別の構成名で再適用する迂回を作らない）。location と sha256 の対応が違えば
-//!   別の識別になる。location が重複する `artifact.json` は識別を作らない（fail-closed）。
-//!   ONNX 本体は shard の中身が違っても同じバイト列になりうる（重みの大半は外部データ）ため、ONNX だけでは
-//!   shard だけが違う 2 候補が同じ識別になる。
+//! - **byte 表現**（`manifest` が無い、または入力表現が `tokenizer` でない）: ONNX ファイルの sha256（従来どおり。値は変えない）。
+//! - **tokenizer 表現**（`qwen2_lora`）: 領域名 `fandhe-edge/evaluate/weights-identity/v3\0` ‖ ONNX の sha256（32B）‖ `tokenizer.json` の
+//!   sha256（32B）‖ shard 件数（u64 LE）‖ 各 shard の「location の長さ（u64 LE）‖ location のバイト列 ‖ sha256（32B）」を location の
+//!   昇順に並べたものの sha256。ランタイムは shard を location で対応づけるため、`external_data` の記載順だけが違う同一モデルは同じ識別で、
+//!   location と sha256 の対応が違えば別の識別になる。location が重複する `artifact.json` は識別を作らない（fail-closed）。
+//!   ONNX 本体は重みの大半が外部データのため、ONNX だけでは shard だけが違う 2 候補が同じ識別になる。
 //!
-//! 識別は**重みの中身だけ**で決める。`artifact.json` の生バイトは入れない（`created_utc`・来歴・空白だけが
-//! 違う同一モデルが別の識別になり、別の構成名で最終 test に 2 回当てられるため）。`artifact.json` の生バイトの
-//! 完全一致は、識別とは別に台帳の登録照合（[`crate::final_test_once::RegisteredConfig::with_manifest`]）が見る。
-//!
-//! # 前提
-//!
-//! shard の記録 sha256 と実体の一致は、`tokenizer.json` については評価器が `vocab` の sha256 と記録値を
-//! 照合し（[`crate::final_test_once`]）、shard についてはランタイムが読みながら行う sha256 照合
-//! （不一致は fail-closed）が保証する。評価器は GiB 級の shard を読まない。
+//! 識別は**重みの中身だけ**で決め、`artifact.json` の生バイトは入れない（`created_utc`・来歴・空白だけが違う同一モデルが別の識別になり、
+//! 別の構成名で 2 回当てられるため）。生バイトの完全一致は台帳の登録照合（[`crate::final_test_once::RegisteredConfig::with_manifest`]）が
+//! 別に見る。shard の記録 sha256 と実体の一致は、`tokenizer.json` は `vocab` の sha256 と記録値の照合で、shard はランタイムの読みながらの
+//! sha256 照合（不一致は fail-closed）で保証する。評価器は GiB 級の shard を読まない。
 
 use crate::invariance::{MAX_MODEL_COMPONENT_BYTES, ModelPackageBytes, ModelPackagePaths};
 use fandhe_edge_core::artifact_meta::{

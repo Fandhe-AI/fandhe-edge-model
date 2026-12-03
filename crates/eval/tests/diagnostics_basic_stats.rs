@@ -44,7 +44,7 @@ fn known_synthetic_dataset() {
         s.label_counts,
         vec![lc("A", 4), lc("B", 3), lc("C", 3), lc("D", 0)]
     );
-    // 未出現ラベル D は最小件数の計算に含めない（codex P1。data 層 report の定義と一致）。
+    // 未出現ラベル D は最小件数の計算に含めない（data 層 report の定義と一致）。
     assert_eq!(s.min_label_count, Some(3));
     assert_eq!(s.min_labels, vec!["B".to_string(), "C".to_string()]);
     assert_eq!(s.unobserved_labels, vec!["D".to_string()]);

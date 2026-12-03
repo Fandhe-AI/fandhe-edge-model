@@ -1,12 +1,10 @@
-//! Wilson スコア法による 95% 信頼区間の算出（REQ-24・TASK-24.1-2・issue #60）。
+//! Wilson スコア法による 95% 信頼区間の算出（REQ-24・TASK-24.1-2）。
 //!
-//! 再現性の判定（REQ-26: 3 seed 以上の Wilson 95% 信頼区間の重なりで再現性を
-//! 示す）・評価レポート（REQ-29）から再利用される想定で、[`crate::metrics`]
-//! モジュールの [`crate::metrics::Ratio`] とは独立に、`(correct, n)` の組から
-//! 直接計算できる関数として提供する。
+//! 再現性の判定（REQ-26: 3 seed 以上の Wilson 95% 信頼区間の重なり）・評価レポート（REQ-29）から
+//! 再利用される想定で、[`crate::metrics::Ratio`] とは独立に `(correct, n)` から直接計算できる関数として提供する。
 //!
-//! 式の出典は PoC-9 manifest（`wilson_confidence_interval.formula`。
-//! z=1.96 で両側 95%）で、center／margin 形式の演算順を Rust 側でも踏襲する:
+//! 式の出典は PoC-9 manifest（`wilson_confidence_interval.formula`。z=1.96 で両側 95%）で、
+//! center／margin 形式の演算順を Rust 側でも踏襲する:
 //!
 //! ```text
 //! p      = correct / n
@@ -16,16 +14,12 @@
 //! lo, hi = center ∓ margin
 //! ```
 //!
-//! **sklearn 照合の対象外**: scikit-learn は Wilson 区間を提供しないため、
-//! `tests/sklearn_check.rs` の sklearn 照合 8 ケースには Wilson の値を含めない。
-//! Wilson の検証は (a) PoC-9 manifest 追補 A-8 の手計算値と (b) PoC-9 評価器
-//! （Python 独立実装）が出力した `ci95` 値との照合で行う（本モジュール末尾の
-//! 単体テスト、および `tests/sklearn_check.rs` 内の別建て結合テスト）。
-//!
-//! p=0 のとき上記の式は `center - margin` が `-2.8e-17` のような極小の負値に
-//! なりうる（PoC-9 でも同じ現象を確認済み）。評価契約の許容差 1e-9 を超える
-//! 負の区間を外部へ見せないよう、`[0.0, 1.0]` へクランプする（PoC の生値との
-//! 差は 1e-16 未満で、クランプによって信頼区間の意味は変わらない）。
+//! **sklearn 照合の対象外**: scikit-learn は Wilson 区間を提供しないため、`tests/sklearn_check.rs` の
+//! sklearn 照合 8 ケースには含めない。検証は PoC-9 manifest 追補 A-8 の手計算値と PoC-9 評価器
+//! （Python 独立実装）の `ci95` 値との照合で行う（本モジュール末尾の単体テストと `tests/sklearn_check.rs`
+//! 内の別建て結合テスト）。p=0 のとき `center - margin` が `-2.8e-17` のような極小の負値になりうるため
+//! （PoC-9 でも確認済み）、許容差 1e-9 を超える負の区間を見せないよう `[0.0, 1.0]` へクランプする
+//! （PoC の生値との差は 1e-16 未満で、区間の意味は変わらない）。
 
 use crate::metrics::Ratio;
 
@@ -71,8 +65,7 @@ impl WilsonInterval {
 /// `z.is_finite()` を通過するが `z * z` が `f64::INFINITY` になる）。最終的な
 /// `lo`・`hi` を含め、いずれかが有限でない、または `lo > hi` になった場合も
 /// `None` を返し、`WilsonInterval` が「壊れた値を表現できない型」という不変
-/// 条件を保つ（issue #60 PR #211 codex レビュー指摘。
-/// `.claude/rules/coding-rust.md`「判定結果は壊れた値を表現できない型にする」
+/// 条件を保つ（`.claude/rules/coding-rust.md`「判定結果は壊れた値を表現できない型にする」
 /// 「外部入力の経路では明示的に処理する」）。
 ///
 /// `u64 → f64` の変換は `n` が `2^53` を超えると丸め誤差が生じうるが、
@@ -194,7 +187,7 @@ mod tests {
     /// REQ-24・TASK-24.1-2: `z` は `is_finite()` を通過する有限値でも、
     /// `z * z` がオーバーフローして無限大になりうる（例: `z = 1e308`）。
     /// その場合に `center`・`margin` が NaN になった壊れた `WilsonInterval` を
-    /// 外部へ返さず `None` になることを確認する（issue #60 PR #211 codex 指摘）。
+    /// 外部へ返さず `None` になることを確認する。
     #[test]
     fn huge_finite_z_overflowing_square_is_none() {
         assert_eq!(wilson_ci(5, 10, 1e308), None);

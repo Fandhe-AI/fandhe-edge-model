@@ -168,25 +168,14 @@ pub(crate) fn validate_label_order<'a>(
 /// 同数の場合は `label_order` の宣言順で先に現れるラベルを採用する
 /// （PoC-10 `baselines.py::fit_majority` と同じ規則）。
 ///
-/// # 引数
-///
-/// - `label_order`: ラベル集合（ID を宣言順で並べたもの）。重複・空文字列・
-///   `MAX_LABELS` 超過は拒否する
-/// - `train_labels`: 学習データの正解ラベル列。**評価データの gold を渡し
-///   てはならない**（モジュール docs 参照）
-///
-/// # エラー
-///
-/// - `label_order` が空・空 ID・重複・上限超過 → [`BaselineError::Eval`]
-/// - `train_labels` が空 → [`BaselineError::EmptyTrainLabels`]
-/// - `train_labels` に `label_order` に無いラベルがある →
-///   [`BaselineError::UnknownTrainLabel`]
-///
-/// # 資源上限（REQ-39）
-///
-/// 件数表は `label_order.len()`（`MAX_LABELS` 以下）個の `u64` のみを確保し、
-/// `train_labels.len()` に比例した確保はしない。加算はすべて `checked_add`
-/// で行う。
+/// - 引数: `label_order` は宣言順のラベル ID（重複・空文字列・`MAX_LABELS` 超過は拒否）。
+///   `train_labels` は学習データの正解ラベル列で、**評価データの gold を渡してはならない**
+///   （モジュール docs 参照）
+/// - エラー: `label_order` が空・空 ID・重複・上限超過は [`BaselineError::Eval`]、
+///   `train_labels` が空は [`BaselineError::EmptyTrainLabels`]、`label_order` に無い
+///   ラベルは [`BaselineError::UnknownTrainLabel`]
+/// - 資源上限（REQ-39）: 確保は `label_order.len()` 個の `u64` のみで、
+///   `train_labels.len()` に比例した確保はしない。加算は `checked_add`
 pub fn fit_majority<'a>(
     label_order: &[&'a str],
     train_labels: &[&str],

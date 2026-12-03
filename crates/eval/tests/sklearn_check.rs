@@ -1,34 +1,21 @@
-//! sklearn 照合 8 ケース + Wilson の結合テスト（REQ-24 正常系・TASK-24.1-2・issue #60）。
+//! sklearn 照合 8 ケース + Wilson の結合テスト（REQ-24 正常系・TASK-24.1-2）。
 //!
-//! 出典: PoC-9 `03-poc/evaluation-contract/compare/sklearn_check.py`
-//! （対象定義。TARGETS）と `logs/compare/sklearn_check.json`（scikit-learn
-//! 1.9.1・numpy 2.5.3・2026-09-23 実行の出力値）。混同行列のセル値は
-//! PoC-9 評価器の出力（`logs/compare/eval_*.json`・`logs/score_*_test.json`）
-//! から転記し、sklearn の `confusion_matrix` がセル単位で一致することを
-//! PoC-9 側で確認済み。
+//! 出典: PoC-9 `03-poc/evaluation-contract/compare/sklearn_check.py`（対象定義。TARGETS）と
+//! `logs/compare/sklearn_check.json`（scikit-learn 1.9.1・numpy 2.5.3・2026-09-23 実行の出力値）。
+//! 混同行列のセル値は PoC-9 評価器の出力（`logs/compare/eval_*.json`・`logs/score_*_test.json`）から転記し、
+//! sklearn の `confusion_matrix` がセル単位で一致することを PoC-9 側で確認済み。
 //!
-//! **証拠の種別: テストハーネス**（PoC-9 で記録した sklearn の出力値を
-//! 固定値として照合する。CI で sklearn は実行しない。新規の Python 依存は
-//! 追加しない）。許容差は 1e-9。`None` は sklearn の `zero_division=nan` の
-//! `nan` に対応する。
+//! **証拠の種別: テストハーネス**（PoC-9 で記録した sklearn の出力値を固定値として照合する。CI で sklearn は実行せず、
+//! 新規の Python 依存も追加しない）。許容差は 1e-9。`None` は sklearn の `zero_division=nan` の `nan` に対応する。
+//! sklearn_check は行ラベルを `sorted()` 順で扱うため、本ファイルでもラベルをアルファベット順で宣言し、
+//! `per_label[i]` が sklearn 記録の i 行目と対応するようにする。
 //!
-//! sklearn_check は行ラベルを `sorted()` 順で扱うため、本ファイルでも
-//! ラベルをアルファベット順で宣言し、`per_label[i]` が sklearn 記録の
-//! i 行目と対応するようにする。
-//!
-//! **Wilson 95% 信頼区間は sklearn の照合対象外**（scikit-learn に実装が
-//! 無いため）。本ファイル末尾の結合テストは PoC-9 評価器（Python・独立実装）
-//! が出力した `ci95` 値との照合であり、sklearn との照合ではない
-//! （`crates/eval/src/wilson.rs` のドキュメントコメント参照）。
-//!
-//! **照合しない項目**: multi モード（複数項目選択）の
-//! `full_item_match_accuracy`・`intent_only_accuracy` は混同行列から
-//! 再構成できず、Rust 評価器に multi-item モードも無いため対象外
-//! （`known/multi-item`・`v1.1/extra-key` の 2 対象は `intent_only` の
-//! 混同行列のみを `evaluate_single_select` に展開して照合し、`adopted_decision`
-//! は検証しない。sklearn の記録が無いため）。`type_meaning_quadrant`
-//! （REQ-24 境界値・TASK-24.3）も Wilson と同様 sklearn に相当する実装が無く、
-//! 照合対象外（`tests/type_meaning_quadrant.rs` を参照）。
+//! **照合対象外**: Wilson 95% 信頼区間（scikit-learn に実装が無い。末尾の結合テストは PoC-9 評価器〔Python・
+//! 独立実装〕の `ci95` 値との照合で、`crates/eval/src/wilson.rs` 参照）、multi モード（複数項目選択）の
+//! `full_item_match_accuracy`・`intent_only_accuracy`（混同行列から再構成できず Rust 評価器に multi-item モードも
+//! 無い。`known/multi-item`・`v1.1/extra-key` は `intent_only` の混同行列のみを `evaluate_single_select` に展開して
+//! 照合し、`adopted_decision` は検証しない）、`type_meaning_quadrant`（REQ-24 境界値・TASK-24.3。
+//! `tests/type_meaning_quadrant.rs` を参照）。
 
 use fandhe_edge_eval::metrics::{ConfusionColumn, EvalRecord, Outcome, evaluate_single_select};
 use fandhe_edge_eval::wilson::wilson_ci95;
