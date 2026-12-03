@@ -50,8 +50,8 @@ TINY_CONFIG = {
 
 #: ReferenceEvaluator でも高速に回る極小アーキテクチャ設定（autoregressive 用。
 #: `tests/test_ar_*.py` が共有する。dropout=0.0 は MLX/ONNX 一致試験で
-#: dropout の非決定性を混入させないため（`kinds/autoregressive.py` モジュール
-#: docstring・advisor 指摘の dropout/eval-mode 注意点）。
+#: dropout の非決定性を混入させないため（`kinds/autoregressive.py` の
+#: `_score_choices_mlx`・学習後の `model.eval()`・`_onnx_decoder_layer` の dropout 省略）。
 TINY_AR_CONFIG = {
     "layers": 1,
     "dims": 8,

@@ -55,7 +55,7 @@ fixture は合成データで、実機の出力そのものではない（証拠
   - 帰属不明の通信拒否あり -> pending(12。人が確認する)
   - 全プロセスで通信拒否 0 件 -> zero_network_denials。run の終了コードを伝搬する
 
-陽性対照（REQ-38・TASK-38.2・#164。検出手段が機能することの確認）: 監視窓の中で
+陽性対照（REQ-38・TASK-38.2。検出手段が機能することの確認）: 監視窓の中で
 `sandbox-monitor.sh` が sandbox 下の curl に意図的な通信をさせる。その PID
 （`--positive-control-meta` の `pid`）の `network*` 拒否は
 `positive_control_network_deny_events` として数え、tool・unattributed の件数と判定からは外す

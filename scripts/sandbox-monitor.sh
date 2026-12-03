@@ -1,7 +1,7 @@
 #!/bin/sh
 # `scripts/sandbox-run.sh`（sandbox 下の 7 工程実行）を `log stream` の拒否ログ監視で包み、
 # 本ツールの実行プロセスに起因する通信拒否が 0 件かを自動判定するスクリプト
-# （REQ-38・TASK-38.1-2・#163。手法の出典は PoC-16 の monitored_vertical.sh）。
+# （REQ-38・TASK-38.1-2。手法の出典は PoC-16 の monitored_vertical.sh）。
 #
 # `log show`（事後検索）では Sandbox の拒否ログが取れないことが PoC-16 で実測されているため、
 # 実行の前に `log stream` を開始し、実行の後に止める（ライブ監視）。集計・判定は
@@ -40,7 +40,7 @@
 #   - 資源上限（REQ-39）: 生ログの容量上限（超過で log を KILL して判定不能）・停止の期限
 #     （TERM の後 5 秒で KILL）・独立プロセスグループと監視役（本スクリプトが突然死しても
 #     log を KILL する）
-#   - 陽性対照（REQ-38・TASK-38.2・#164）: 監視の開始とゲートの確認の後、sandbox-run.sh の前に、
+#   - 陽性対照（REQ-38・TASK-38.2）: 監視の開始とゲートの確認の後、sandbox-run.sh の前に、
 #     同じ sandbox プロファイルの下で curl に意図的な通信（PoC-16 と同じ https://example.com）を
 #     させ、同じ監視窓の中で拒否が検出されることを集計器が確かめる。省略する経路（オプション・
 #     環境変数）は設けない（人が忘れる PoC-16 の逸脱 1 を構造的に防ぐ）。curl は絶対パス

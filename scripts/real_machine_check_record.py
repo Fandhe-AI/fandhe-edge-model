@@ -4,7 +4,7 @@ REQ-18・REQ-21・REQ-26・REQ-27・REQ-28・REQ-30・REQ-31・REQ-32・REQ-33�
 REQ-39・REQ-41（K。TASK-41.11-1・#441）。特定の TASK には対応しない横断の確認ツール。
 REQ-38 のうち sandbox 下の通信 0 件の判定は対象外（`sandbox-monitor.sh` の担当）。
 本スクリプトは通信を起こさない側に倒す（cargo は `--locked`、A 以外の子には `CARGO_NET_OFFLINE`、
-A を含む全ての子には rustup のツールチェーン自動取得を止める `RUSTUP_AUTO_INSTALL=0`。#375）。
+A を含む全ての子には rustup のツールチェーン自動取得を止める `RUSTUP_AUTO_INSTALL=0`）。
 
 呼び出し元: `scripts/real-machine-check.sh`（引数検証・作業ディレクトリの用意の後に
 `python3 -I` で `run` を起動する）。製品（CLI・推論経路・配布物）には入らない検証用スクリプトで、
@@ -13,7 +13,7 @@ A を含む全ての子には rustup のツールチェーン自動取得を止�
 責務:
 - 項目 A〜K の子プロセス起動（上限時間・出力サイズ上限つき。中断時は子のグループを止める。REQ-39）
 - 実行全体の上限時間（`--overall-timeout-sec`）と、環境採取の子（git・sysctl・sw_vers・otool）の
-  固定パス・最小の環境での起動（PATH・GIT_* に左右されない。REQ-38・REQ-39・#364）
+  固定パス・最小の環境での起動（PATH・GIT_* に左右されない。REQ-38・REQ-39）
 - CLI の JSON の要約と、記録へ出してよい値だけへの絞り込み（伏せ処理は `sanitize_record` に集約）
 - `record.json`・`record.md` の書き出しと、stdout への固定メッセージ JSON 1 行
 

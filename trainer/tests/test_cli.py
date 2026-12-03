@@ -306,28 +306,20 @@ def test_cli_train_invalid_request_exits_64(tmp_path: Path) -> None:
 
 
 def test_worker_rejects_non_regular_stdin_without_blocking(tmp_path: Path) -> None:
-    """REQ-39: `_worker` は通常契約ではスーパーバイザーから無名一時ファイル
-    （通常ファイル）を標準入力として渡されるが、パイプ等の非通常ファイルが
-    標準入力に接続された場合は `read()` を試みる前に `invalid_request`
-    （exit 64）で拒否し、書き手が現れない標準入力を無期限に待たないこと
-    （`cli.py::_read_request_from_stdin` 参照。証拠種別: テストハーネス）。
+    """REQ-39: `_worker` は非通常ファイル（パイプ等）の標準入力を `read()` の前に
+    `invalid_request`（exit 64）で拒否し、
+    書き手が現れない標準入力を無期限に待たないこと（通常契約ではスーパーバイザーが無名一時ファイルを渡す。
+    `cli.py::_read_request_from_stdin` 参照。証拠種別: テストハーネス）。
 
-    **書き手側のパイプを意図的に開いたままにする**（識別力の核心）:
-    ここで標準入力をすぐ閉じてしまうと（`Popen.communicate()` は書き込み無しでも
-    呼び出し直後に子の標準入力を閉じる）、fstat による事前検査が無い実装でも
-    `read()` が EOF ですぐ返り `invalid_request`（exit 64）になってしまい、
-    本チェックの有無を区別できない。パイプを開いたまま `proc.wait()` する
-    ことで、fstat 検査が無い実装なら `read()` がブロックしたまま
-    `TimeoutExpired` になり、本テストが失敗して区別できるようにする。
+    書き手側のパイプは意図的に開いたままにする。標準入力をすぐ閉じると、fstat
+    による事前検査が無い実装でも `read()` が EOF で返って `invalid_request` になり、
+    検査の有無を区別できない。開いたままなら、検査が無い実装は `read()` がブロックして
+    `TimeoutExpired` になりテストが失敗する。
 
-    **`--lifeline-fd` には検証を通過する本物のパイプの読み取り端を渡す**
-    （issue #178 PR #233 レビュー再々指摘 P0 で `_start_lifeline_thread` が
-    起動時に `--lifeline-fd` を検証するようになったため、実在しないダミー
-    fd を渡すと本チェックへ到達する前に lifeline 側の `invalid_request` で
-    拒否されてしまい、本テストが検証したい stdin の S_ISREG 検査を通らなく
-    なる。本テストの間は書き込み端を閉じずに開いたままにして lifeline の
-    EOF を発生させない）。`--out-fd` は本チェックより前に使われないため、
-    実在しないダミー fd 番号（3）のままでよい。
+    `--lifeline-fd` には検証を通る本物のパイプの読み取り端を渡す（`_start_lifeline_thread`
+    が起動時に検証するため、ダミー fd だと stdin の S_ISREG 検査に到達する前に拒否される）。
+    書き込み端は開いたままにして lifeline の EOF を起こさない。`--out-fd`
+    は本チェックより前に使われないため、ダミー fd 番号（3）のままでよい。
     """
     lifeline_read_fd, lifeline_write_fd = os.pipe()
     # `supervisor.worker_argv` を再利用し、実際の起動経路（`-I` 付き
@@ -389,7 +381,7 @@ def test_cli_train_ignores_polluted_pythonpath(tmp_path: Path) -> None:
 
     偽の `mlx` は学習を行う子プロセス（`_worker`）で初めて import されるため、
     それだけでは公開プロセス（`trainer/launch.py train`）側の `-I` 欠落を
-    検出できない（PR #16 レビュー）。そこで同じ汚染ディレクトリへ
+    検出できない。そこで同じ汚染ディレクトリへ
     `sitecustomize.py` も置く。`site` モジュールは起動時に `sys.path` 上の
     `sitecustomize` を import するため、`-I` の無いプロセスが 1 つでもあれば
     （公開プロセス・`_worker` のどちらでも）マーカーファイルが作られる。
@@ -445,8 +437,7 @@ def test_cli_train_ignores_polluted_pythonpath(tmp_path: Path) -> None:
 
 
 # --------------------------------------------------------------------------
-# lifeline fd の起動時検証（issue #178 PR #233 レビュー再々指摘 P0
-# 「lifeline fd が無効な場合、`_worker` が監視なしで学習を続けてしまう」）。
+# lifeline fd の起動時検証（lifeline fd が無効な場合に `_worker` が監視なしで学習を続けない）。
 #
 # `cli.main` を直接（同一プロセス内で）呼び、`run_worker_train` を
 # 呼び出しがあれば失敗させるダミーへ差し替えることで、「学習が一切
@@ -506,8 +497,8 @@ def test_lifeline_watch_loop_read_exception_triggers_group_kill(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`_lifeline_watch_loop` は `read` が例外を送出した場合も EOF と同じ
-    扱い（自分自身のプロセスグループへ `SIGKILL`）にすること（issue #178
-    PR #233 レビュー再々指摘 P0。黙って戻って監視を止めたままにしない）。
+    扱い（自分自身のプロセスグループへ `SIGKILL`）にすること
+    （黙って戻って監視を止めたままにしない）。
     """
     calls: list[tuple[int, int]] = []
     monkeypatch.setattr(cli.os, "getpgrp", lambda: 4242)

@@ -8,18 +8,18 @@ REQ-41・TASK-41.1-5・#390。ローカルの Qwen2.5-0.5B-Instruct を LoRA で
 に従う。`python -m tools.poc26.lora_poc` が呼ぶ（`lora_poc.py` は薄い入口）。
 
 サブコマンド: `train`（`train.py`）・`predict`（`predict.py`）・`probe`・`compare-probe`
-（`probe.py`）・`export-onnx`・`verify-onnx`（`export_onnx.py`。ONNX 書き出し可否。#392）。
+（`probe.py`）・`export-onnx`・`verify-onnx`（`export_onnx.py`。ONNX 書き出し可否）。
 共通部品は `common.py`、入出力は `io_records.py`、資産は `assets.py`、採点は
 `score.py`、ファイルを安全に読む処理は `safe_io.py`。
 
 契約:
 
-- 終了コード: 上限超過（専用の `LimitExceededError`）は 20、入力不正・引数エラーは 64、実行時
-  エラーは 70、`compare-probe` の不一致は 10（REQ-21）。エラーは stderr に JSON 1 行
-- `train`・`predict`・`probe` は #387 で記録した sha256（`--model-sha256`・`--config-sha256`・
+- 終了コード: 上限超過（`LimitExceededError`）は 20、入力不正・引数エラーは 64、実行時エラーは 70、
+  `compare-probe` の不一致は 10（REQ-21）。エラーは stderr に JSON 1 行
+- `train`・`predict`・`probe` は記録済みの sha256（`--model-sha256`・`--config-sha256`・
   `--tokenizer-sha256`・`--tokenizer-config-sha256`。64 桁の小文字 16 進）を必須で受け、不一致は 64
-- seed は必須で `random`・`numpy`（グローバルと Generator）・`mlx` へ設定する（REQ-26）。
-  決定的な再現が要る確認は `--device cpu`（evaluation-contract）
+- seed は必須で `random`・`numpy`（グローバルと Generator）・`mlx` へ設定する（REQ-26）。決定的な
+  再現が要る確認は `--device cpu`（evaluation-contract）
 - stderr・エラーメッセージにデータ本文・id を出さない（security.md）
 """
 
@@ -220,7 +220,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     try:
         # MLX の buffer cache は CPU でほぼ再利用されず 1 ステップ約 3 GiB ずつ増え、
-        # RSS 上限（8 GiB。REQ-39）を数ステップで超える（2026-10-07 実機で計測）。
+        # RSS 上限（8 GiB。REQ-39）を数ステップで超える（実機で計測）。
         # cache を上限つきにして RSS が実際の使用量を表すようにする。計算内容は変わらない。
         prev_cache_limit = mx.set_cache_limit(CACHE_LIMIT_BYTES)
         a = _build_parser().parse_args(argv)

@@ -1,12 +1,9 @@
-"""学習ワーカーの唯一の起動口（Issue #12）。
+"""学習ワーカーの唯一の起動口。
 
-`trainer/pyproject.toml` は `package = false`（配布パッケージを持たないスタブ）
-のため、`fandhe_edge_trainer` パッケージは素の `python -m fandhe_edge_trainer ...`
-では解決できず、従来は呼び出し元が `PYTHONPATH=trainer/src` を自前で設定する
-必要があった（`supervisor.py::_spawn_worker_and_finalize` が子プロセス
-`_worker` を起動する箇所も、この設定漏れの影響をそのまま受けていた）。
-本ファイルは `__file__` から `trainer/src` の絶対パスを解決して `sys.path` へ
-挿入することで、呼び出し元の環境変数に依存せず起動できる契約に一本化する。
+`trainer/pyproject.toml` は `package = false`（配布パッケージを持たないスタブ）のため、
+`fandhe_edge_trainer` は素の `python -m fandhe_edge_trainer ...` では解決できない。本ファイルは
+`__file__` から `trainer/src` の絶対パスを解決して `sys.path` へ挿入し、呼び出し元の環境変数
+（`PYTHONPATH`）に依存せず起動できる契約に一本化する。
 
 呼び出し契約（Rust 側ジョブ管理〔TASK-34.x〕・CLI・テストが従う唯一の起動方法）:
 

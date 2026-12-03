@@ -1,7 +1,7 @@
 #!/bin/sh
 # Bash ツールなど非対話の呼び出し元から `fandhe-edge infer` を実行し、
 # 終了コードと stdout（JSON）を機械的に受け取れることを確認するスクリプト
-# （REQ-36・TASK-36.1-1・#149）。
+# （REQ-36・TASK-36.1-1）。
 #
 # 呼び出し元: Claude Code / Codex の Bash ツール、および
 # crates/cli/tests/bash_noninteractive.rs（結合テスト）。
@@ -30,7 +30,7 @@
 #     12=pending・20=limit_exceeded・64=invalid_input・70=runtime_error。
 #     fixtures/exitcode/exit_codes.json と同一）を検証し、不一致は runtime_error(70)
 #     へ置き換える（REQ-21）。単一 JSON で `code` が無い出力（判定結果）は終了コード 0、
-#     または判定の `status` と対応する 11（`out_of_scope`）・12（`abstain`。REQ-34・#491）のときだけ認める。
+#     または判定の `status` と対応する 11（`out_of_scope`）・12（`abstain`。REQ-34）のときだけ認める。
 #     バッチでは各行の `code`（あれば）が既知の名前であることと、終了コード非 0 のとき
 #     最終行の `code` が終了コードと一致することを確認する
 #   - 終了コードは CLI のもの（7 種）をそのまま返す。契約外の値・バイナリ不在・出力なしは
@@ -39,7 +39,7 @@
 # バイナリ: 環境変数 FANDHE_EDGE_BIN、無ければ
 #   ${CARGO_TARGET_DIR:-<repo>/target}/debug/fandhe-edge
 #
-# 実行記録（REQ-36・TASK-36.1-2・#150。opt-in）:
+# 実行記録（REQ-36・TASK-36.1-2。opt-in）:
 #   環境変数 FANDHE_EDGE_RECORD_DIR（存在する実ディレクトリ。symlink は不可）を設定したときだけ、
 #   その直下へ一時名 `.run-record.<pid>.<乱数>.tmp`（noclobber の O_EXCL 作成・0600）で作り、書き込みと検証が済んだときだけ
 #   `run-record.<pid>.<乱数>` へ確定する（ハードリンク `ln` で上書きせず原子的に。衝突したら別の乱数で最大 10 回再試行し、

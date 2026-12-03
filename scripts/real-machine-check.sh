@@ -1,6 +1,6 @@
 #!/bin/sh
 # Mac 実機での動作確認（項目 A〜K）を、PC を変えても同じ手順で再現するための入口スクリプト
-# （REQ-18・REQ-21・REQ-26・REQ-27・REQ-28・REQ-30・REQ-31・REQ-32・REQ-33・REQ-34・REQ-39・REQ-41（K。TASK-41.11-1・#441）。
+# （REQ-18・REQ-21・REQ-26・REQ-27・REQ-28・REQ-30・REQ-31・REQ-32・REQ-33・REQ-34・REQ-39・REQ-41（K。TASK-41.11-1）。
 # 特定の TASK には対応しない横断の確認ツール。
 # REQ-38 の sandbox 下の通信 0 件は対象外で、`sandbox-monitor.sh` の担当）。
 #
@@ -62,7 +62,7 @@
 # 契約:
 #   - 引数の誤りは CLI・make・cargo を起動する前に {"code":"invalid_input","message":"<固定>"} を 1 行出して exit 64
 #   - 終了コード: 全項目 ok なら 0、項目の失敗（または未実行の要求項目）は 10、引数の誤りは 64、
-#     実行中に commit・worktree_clean・CLI の sha256 が変わった場合も 10（#360）、
+#     実行中に commit・worktree_clean・CLI の sha256 が変わった場合も 10、
 #     スクリプト自身の実行不能（python3 が無い・作業ディレクトリを作れない・CLI のビルド失敗等。
 #     起動前に分かる入力の誤りの FANDHE_EDGE_BIN の不在・実行不可は 64）は 70（REQ-21）
 #   - 最終 JSON を stdout へ書けなかった場合（閉じたパイプ等）は本来の値によらず 70（REQ-21。record は先に書き終えている）
@@ -71,7 +71,7 @@
 #   - 子プロセスには上限時間と出力サイズ上限を設ける（REQ-39。値は real_machine_check_record.py の定数）。
 #     A 以外の子プロセスには CARGO_NET_OFFLINE=true を渡し、cargo は --locked で起動する（REQ-38）。
 #     rustup のツールチェーン自動取得（通信）を止めるため、A を含む全ての子に RUSTUP_AUTO_INSTALL=0 も渡す
-#     （CARGO_NET_OFFLINE は rustup を止めない。A には CARGO_NET_OFFLINE を渡さない。#375）。
+#     （CARGO_NET_OFFLINE は rustup を止めない。A には CARGO_NET_OFFLINE を渡さない）。
 #     全体の上限時間（--overall-timeout-sec）も同様に設ける。上限超過は stdout が固定 JSON
 #     `overall time limit exceeded`・exit 10（終了時の再採取と記録の書き出しは上限の外で行う）。
 #     環境採取（git・sysctl・sw_vers・otool）は固定の絶対パスと最小の環境で起動し、PATH・GIT_* を引き継がない（REQ-38・REQ-39）。

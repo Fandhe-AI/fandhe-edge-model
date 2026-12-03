@@ -2,11 +2,11 @@
 # sandbox（通信遮断）下で `fandhe-edge` の 7 工程
 # （register → inspect → train → select → evaluate（選定された候補のみ。REQ-27）→ package → infer）を順に実行し、
 # 学習・推論・評価が通信なしで完走することを確認するスクリプト
-# （REQ-38・TASK-38.1-1・#162。手法の出典は PoC-14・PoC-16 の run_vertical.sh /
+# （REQ-38・TASK-38.1-1。手法の出典は PoC-14・PoC-16 の run_vertical.sh /
 # monitored_vertical.sh）。
 #
 # 呼び出し元: 人が macOS 実機で直接実行する（REQ-38 の実機確認は人の担当）／
-# `scripts/sandbox-monitor.sh`（TASK-38.1-2・#163。このスクリプトを `log stream` で包む）／
+# `scripts/sandbox-monitor.sh`（TASK-38.1-2。このスクリプトを `log stream` で包む）／
 # crates/cli/tests/sandbox_run_script.rs（偽の launcher を使うテストハーネス）。
 # 本スクリプトは拒否ログの監視・0 件の集計をしない（sandbox-monitor.sh と sandbox_deny_report.py の担当）。
 #
@@ -18,7 +18,7 @@
 #   （既存の内容を削除・上書きしない。違反は invalid_input(64)）。
 #
 # 契約:
-#   - `--extended`（任意。#469 の CLI 結線で増えた工程・引数も通信 0 件で完走することの確認用）:
+#   - `--extended`（任意。CLI 結線で増えた工程・引数も通信 0 件で完走することの確認用）:
 #     上の 7 工程に続けて、別プロジェクト <project-dir>-extended（存在しないこと。--project-dir と同じ
 #     検証）で register・inspect・`train --all --smoke --budget-seconds 600`・`train --status`・
 #     `train --cancel` を実行し、最後に本プロジェクトの package へ
@@ -34,7 +34,7 @@
 #     で起動する。遮断プロファイルは定数で、弱める経路（オプション・環境変数）を設けない。
 #     train が起動する学習ワーカー（Python）の子プロセスも sandbox を継承する前提で、
 #     根拠は PoC-16 の実測（子プロセスを含めて拒否 0 件・陽性対照で検出を確認）。陽性対照は
-#     sandbox-monitor.sh が監視窓の中で実行する（TASK-38.2・#164。本スクリプトは実行しない）
+#     sandbox-monitor.sh が監視窓の中で実行する（TASK-38.2。本スクリプトは実行しない）
 #   - launcher は絶対パス /usr/bin/sandbox-exec（PATH で探さない）。テスト専用の上書きは
 #     環境変数 FANDHE_EDGE_SANDBOX_EXEC で、上書き時は stdout と run.meta.json に
 #     sandbox_exec_override:true・evidence_hint:"test_harness" を記録する
@@ -51,7 +51,7 @@
 #   - 資源上限（REQ-39）: 工程ごとの期限（FANDHE_EDGE_SANDBOX_STEP_TIMEOUT_SECS。
 #     1〜86400 の整数秒、不正値は既定 3600）、stdout 1 MiB・stderr 8 MiB の容量。超過時は
 #     工程のプロセスグループごと KILL して 70。stdin は /dev/null。
-#     プロセス管理の構造は cli-infer-noninteractive.sh（#149）と同じ（共通化は別課題）
+#     プロセス管理の構造は cli-infer-noninteractive.sh と同じ（共通化は別課題）
 #   - 出力先: <out-dir>/run.meta.json のみ（sandbox 下で実行した時間帯 started_utc/ended_utc
 #     と工程ごとのバイト数を sandbox-monitor.sh へ引き渡す）。工程の stdout・stderr の本文は永続化しない
 #     （推論結果・エラーに学習・評価データの本文が含まれうるため。security.md）。
@@ -63,7 +63,7 @@
 #     に合わなければ、空出力・不正 JSON・code 不整合を含めて runtime_error(70) で停止する（fail-closed。REQ-21・REQ-33）。exit 0 の工程結果 JSON
 #     （register・inspect・train・evaluate・select・package と infer の判定）は code を持たず
 #     step・status 等のフィールドを持つ契約のため、code の欠如は許容する（cli-infer-noninteractive.sh
-#     と同じ規則。TASK-33.1-2・#136）。evaluate はさらに
+#     と同じ規則。TASK-33.1-2）。evaluate はさらに
 #     トップレベルの status だけを見て skipped を判定する（REQ-17）
 #   - --out-dir は --project-dir と同一・包含関係にないこと（両パスを物理パスへ正規化して比較。
 #     違反は invalid_input(64)。mkdir が未作成の project-dir を先に作る契約違反を防ぐ）
@@ -73,12 +73,12 @@
 # （環境変数 FANDHE_EDGE_BIN、無ければ ${CARGO_TARGET_DIR:-<repo>/target}/debug/fandhe-edge）、
 # 同期済みの trainer/.venv、定義ファイルと学習・評価データ。
 #
-# 工程の接続（TASK-33.1-2・#136）: 実バイナリは 7 工程を下位層へ接続済み。データは定義ファイルと
+# 工程の接続（TASK-33.1-2）: 実バイナリは 7 工程を下位層へ接続済み。データは定義ファイルと
 # 同じディレクトリの固定名 train.jsonl（必須）・evaluation.jsonl（任意）から register が取り込む。
 # 学習ワーカーは環境変数 FANDHE_EDGE_TRAINER_DIR（絶対パス）で指す（未設定なら開発ツリーの trainer/）。
 # 経路の閉じ込め（REQ-39）により、--definition・--project-dir は実行時のカレントディレクトリ配下に
 # 置くこと。package の出力先は <project-dir>/package で確定。評価データがあるときの evaluate は
-# 選定された候補に凍結データを 1 回だけ適用する（#314）。
+# 選定された候補に凍結データを 1 回だけ適用する。
 set -eu
 
 # 期限監視のプロセスグループ隔離（set -m）と process substitution のため通常モードの

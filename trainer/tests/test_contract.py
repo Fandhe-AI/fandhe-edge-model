@@ -777,7 +777,7 @@ def test_cleanup_reservation_never_touches_foreign_prefix_siblings(tmp_path: Pat
 
 
 # --------------------------------------------------------------------------
-# P0: 親ディレクトリの所有者・書き込み権限検査（Codex レビュー指摘）。
+# 親ディレクトリの所有者・書き込み権限検査。
 # 予約前に group/others 書き込み可能・他ユーザー所有の親ディレクトリを拒否する
 # ことで、確定直前の名前差し替え（TOCTOU）の余地そのものを狭める（REQ-39）。
 # --------------------------------------------------------------------------
@@ -821,7 +821,7 @@ def test_prepare_out_dir_rejects_parent_not_owned_by_current_user(
 
 
 # --------------------------------------------------------------------------
-# P0: macOS 拡張 ACL 検査（Codex レビュー再指摘・オーナー承認 2026-09-27）。
+# macOS 拡張 ACL 検査（オーナー承認 2026-09-27）。
 # uid/mode の POSIX 検査だけでは検出できない `chmod +a` 由来の追加の書き込み
 # 許可を、`prepare_out_dir`（予約前）・`finalize_out_dir`（rename 直前）の
 # 両方で拒否すること。
@@ -850,7 +850,7 @@ def test_prepare_out_dir_rejects_parent_with_acl_allow_entry(tmp_path: Path) -> 
     拡張 ACL（`chmod +a`）で `group:everyone allow add_subdirectory` のような
     追加の書き込み許可が付与されている場合、`out_dir` を何も作らずに
     `output_conflict` で拒否すること（uid/mode 検査だけではすり抜けてしまう
-    ため。Codex レビュー再指摘）。
+    ため）。
     """
     with _acl_grant(tmp_path, "everyone allow add_subdirectory"):
         with _confined_out_dir(tmp_path) as entry:
@@ -1297,7 +1297,7 @@ def test_reject_extended_acl_allow_rejects_unknown_tag_value(
 
 
 # --------------------------------------------------------------------------
-# P0: rename 成功後の実体再確認（Codex レビュー指摘）。`os.rename` が返っても
+# rename 成功後の実体再確認。`os.rename` が返っても
 # 公開された実体が検証済みの tmp_fd と同一かを確かめるまで成功にしない。
 # --------------------------------------------------------------------------
 

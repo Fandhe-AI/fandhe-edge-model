@@ -1,6 +1,6 @@
 """`allow(unsafe_code)` の出現箇所を許可リスト（unsafe-allowlist.json）と照合する。
 
-REQ-39・#335（#329 の security-auditor 監査 P2）。ワークスペースは `unsafe_code = "deny"` で、
+REQ-39・#335。ワークスペースは `unsafe_code = "deny"` で、
 FFI などやむを得ない箇所だけを `#[allow(unsafe_code)]` と `// SAFETY:` コメントで局所的に許可する
 （`.claude/rules/coding-rust.md`「unsafe・FFI」）。「`unsafe` の新規追加はオーナー承認」の規約を
 機械的に担保するため、出現箇所（ファイル・対象 item）を承認記録付きの許可リストと fail-closed で
