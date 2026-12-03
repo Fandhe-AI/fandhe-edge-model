@@ -1,140 +1,24 @@
-"""kind="autoregressive"（バイト単位の小型自己回帰 decoder。REQ-19b・TASK-19b.1-1・#79）。
+"""kind="autoregressive"（バイト単位の小型自己回帰 decoder。REQ-19b・TASK-19b.1-1）。
 
-PoC-24（`docs/spec/03-poc/model-kind-selector/scripts/kinds/autoregressive_kind.py`。
-`ByteDecoder`・`DecoderLayer`・`score_choices`・対応づけ (b) 相当）の移植。対応づけ
-(b) は、入力を条件に各選択肢の表記＋終端（EOS）の条件付き対数尤度（長さ正規化
-なし）を求め、選択肢間で softmax を取って事後確率とするもの（PoC-24
-`preregistration.md` 3 節で事前登録済み）。以下の点は PoC-24 から意図的に変更している。
+PoC-24（`docs/spec/03-poc/model-kind-selector/scripts/kinds/autoregressive_kind.py`）の移植。対応づ
+け (b) は各選択肢の表記＋EOS の条件付き対数尤度（長さ正規化なし）の softmax を事後確率とする（事前登
+録: PoC-24 `preregistration.md` 3 節）。PoC-24 から意図的に変えた点:
 
-1. **train データのみで学習する**（`kinds/c3.py` の docstring 1 番と同じ理由）。
-   PoC-24 は validation 正解率で早期終了・最良エポック復元・grid 探索（S/M）を
-   行っていたが、本ワーカーはこれを一切持ち込まない。代わりに固定エポック数
-   （既定 `epochs=40`。PoC-24 の S サイズと学習設定〔`layers=2, dims=128,
-   heads=4, dropout=0.1, lr=5e-4, warmup_steps=100, weight_decay=1e-4,
-   batch_size=32`〕を既定値として採用）で最後まで学習し、最終エポックの重みを
-   そのまま使う。`--config-from` も持ち込まない。
-2. **選択肢の対応づけ（対応づけ (b)）を ONNX グラフの内側に組み込む**
-   （`_export_ar_onnx`）。PoC-24 は Python 側（`score_choices`）で MLX モデルを
-   都度呼び出していたが、本実装は C1・C3 と同じ入出力契約
-   （`ids: INT64 ["N","T"]` → `probs: FLOAT ["N", K]`）を守るため、K 個の
-   選択肢すべてを 1 回の ONNX 実行でスコアリングするグラフを書き出す
-   （§2.3。推論ランタイム側に種類固有の前処理・デコードを持ち込まない）。
-3. **詰め物がトークン列の途中に混ざっても単独推論とバッチ推論が一致する**
-   よう、key マスクと位置 id の計算を作り直す（REQ-28）。PoC-24 は
-   `_pad_batch`（バッチ内の最大長に右詰めパディング）した後、パディング済みの
-   `x` をそのまま decoder へ渡し、位置 id は `mx.arange(T)` を無条件に使って
-   いた。バッチの入力領域を `[SEP | choice | EOS | PAD]` の前に連結する設計では、
-   バッチ内の他系列より短い入力は SEP の手前に詰め物（id=0）が入り、
-   `mx.arange(T)` によるナイーブな位置付けだと同じ入力でもバッチ内の位置が
-   ずれる（`kinds/c3.py` の docstring 2 番と同種の問題。PoC-16 の診断
-   `scripts/diagnose_batch_dependence.py` が C3 で実際に検出した不一致と
-   同根）。本実装は次の 2 点を MLX 側フォワード（`ByteDecoder.__call__`）と
-   ONNX 側グラフ（`_export_ar_onnx`）の両方に実装し、同じ 1 箇所の定数
-   （`_MASK_NEG_VALUE`）を参照する:
-   (a) key 側の詰め物マスク（`full_ids > 0`）を causal マスクへ加算する。
-       ただし対角成分（自分自身の key）は詰め物であっても常に許可する
-       （マスク行列の docstring 参照。詰め物のみで構成される query 行が
-       全て `-inf` になり softmax が NaN になるのを防ぐ。空入力
-       `encode_bytes("") == [0]` の行がこれに当たる）。
-   (b) 位置 id を `arange` ではなく `CumSum(full_ids > 0) - 1`（0 未満は 0 へ
-       clamp）で求める。実トークンは詰め物の位置に関係なく連続した位置を
-       受け取る。
-4. **選択肢ブロックを固定幅（`M = max_label_len + 1`）にし、decoder を
-   1 回だけ実行する**（§2.3）。K 個の選択肢を `[N, K, T+1+M]` へ展開してから
-   `[N*K, T+1+M]` へ reshape し、1 回のバッチ推論として decoder を通す。
-   選択肢領域の位置 `T..T+M-1` のロジットから、次のトークン
-   `choice_tokens[k][0..M)` の対数確率を取り出し、静的マスク
-   （`choice_tokens != PAD`）で EOS 以降の詰め物を除いてから合計する。
-5. **選択肢（`label_order` の各要素）は NFKC 正規化しない**。学習・推論の
-   入力（`input`）は `encoding.encode_bytes`（NFKC 正規化を含む。C1・C3 と
-   共通）でエンコードするが、選択肢は選択肢 ID そのものであり、正規化で
-   複数の表記が同一の選択肢へ縮退してよい対象ではないため、生の UTF-8
-   バイト+1 でエンコードする（`_encode_choices`）。
-6. **`ids` の T 軸（動的軸）を ONNX グラフの内側で `max_bytes`（学習時の
-   最大長）へ Slice し、以降の全ての計算をこの切り詰め済みの列に対して
-   行う**（`_export_ar_onnx` 冒頭の `Slice(ids, 0, max_bytes, axis=1)`。
-   PR #222 セキュリティレビュー P0 指摘・REQ-39）。切り詰めは先頭
-   `max_bytes` バイトを残す（`encoding.encode_bytes` の
-   「先頭 max_bytes バイトで切り詰める」規則・`fixtures/preprocess/
-   byte_encoding_vectors.json` の `truncate_long_ascii` ケースと一致させる。
-   ONNX `Slice` は `ends` が実際の次元数を超える場合は次元数へ丸められる
-   ため〔onnx.reference で実測確認済み〕、`T ≤ max_bytes` の入力には
-   影響しない）。これにより、PAD を含む・含まないに関わらずグラフ内の
-   `T`（`Slice` 後）は常に `max_bytes` 以下となり、位置埋め込み表
-   `pos_table` への範囲外参照も、decoder attention の `L = T+1+M` の
-   二乗拡大も、学習時に固定した上限を超えない
-   （`_check_ar_export_resources`・`limits.py::
-   MAX_AR_EXPORT_ATTENTION_ELEMENTS` 参照）。`N`（バッチ件数）の上限と
-   `ids` の値域（`[0, 256]` の範囲外は SEP/EOS ID との衝突や ONNX
-   `Gather` の範囲外参照になりうる）は、いずれも ONNX グラフの内側で
-   fail-closed に検査する（オーナー判断 2026-09-28・PR #222 レビュー
-   指摘。以前は推論ランタイム・ガード層〔REQ-39。パス未確定〕の責務と
-   していたが、ガード層が未実装のため空隙が残っていた）。`ids` は
-   範囲外の値を `Where` で「必ず範囲外になる値」へ書き換えてから
-   埋め込みの `Gather` に渡し、`N` は書き出し時に決まる `n_max`（モデル
-   構成ごとに算出。`limits.py::MAX_AR_INFER_BATCH_N` docstring 参照）を
-   超えると固定長テーブルの `Gather` が範囲外参照で失敗する
-   （`_export_ar_onnx` 内の該当コメント参照）。ただし、この失敗は
-   `runtime_error`（exit 70）にしかならず機械可読な `invalid_input` には
-   ならないため、推論ランタイム・ガード層（REQ-39）でも同じ条件を
-   事前に `invalid_input` として拒否すべき点は変わらない。
+1. train データのみで学習し固定エポック数で終える（`kinds/c3.py` の docstring 1 番と同じ理由）。
+2. 対応づけ (b) を ONNX グラフ内に組み込み、C1・C3 と同じ入出力契約を守る（`_export_ar_onnx`）。
+3. 詰め物が途中に混ざっても単独推論とバッチ推論が一致する（REQ-28）よう、MLX・ONNX とも (a) key 側の
+   詰め物マスクを causal マスクへ加算（対角は常に許可）し、(b) 位置 id を `CumSum(full_ids > 0) - 1`
+   で作る（`_build_additive_mask`・`_positions`。PoC-16 が C3 で検出した不一致と同根）。
+4. 選択肢ブロックを固定幅 `M = max_label_len + 1` にし、decoder を 1 回だけ実行する。
+5. 選択肢は NFKC 正規化せず生の UTF-8 バイト+1 でエンコードする（`_encode_choices`）。
+6. `ids` の T 軸をグラフ内で `max_bytes` へ Slice する（REQ-39。`_check_ar_export_resources`）。
+   `ids` の値域と `N` の上限もグラフ内で fail-closed に検査する（オーナー判断 2026-09-28）。失敗は
+   `runtime_error`（exit 70）にしかならず、ガード層（未実装）も `invalid_input` として拒否すべき。
 
-opset 13 の制約（LayerNormalization は opset 17・Gelu は opset 20 から）により、
-LayerNorm・GELU（厳密形。`math.erf` 相当）・multi-head attention はいずれも
-基本演算（`ReduceMean`・`Sub`・`Mul`・`Sqrt`・`Div`・`Erf`・`MatMul`・`Softmax` 等）
-で手組みする。MLX 側の既定値（`nn.LayerNorm` の eps=1e-5・population variance、
-`nn.gelu` の厳密形 `x*(1+erf(x/sqrt(2)))/2`、`nn.Linear` の重み形状
-`(output_dims, input_dims)`）は `trainer/.venv` の `mlx/nn/layers/
-{normalization,activations,linear}.py` を実装時に確認済み（コード内の該当箇所に
-根拠を記す）。
-
-#79 の範囲はモデル・学習・ONNX 書き出し・選択口への登録までで、Python 側で
-1 件ずつの予測レコードを組み立てて評価器へ渡す処理は #80（TASK-19b.1-2）が
-担う。生成出力が選択肢 ID に対応づけられない場合の判定不能の扱いは #81（TASK-19b.2）が担う（後述）。
-`_score_choices_mlx`（対応づけ (b) の MLX 実装。一致試験・訓練後の簡易正解率
-確認に使う）は #80 がそのまま再利用する。
-
-## #80（TASK-19b.1-2）が追加する対応づけ・予測レコード組み立て
-
-`_score_choices_mlx` が返す `[N, K]` の生の対数尤度を、1 件ずつの予測レコード
-（評価器〔`crates/eval`〕・データ契約〔`crates/data::eval_input`〕が読める
-`{id, status, predicted_label, scores}`。`crates/core/src/judgment.rs` の
-正常系スキーマと同じ）へ変換する（`choice_posteriors` → `resolve_choice_id` →
-`map_scores_to_choice` → `build_prediction_record`。`predict_records` が
-この一連をチャンク処理でまとめる）。Issue #80 は当初「完全一致・前方一致等の
-規則」を挙げていたが、PoC-24 が事前登録した対応づけは (b)（本ファイルが実装
-する softmax ベースの方式）のみで、前方一致は PoC-24 のどの記録にも無いため
-採用しない（`docs/spec/03-poc/model-kind-selector/preregistration.md` 3 節）。
-「完全一致」は `resolve_choice_id`（選択された選択肢のトークン列を UTF-8
-バイト列として `label_order` の各要素のバイト列と完全一致させる）が (b) の
-最終段として担う。PoC-24 の `reason_code`（対応づけ不能の理由を JSON に含め
-る設計）は意図的に落とす（`crates/core::JudgmentStatus` が現状 `Ok` のみの
-ため、Rust 側スキーマに無いフィールドを Python 側で増やさない。
-coding-python.md）。対応づけ不能（`Unmapped`）は `status:"error"` として
-評価の分母に含まれる。
-
-## #81（TASK-19b.2）: 生成出力の判定不能の扱い
-
-生成出力（トークン列）がどの選択肢 ID にも一致しない場合を「判定不能」
-（`UnmappedReason.NO_CHOICE_MATCH`）と呼び、非有限スコア（`INVALID_SCORE`）と
-型で区別する（REQ-19b 異常系）。トークン列から ID への解決は
-`resolve_generated_output` の 1 箇所に集約する。
-
-**実装範囲の限定（スタブの明示）**: 現在の推論経路は対応づけ (b)、つまり各選択肢の
-対数尤度を採点して argmax を取る方式で、モデルが自由生成したトークン列は存在
-しない。そのため `map_scores_to_choice` が `resolve_generated_output` へ渡すのは
-「選ばれた選択肢自身のトークン列」であり、通常は必ず一致する。本 Issue で実装済み
-なのは (1) 判定不能を型で区別する `Unmapped(NO_CHOICE_MATCH)`・(2) 解決の
-1 箇所への集約・(3) `_encode_choices` の契約崩れ等に備える防御的な契約検査
-（fail-closed）・(4) 件数の別枠集計に限る。**実際の生成出力の不一致を検出する
-経路（自由生成した出力の判定）は未実装**で、自由生成の経路を追加する将来の拡張
-（REQ-19b）で `resolve_generated_output` へ生成トークン列を渡す。JSON の境界は既存契約の語彙
-（`ok`・`abstain`・`error`）のまま `status:"error"` とする（`abstain` は保留として
-分母から外れ fail-open になるため使わない）。判定不能の件数は
-`ChoiceMappingTally` で別枠に数え、学習ジョブの validation 予測の経路で stderr へ
-件数だけ報告する（`predict.py`）。独立した status 値の追加は入出力契約・評価契約の
-変更のため、オーナー承認事項として本 Issue では実装しない。PoC-24 では失敗の実例が
-なく（REQ-19b「未検証」）、テストハーネスと合成データで確認する。
+**スタブ（TASK-19b.2）**: 自由生成は無く、判定不能の型区別（`Unmapped(NO_CHOICE_MATCH)`）・解決の
+集約（`resolve_generated_output`）・防御的な契約検査・件数集計だけを実装し、不一致の検出は未実装
+（REQ-19b）。PoC-24 に失敗の実例は無く「未検証」。確認は合成データ（証拠種別: テストハーネス）。
+予測レコードの組み立て（`predict_records`）は TASK-19b.1-2。
 """
 
 from __future__ import annotations
@@ -191,8 +75,7 @@ VOCAB_SIZE = 259
 #: 値の上限（`encoding.encode_bytes` が返す「バイト値+1」語彙 1..256 と
 #: PAD=0 を合わせた `[0, MAX_INPUT_ID]`）。SEP（257）・EOS（258）はグラフが
 #: 選択肢展開の際に内部で挿入する特殊トークンであり、外部入力として
-#: 渡されてよい値ではない（`_export_ar_onnx` の `ids` 値域ガード参照。
-#: REQ-39・PR #222 レビュー指摘）。
+#: 渡されてよい値ではない（`_export_ar_onnx` の `ids` 値域ガード参照。REQ-39）。
 MAX_INPUT_ID = SEP - 1
 
 #: 詰め物位置をマスクする際に加える負の大きな値（`kinds/c3.py::_MASK_NEG_VALUE`
@@ -201,7 +84,7 @@ MAX_INPUT_ID = SEP - 1
 _MASK_NEG_VALUE = -1e9
 
 #: `build_prediction_record` が受け付ける予測レコードの `id`（入力の識別子。
-#: 入力本文そのものは入れない。security.md）のバイト長上限（#80・REQ-39）。
+#: 入力本文そのものは入れない。security.md）のバイト長上限（REQ-39）。
 #: `crates/core/src/judgment.rs::MAX_INPUT_ID_BYTES` と同じ値を使う（Rust 側
 #: の `infer` 工程〔TASK-33.1。現状未配線〕が受理する `id` の上限と揃え、
 #: 学習ワーカー側で先に拒否できるようにする）。
@@ -211,13 +94,15 @@ MAX_PREDICTION_ID_BYTES = 1024
 #: （`scores`＝`softmax` 適用前のスケール済みスコア、`attn`＝`softmax` の出力
 #: 確率）。MLX の自動微分は逆伝播で `softmax` の勾配計算に出力（`attn`）を、
 #: `*scale + mask` の勾配計算に入力（`scores`）を、それぞれ必要とするため、
-#: 学習時はこの 2 テンソルが同時にメモリ上に残り得る（Codex P0 指摘。
-#: `AutoregressiveKind.train` の資源上限検査 `attn_elements` 参照。REQ-39）。
+#: 学習時はこの 2 テンソルが同時にメモリ上に残り得る（`AutoregressiveKind.train` の
+#: 資源上限検査 `attn_elements` 参照。REQ-39）。
 #: `ctx`（`attn @ v`）は `[..., L, head_dim]` で `head_dim ≤ L` の典型的な
 #: 設定では `L^2` より小さいため、保守的な見積もりとして数えない。
 _AR_TRAIN_ATTN_RETAINED_TENSORS = 2
 
-#: 既定ハイパーパラメータ（クラス docstring 1 番。PoC-24 の S サイズ・学習設定を踏襲）。
+#: 既定ハイパーパラメータ（モジュール docstring 1 番）。PoC-24 の S サイズ・学習設定を踏襲し、固定
+#: エポック（`epochs=40`）で最後まで学習する。早期終了・最良エポック復元・grid 探索・
+#: `--config-from` は持ち込まない。
 DEFAULT_CONFIG: dict[str, Any] = {
     "layers": 2,
     "dims": 128,
@@ -400,9 +285,8 @@ class DecoderLayer(nn.Module):
     """pre-LN の decoder 層（causal self-attention のみ。cross-attention なし）。
 
     `nn.MultiHeadAttention` を使わず、q/k/v/o の `nn.Linear` と明示的な
-    attention 計算で実装する（モジュール docstring 参照。ONNX への写像を
-    1 対 1 にするため）。bias 有り・スケール `1/sqrt(head_dim)` は ONNX 側
-    （`_export_ar_onnx`）と揃える。
+    attention 計算で実装する（ONNX への写像を 1 対 1 にするため。`_export_ar_onnx` の
+    docstring 参照）。bias 有り・スケール `1/sqrt(head_dim)` は ONNX 側と揃える。
     """
 
     def __init__(self, dims: int, heads: int, dropout: float) -> None:
@@ -480,35 +364,22 @@ def _score_choices_mlx(
 ) -> np.ndarray:
     """対応づけ (b) の MLX 実装（モジュール docstring 2 番）。
 
-    `ids_batch`（N 件。各要素は `encode_bytes` が返す、詰め物を含まない
-    可変長のトークン列）と `choice_id_list`（K 件の選択肢。`_encode_choices`
-    が返す、EOS・PAD を含まない可変長のトークン列）から、`[N, K]` の
-    条件付き対数尤度合計（choice+EOS の対数尤度の合計。長さ正規化なし）を返す。
-
-    `predict_records`（#80・TASK-19b.1-2）がこの関数を再利用して 1 件ずつの
-    予測レコードを組み立てる（モジュール docstring）。本関数自体は正規化前の
-    対数尤度を返すだけで、predicted_label・scores への変換は呼び出し側
-    （`map_scores_to_choice`・`build_prediction_record`）の責務とする
-    （`test_ar_train.py` の golden テスト・簡易正解率確認も直接の呼び出し元）。
-
-    `full`（`[N*K, length]`）・decoder の attention（`[N*K, heads, length,
-    length]`）を確保する前に、確保見込み要素数を `MAX_AR_EXPORT_ATTENTION_
-    ELEMENTS`（`N × K × heads × layers × L^2`。書き出し時 `_check_ar_export_
-    resources` が同じ式で検査する上限を、実行時の同じ形状に対しても流用
-    する）で fail-closed に拒否する。`chunk_size`（`MAX_AR_BATCH_SIZE` 以下）
-    はチャンクあたりの計算量を抑えるが、選択肢数 `K`・系列長 `length` は
-    モデル構成・データに依存するため、`chunk_size` だけでは確保量を
-    抑えきれない（Codex レビュー指摘 P0・PR #234。REQ-39「資源の上限」）。
-
-    `logits`・`log_softmax`（いずれも `[N*K, length, VOCAB_SIZE]`）は
-    attention とは別に vocab 次元 `VOCAB_SIZE` 分の要素数を確保するため、
-    attention の見積もりだけでは vocab サイズが大きい構成を見逃す
-    （`_export_ar_onnx` の `choice_logprob_elements` 検査は書き出し時の
-    `[K, M, VOCAB_SIZE]` のみを見ており、本関数の `[N*K, length,
-    VOCAB_SIZE]`〔`length` は選択肢領域 `M` より広い〕には及ばない。
-    Cursor Bugbot 指摘・PR #234）。`full` を確保する前に、この形状の
-    見積もり要素数を `MAX_AR_EXPORT_CHOICE_LOGPROB_ELEMENTS` で
-    fail-closed に拒否する。
+    - 入力: `ids_batch`（N 件。`encode_bytes` が返す、詰め物を含まない可変長のトークン列）と
+      `choice_id_list`（K 件。`_encode_choices` が返す、EOS・PAD を含まない可変長のトークン列）
+    - 戻り値: `[N, K]` の条件付き対数尤度合計（choice+EOS の合計。長さ正規化なし）。
+      predicted_label・scores への変換は呼び出し側（`map_scores_to_choice`・
+      `build_prediction_record`）の責務で、`predict_records`（TASK-19b.1-2）と `test_ar_train.py` の
+      golden テスト・簡易正解率確認が直接の呼び出し元
+    - 資源上限（REQ-39）: `full`（`[N*K, length]`）・decoder の attention
+      （`[N*K, heads, length, length]`）を確保する前に、見込み要素数
+      （`N × K × heads × layers × L^2`）を `MAX_AR_EXPORT_ATTENTION_ELEMENTS`（書き出し時
+      `_check_ar_export_resources` が同じ式で検査する上限の流用）で fail-closed に拒否する。
+      `chunk_size` は計算量を抑えるが、`K`・`length` はモデル構成・データに依存するため確保量を抑
+      えきれない
+    - `logits`・`log_softmax`（`[N*K, length, VOCAB_SIZE]`）は attention とは別に vocab 次元分を確保
+      する。書き出し時の `choice_logprob_elements` 検査は `[K, M, VOCAB_SIZE]` しか見ておらず
+      （`length` は `M` より広い）及ばないため、`full` を確保する前にこの形状の見積もりを
+      `MAX_AR_EXPORT_CHOICE_LOGPROB_ELEMENTS` で fail-closed に拒否する
     """
     model.eval()
     n = len(ids_batch)
@@ -639,9 +510,9 @@ def choice_posteriors(loglik_row: np.ndarray) -> np.ndarray | None:
 def resolve_choice_id(choice_tokens: Sequence[int], label_order: Sequence[str]) -> str | None:
     """選択肢のトークン列（バイト+1。`_encode_choices` と同じ表現）を、
     `label_order` の中からバイト単位で完全一致する選択肢 ID へ解決する
-    （#80。受入基準の「完全一致する具体例」を担う純粋関数。前方一致・
-    NFKC 等の正規化・大小文字の同一視はしない。モジュール docstring 5 番の
-    「選択肢は NFKC 正規化しない」方針と整合させる）。
+    （#80。受入基準の「完全一致する具体例」を担う純粋関数。前方一致は採らない
+    〔PoC-24 の事前登録は対応づけ (b) のみ〕。NFKC 等の正規化・大小文字の同一視も
+    しない。モジュール docstring 5 番の「選択肢は NFKC 正規化しない」方針と整合させる）。
 
     各トークンが `_encode_choices` が使う「バイト値+1」の語彙 `1..256` の
     範囲内であることをまず確認する。PAD（0）・SEP（257）・EOS（258）・
@@ -718,34 +589,22 @@ def map_scores_to_choice(
     label_order: Sequence[str],
     choice_ids_by_label: dict[str, list[int]],
 ) -> ChoiceMapping:
-    """対応づけ (b) の最終段（#80）。`_score_choices_mlx` が返す 1 行の対数
-    尤度合計を、事後確率つきの選択肢 ID（`Mapped`）または対応づけ不能
-    （`Unmapped`）へ変換する。
+    """対応づけ (b) の最終段。`_score_choices_mlx` が返す 1 行の対数尤度合計を、事後確率つきの選択肢
+    ID（`Mapped`）または対応づけ不能（`Unmapped`）へ変換する。
 
-    手順: (1) `choice_posteriors` で事後確率を求める。非有限・不正な形なら
-    `Unmapped(UnmappedReason.INVALID_SCORE)` を返す。(2) 出力する `scores`（softmax 後の
-    事後確率）に対して `argmax`（タイブレークは `label_order` の宣言順で
-    先頭。`np.argmax` は同点のとき最初の添字を返すため追加の分岐は要らない）
-    で最大の選択肢を選ぶ。生の対数尤度ではなく事後確率で argmax を取るのは、
-    僅差の対数尤度が softmax 後の丸めで同値になった場合に `predicted_label`
-    と出力スコア上の最大値が食い違うことを防ぐため（Codex レビュー #234
-    指摘。`crates/core/src/judgment.rs::JudgmentResult::new` は同点を宣言順
-    で判定し `predicted_choice_id` と最大スコアの一致を要求する）。(3) その
-    選択肢の
-    トークン列を `resolve_generated_output` で実際に ID へ解決し、選んだ添字の
-    `label_order[idx]` と一致することを確認する。対応づけ (b) では
-    `choice_ids_by_label[label_order[idx]]` は `label_order[idx]` 自身の
-    トークン列なので理論上必ず一致するが、`_encode_choices` の呼び出し
-    契約が崩れた場合に `ok` を偽装しないよう、fail-closed に
-    `Unmapped(UnmappedReason.NO_CHOICE_MATCH)`（判定不能）へ倒す防御的な契約検査を
-    残す。これはモデルの生成出力の不一致を検出するものではない（生成出力の判定は
-    未実装。REQ-19b の拡張）。
+    1. `choice_posteriors` で事後確率を求める。非有限・不正な形なら `Unmapped(INVALID_SCORE)`
+    2. 出力する `scores`（softmax 後）に対する `argmax` で選ぶ（同点は `label_order` の宣言順で先
+       頭。`np.argmax` は最初の添字を返す）。生の対数尤度で取ると、丸めで同値になった僅差の
+       `predicted_label` が最大スコアと食い違い、`crates/core/src/judgment.rs::JudgmentResult::new`
+       （同点は宣言順・`predicted_choice_id` と最大スコアの一致を要求）に反する
+    3. 選んだ選択肢のトークン列を `resolve_generated_output` で解決し、`label_order[idx]` と一致
+       するか確認する。
+       (b) では理論上必ず一致するが、`_encode_choices` の契約が崩れても `ok` を偽装しないよう、不一
+           致は fail-closed
+       に `Unmapped(NO_CHOICE_MATCH)` へ倒す（生成出力の不一致検出ではない。REQ-19b の拡張で未実装）
 
-    `len(loglik_row)` と `len(label_order)` の不一致は、呼び出し側が学習・
-    書き出し時と異なる選択肢集合を渡した実装バグであり、データの問題では
-    ないため `WorkerError`（runtime_error・exit 70）で即座に停止する
-    （黙って切り詰めない。coding-rust.md「外部入力の経路では添字アクセス
-    を使わず明示的に処理する」と同じ fail-closed の考え方）。
+    `len(loglik_row)` と `len(label_order)` の不一致は呼び出し側の実装バグなので、黙って切り詰めず
+    `WorkerError`（runtime_error・exit 70）で停止する。
     """
     if len(loglik_row) != len(label_order):
         raise WorkerError(
@@ -759,13 +618,9 @@ def map_scores_to_choice(
     if probs is None:
         return Unmapped(UnmappedReason.INVALID_SCORE)
 
-    # argmax は出力する scores（softmax 後の事後確率）に対して行う。
-    # 生の対数尤度で argmax を決めると、僅差の対数尤度が softmax 後の
-    # 丸めで同値になった場合に predicted_label と最大スコアが食い違い、
-    # `crates/core/src/judgment.rs::JudgmentResult::new` の「同点は宣言順」
-    # 契約（predicted_choice_id は scores 中の最大値と一致する必要がある）
-    # に反する（Codex レビュー #234 指摘）。`np.argmax` は同点のとき最初の
-    # 添字を返すため、宣言順のタイブレークは追加の分岐なしに満たされる。
+    # argmax は出力する scores（softmax 後の事後確率）に対して行う（生の対数尤度で決めると、
+    # `JudgmentResult::new` の「同点は宣言順」契約に反しうる。docstring 参照）。`np.argmax` は同点
+    # のとき最初の添字を返すため、宣言順のタイブレークは追加の分岐なしに満たされる。
     idx = int(np.argmax(probs))
     label = label_order[idx]
     resolved = resolve_generated_output(choice_ids_by_label[label], label_order)
@@ -779,41 +634,28 @@ def map_scores_to_choice(
 def build_prediction_record(
     record_id: str, mapping: ChoiceMapping, label_order: Sequence[str]
 ) -> dict[str, Any]:
-    """1 件の予測レコード（評価器が採点できる形。`crates/core/src/
-    judgment.rs` の正常系スキーマ `{id, status, predicted_label, scores}` と
-    揃える。#80）を組み立てる。
+    """1 件の予測レコード（`crates/core/src/judgment.rs` の正常系スキーマ
+    `{id, status, predicted_label, scores}` に揃え、評価器が採点できる形）を組み立てる。
 
-    `Mapped` のとき `status:"ok"`・`scores` は `label_order` の宣言順で
-    `{label: 事後確率}` を持つ dict にする（Python 3.7+ の dict は挿入順を
-    保つため、後から並べ替えない。`judgment.rs` の「`scores` のキー順は
-    定義ファイルの `options` の宣言順で固定する」契約と揃える）。
-    `Unmapped` のとき `status:"error"`・`predicted_label: None` とし、
-    `scores` は付けない（いずれも `crates/data/src/eval_input.rs` が受理
-    する値）。`reason_code` 等、Rust 側スキーマに無いフィールドは追加しない
-    （PoC-24 にあった `reason_code` は意図的に落とす。
-    coding-python.md「Python 側で独自のフィールドを増やさない」）。
-
-    `Unmapped` は理由（判定不能・非有限スコア）によらず `status:"error"` とし、
-    評価の分母に含める（#81・TASK-19b.2）。既存契約の語彙で分母に残るのは
-    `error` だけで、`abstain` は保留として分母から外れ判定不能が紛れる
-    （fail-open）ため使わない。独立した status 値の追加は Rust 側
-    （`crates/data::eval_input`・`crates/core::JudgmentStatus`）と評価契約の変更に
-    なるため、オーナー承認事項として本 Issue では行わない。理由別の件数は
-    `ChoiceMappingTally` が数える。
-
-    `id` には入力本文を入れない契約（security.md）は呼び出し側
-    （`predict_records`）が守る前提で、ここでは型・非空・バイト長のみを
-    検証する（[`MAX_PREDICTION_ID_BYTES`]）。
+    - `Mapped`: `status:"ok"`・`scores` は `label_order` の宣言順の `{label: 事後確率}`
+      （`judgment.rs` の「キー順は `options` の宣言順」契約。後から並べ替えない）
+    - `Unmapped`: 理由（判定不能・非有限スコア）によらず `status:"error"`・`predicted_label: None`・
+      `scores` なしで、評価の分母に含める（TASK-19b.2。`crates/data/src/eval_input.rs` が受理する
+      値）。`abstain` は保留として分母から外れ判定不能が紛れる（fail-open）ため使わない。独立した
+      status 値の追加は Rust 側（`crates/data::eval_input`・`crates/core::JudgmentStatus`）と評価契
+      約の変更でオーナー承認事項。理由別の件数は `ChoiceMappingTally` が数える
+    - `reason_code` 等、Rust 側スキーマに無いフィールドは追加しない（PoC-24 の `reason_code` は意図
+      的に落とす。coding-python.md）
+    - 前提: `id` に入力本文を入れない契約（security.md）は呼び出し側（`predict_records`）が守り、
+      ここでは型・非空・バイト長（[`MAX_PREDICTION_ID_BYTES`]）だけを検証する
     """
     if not isinstance(record_id, str) or not record_id:
         raise WorkerError(
             "invalid_request", "prediction id must be a non-empty string", ExitCode.INVALID_INPUT
         )
-    # UTF-8 のバイト数は文字数（コードポイント数）以上であることを利用し、
-    # まず文字数で足切りする（`.encode("utf-8")` は文字数の取得と違い入力
-    # 全体を確保するため、検査より先に呼ぶと巨大な `id` でメモリを無制限に
-    # 消費しうる。`_guarded_encode_bytes` の P0 レビュー指摘〔PR #234〕と
-    # 同種の問題のため同じ順序で予防する。REQ-39）。
+    # UTF-8 のバイト数は文字数（コードポイント数）以上であることを利用し、まず文字数で足切りする
+    # （`.encode("utf-8")` は入力全体のバイト列を確保するため、検査より先に呼ぶと巨大な `id` で
+    # メモリを無制限に消費しうる。`_guarded_encode_bytes` と同じ順序で予防する。REQ-39）。
     id_char_len = len(record_id)
     if id_char_len > MAX_PREDICTION_ID_BYTES:
         raise WorkerError(
@@ -825,10 +667,9 @@ def build_prediction_record(
     try:
         id_len = len(record_id.encode("utf-8"))
     except UnicodeEncodeError as exc:
-        # `record_id` も呼び出し元（`predict_records`）が `rows` の `id` を
-        # そのまま渡すだけで、内容を検証しない値のため、孤立サロゲートを
-        # 含みうる（`_guarded_encode_bytes` と同種の問題。Codex レビュー
-        # 指摘 P1・PR #234 の横展開）。入力本文（`record_id` 自体）を
+        # `record_id` は呼び出し元（`predict_records`）が `rows` の `id` をそのまま渡す未検証の値
+        # で、孤立サロゲートを含みうる（`_guarded_encode_bytes` と同種）。入力本文（`record_id` 自
+        # 体）を
         # メッセージへ含めずに拒否する（security.md）。
         raise WorkerError(
             "invalid_request",
@@ -854,36 +695,20 @@ def build_prediction_record(
 
 
 def _guarded_encode_bytes(text: str, max_bytes: int) -> list[int]:
-    """`predict_records` から呼ぶ前に、正規化前の生入力のバイト数を検査
-    してから `encoding.encode_bytes` を呼ぶ（REQ-39）。
+    """正規化前の生入力のバイト数を検査してから `encoding.encode_bytes` を呼ぶ（REQ-39）。
 
-    `encode_bytes` は NFKC 正規化・UTF-8 化を行った「後」に `max_bytes` へ
-    切り詰めるため、この検査を経ずに呼ぶと 1 件の巨大な入力で正規化コスト
-    （壁時計・メモリ）が無制限になる（Codex レビュー指摘 P0・PR #234）。
-    上限には学習データの行読み込み（`contract.py`）と同じ `MAX_TRAIN_
-    LINE_BYTES` を流用する（同じ「1 件の入力テキスト」という種類の上限を
-    2 箇所で別々の値として持たないため）。
-
-    `text.encode("utf-8")` そのものが入力全体のバイト列を新たに確保する
-    ため、検査の「前」にこれを呼ぶと上限判定より先に巨大な入力でメモリを
-    消費しうる（Codex レビュー指摘 P0・PR #234。#80 で `_guarded_encode_
-    bytes` を新設した際に混入した回帰）。UTF-8 のバイト数は文字数
-    （コードポイント数）以上であることを利用し、まず `len(text)`
-    （O(1)。`encode` を伴わない）で足切りしてから `encode("utf-8")` を
-    呼ぶことで、確保量を高々 `4 * MAX_TRAIN_LINE_BYTES`
-    （UTF-8 の 1 コードポイントあたり最大 4 バイト）に抑える。
-
-    `str` は孤立サロゲート（U+D800-U+DFFF 単体。有効な UTF-8 では表現
-    できない）を保持できてしまう（例: JSON の `\\ud800` を経由した学習
-    データ・予測入力。`json` モジュールはサロゲートペアでない `\\uXXXX`
-    もそのまま `str` へデコードする）ため、`text.encode("utf-8")`
-    （この関数と `encoding.encode_bytes` の内部呼び出しの両方）は
-    `UnicodeEncodeError` を送出しうる。捕捉せずに送出すると `_worker` の
-    想定外例外として `runtime_error`（exit 70）扱いになり、7 種の終了
-    コード契約（REQ-21）上は機械可読ではあるものの「利用者の入力が悪い」
-    という区別が付かない。ここで捕捉し、入力本文を含めずに
-    `invalid_request`（exit 64）へ倒す（Codex レビュー指摘 P1・PR #234。
-    security.md「データ本文をエラーメッセージへ転記しない」）。
+    - 上限: `encode_bytes` は NFKC 正規化・UTF-8 化の「後」に `max_bytes` へ切り詰めるため、検査
+      なしでは 1 件の巨大な入力で正規化コスト（壁時計・メモリ）が無制限になる。上限は学習データの行
+      読み込み（`contract.py`）と同じ `MAX_TRAIN_LINE_BYTES` を流用する（同じ種類の上限を別の値で持
+      たない）
+    - 順序: `text.encode("utf-8")` は入力全体のバイト列を確保するので、検査の前に呼ぶと上限判定より
+      先にメモリを消費しうる。UTF-8 のバイト数は文字数以上であることを使い、まず `len(text)`（O(1)）
+      で足切りしてから `encode` を呼び、確保量を高々 `4 * MAX_TRAIN_LINE_BYTES` に抑える
+    - エラー: `str` は孤立サロゲート（U+D800-U+DFFF 単体）を保持でき（JSON の `\\ud800` 経由等）、
+      `text.encode("utf-8")` と `encode_bytes` の内部呼び出しは `UnicodeEncodeError` を送出しうる。
+      捕捉せず `runtime_error`（exit 70）にすると 7 種の終了コード契約（REQ-21）上「利用者の入力が悪
+      い」区別が付かないため、入力本文を含めずに `invalid_request`（exit 64）へ倒す（security.md
+      「データ本文をエラーメッセージへ転記しない」）
     """
     char_len = len(text)
     if char_len > MAX_TRAIN_LINE_BYTES:
@@ -918,35 +743,20 @@ def _guarded_encode_bytes(text: str, max_bytes: int) -> list[int]:
 
 
 def _default_predict_resource_budget() -> budget_mod.ResourceBudget:
-    """`predict_records` が `resource_budget` を省略され、かつ `trained.
-    resource_budget`（学習時に使ったインスタンス）も無い場合の、最後の
-    既定予算を作る（REQ-39。Codex レビュー指摘 P0・PR #234）。
+    """`predict_records` が `resource_budget` を省略され、`trained.resource_budget` も無い場合の、最
+    後の既定予算を作る（REQ-39）。
 
-    `predict_records` はまず `trained.resource_budget`（`AutoregressiveKind.
-    train` が学習ループ全体で使い回したのと同じインスタンス。`device` は
-    そのジョブの実際のリクエスト値を反映する）を優先して使い、それも
-    `None`（`AutoregressiveTrainedModel` をテスト等で直接構築した場合）の
-    ときだけ本関数を呼ぶ（`predict_records` docstring 参照）。そのため
-    本関数が実際に使われるのは、学習の外で `AutoregressiveTrainedModel` を
-    独立に組み立てる経路（テスト等）に限られる。
+    `predict_records` は `trained.resource_budget`（学習ループ全体で使い回したインスタンス。`device`
+    はジョブの実際の値）を優先し、それも `None`（`AutoregressiveTrainedModel` をテスト等で直接構築
+    した場合）のときだけ本関数を呼ぶ。`rows` は最大 `MAX_AR_PREDICT_ROWS` まで受け付けるため、
+    `_score_choices_mlx` のチャンク単位の見積もり検査だけではチャンクを跨いだ全体の壁時計時間・実測
+    RSS を制限できない。未指定時も必ず有効な予算で `_predict_records_stream` の
+    `resource_budget.check()` が働くよう既定値を生成する。
 
-    `rows` は最大 `MAX_AR_PREDICT_ROWS`（数百万件のオーダー）まで受け付ける
-    ため、`_score_choices_mlx` 側の見積もりベースの検査（チャンク 1 つぶんの
-    確保量の上限）だけでは、チャンクを跨いだ全体の壁時計時間・実測 RSS を
-    制限できない。`resource_budget=None` のまま呼ぶと `_predict_records_
-    stream` の `resource_budget.check()` が実質無効化されていた（このヘルパー
-    導入前は `if resource_budget is not None` で丸ごとスキップしていた）ため、
-    未指定時でも必ず有効な予算で検査するよう、ここで既定値を生成する。
-
-    値は学習側が既に持つ既定（`contract.py::validate_request` がリクエストの
-    `time_limit_seconds`/`rss_limit_bytes` 省略時に使う `limits.py::
-    MAX_TRAIN_WALL_SECONDS`・`MAX_TRAIN_RSS_BYTES`）をそのまま流用する
-    （学習・予測で別々の「1 ジョブあたりの資源上限」の既定値を持たないため）。
-    `device="cpu"` 固定（この経路に到達する時点でジョブの実際の `device` を
-    知る手掛かりが無いため、既定として CPU を仮定する。実運用の呼び出し元
-    〔`cli.py::run_worker_train` からの `predict_records` 呼び出しを想定〕は
-    常に `trained.resource_budget` を持つため、この固定値は実際には使われ
-    ない見込み）。
+    値は学習側の既定（`limits.py::MAX_TRAIN_WALL_SECONDS`・`MAX_TRAIN_RSS_BYTES`）の流用（学習・予測
+    で別々の既定を持たない）。`device="cpu"` 固定なのは、この経路ではジョブの `device` を知る手掛
+    かりが無いため（実運用の `cli.py::run_worker_train` は常に `trained.resource_budget` を持つので
+    使われない見込み）。
     """
     return budget_mod.ResourceBudget(
         wall_seconds=float(MAX_TRAIN_WALL_SECONDS),
@@ -956,27 +766,19 @@ def _default_predict_resource_budget() -> budget_mod.ResourceBudget:
 
 
 def _max_safe_predict_chunk_size(*, heads: int, layers: int, k: int, m: int, max_bytes: int) -> int:
-    """`_score_choices_mlx` の 2 つの資源上限（REQ-39）を、チャンクの件数 N
-    側から逆算した安全な上限へ変換する（Cursor Bugbot 指摘・PR #234）。
+    """`_score_choices_mlx` の 2 つの資源上限（REQ-39）を、チャンクの件数 N 側から逆算した安全な上限
+    へ変換する。
 
-    既定のチャンクサイズ（`trained.config["batch_size"]`）は学習時のミニ
-    バッチサイズをそのまま流用しているが、学習ループは 1 系列＝1 選択肢
-    （`label`）しか同時に展開しないのに対し、予測は `K`（選択肢の総数）を
-    掛けた `N*K` 系列を 1 回の decoder 呼び出しへ展開する
-    （`_score_choices_mlx` docstring）。そのため既定の `batch_size`
-    （例: 32）・既定の `layers`（2）・`heads`（4）・`max_bytes`（512）の
-    ままラベル数が 3 以上あると、既定呼び出しだけで `_score_choices_mlx`
-    の見積もり検査（`MAX_AR_EXPORT_ATTENTION_ELEMENTS`・`MAX_AR_EXPORT_
-    CHOICE_LOGPROB_ELEMENTS`）を超過しうる。
+    既定のチャンクサイズ（`trained.config["batch_size"]`）は学習時のミニバッチサイズの流用だが、学習
+    ループは 1 系列＝1 選択肢しか展開しないのに対し、予測は `K` を掛けた `N*K` 系列を 1 回の decoder
+    呼び出しへ展開する（`_score_choices_mlx`）。そのため既定の `batch_size`（例: 32）・`layers`
+    （2）・`heads`（4）・`max_bytes`（512）でもラベル数が 3 以上だと `_score_choices_mlx` の見積もり
+    検査（`MAX_AR_EXPORT_ATTENTION_ELEMENTS`・`MAX_AR_EXPORT_CHOICE_LOGPROB_ELEMENTS`）を超過
+    しうる。
 
-    ここでは `t`（チャンク内の実際の最大入力長）の最悪値として `max_bytes`
-    （`_export_ar_onnx` 冒頭の `Slice(ids, 0, max_bytes, axis=1)` と同じ、
-    学習時に固定した上限。モジュール docstring 6 番）を使い、実際のチャンクを
-    エンコードする前に安全な N の上限を求める。2 つの上限それぞれから
-    逆算した N の上限のうち小さい方を採る。**上限の値そのもの
-    （`MAX_AR_EXPORT_ATTENTION_ELEMENTS`・`MAX_AR_EXPORT_CHOICE_LOGPROB_
-    ELEMENTS`）は変更しない**（呼び出し元の要求どおり、資源上限自体は
-    緩めず、チャンクサイズ側を上限に収まるよう自動的に縮める）。
+    `t`（チャンク内の実際の最大入力長）の最悪値として `max_bytes`（`_export_ar_onnx` 冒頭の `Slice`
+    と同じ学習時の上限。モジュール docstring 6 番）を使い、2 つの上限それぞれから逆算した N のうち小
+    さい方を採る。**上限の値そのものは変更しない**（資源上限は緩めず、チャンクサイズ側を縮める）。
     """
     length = max_bytes + 1 + m
     denom_attn = max(1, k * heads * layers * length * length)
@@ -994,77 +796,22 @@ def predict_records(
     resource_budget: budget_mod.ResourceBudget | None = None,
     tally: ChoiceMappingTally | None = None,
 ) -> Iterator[dict[str, Any]]:
-    """学習ワーカー内で対応づけ (b) を確認するための推論経路（#80。PoC-24
-    `predict` 相当）。`rows` は `(id, input)` の列。
+    """学習ワーカー内で対応づけ (b) を確認するための推論経路（PoC-24 `predict` 相当）。`rows` は
+    `(id, input)` の列。
 
-    正解ラベル（gold）は受け取らない（REQ-27。推論関数へは `input` だけを
-    渡すという評価の独立性を、学習ワーカー内の確認経路でも維持する）。
-
-    戻り値はジェネレータ（呼び出し元が 1 件ずつ消費する）。以前は全件を
-    `records: list[dict]` へ蓄積してから返していたが、`chunk_size` は
-    1 チャンクあたりの計算量しか制限せず、`rows` 自体の件数上限
-    （`MAX_AR_PREDICT_ROWS`）は数百万件のオーダーになりうるため、全件を
-    リストへ蓄積する設計では上限内でも RSS が際限なく増える
-    （Codex レビュー指摘 P0・PR #234。security.md「ガード層: 資源の上限」）。
-    呼び出し元（将来の CLI `infer --input-file`。TASK-33.1）は
-    `prediction_record_to_json_line` で 1 件ずつ書き出す想定のため、
-    チャンクごとの逐次出力（yield）に変更し、全件保持を避ける。
-    **呼び出し元は必ずイテレートすること**（この関数はジェネレータ関数の
-    ため、呼ぶだけでは本体〔件数上限検査を除く〕は実行されない）。
-
-    件数上限検査（`MAX_AR_PREDICT_ROWS`）だけは呼び出し直後・同期的に行う
-    （fail-closed。呼び出し元がイテレートし忘れても、明らかに上限超過の
-    呼び出しは即座に拒否する）。件数上限検査より後は `rows`（`Sequence`）
-    をそのまま `_predict_records_stream` へ渡し、`list(rows)` による全件
-    コピーはしない（上限内の件数〔`MAX_AR_PREDICT_ROWS` は数百万件の
-    オーダー〕でも、コピーそのものが検査前に RSS を消費してしまうという
-    Codex レビュー指摘 P0・PR #234。呼び出し元は list・tuple 等スライス
-    可能な `Sequence` を渡す契約とする）。
-
-    `chunk_size`（既定は `trained.config["batch_size"]`、上限は
-    `MAX_AR_BATCH_SIZE`）ごとに `_score_choices_mlx` を呼ぶ。既定・明示指定の
-    いずれの `chunk_size` も、`_max_safe_predict_chunk_size` で選択肢数
-    `K`・`heads`・`layers`・`max_bytes` から逆算した安全な上限へさらに
-    クランプする（Cursor Bugbot 指摘・PR #234。既定 `batch_size` は学習時の
-    ミニバッチサイズをそのまま流用しているが、学習ループは `K` 倍の展開を
-    しないため、既定の学習設定〔`layers=2, heads=4, max_bytes=512`〕でも
-    ラベル数が 3 以上だと既定呼び出しが `_score_choices_mlx` の見積もり
-    検査で拒否されうる。`_max_safe_predict_chunk_size` docstring 参照）。
-    `resource_budget.check()` は各チャンクにつき、(1) そのチャンクの
-    `id_lists`（正規化後のバイト列）を確保する「前」、(2) `_score_choices_
-    mlx` が `[N*K, L]`・attention `[N*K, heads, L, L]` を確保した直後・
-    最初の `yield` を呼ぶ「前」の 2 回呼ぶ（REQ-39）。計算後の検査を全件
-    `yield` した後まで遅らせると、呼び出し元が途中で反復を止めた場合に
-    検査自体が行われず、継続する場合も上限超過後の結果が先に呼び出し元へ
-    渡ってしまう（Codex レビュー指摘 P1・PR #234）。`_score_choices_mlx`
-    自体も確保前に `MAX_AR_EXPORT_ATTENTION_ELEMENTS` で見積もりベースの
-    拒否を行うため、`resource_budget` は実測 RSS による最終防御として
-    併用する。
-
-    `resource_budget` を省略した場合（`None`）は、学習時に使ったのと同じ
-    `trained.resource_budget`（`device` がそのジョブの実際のリクエスト値を
-    反映する）を優先して使い、それも無ければ `_default_predict_resource_
-    budget`（device="cpu" 固定）が生成する既定予算を使う（REQ-39。Codex・
-    advisor レビュー指摘 P0・PR #234。`rows` は `MAX_AR_PREDICT_ROWS`
-    〔数百万件のオーダー〕まで受け付けるため、`_score_choices_mlx` の
-    チャンク単位の見積もり検査だけでは全処理の壁時計時間・実測 RSS を
-    制限できない。以前は `resource_budget=None` だと `_predict_records_
-    stream` の `check()` 呼び出し自体が丸ごとスキップされ、資源上限の検査が
-    事実上任意だった。`_default_predict_resource_budget` を device="cpu"
-    固定のまま無条件の既定にすると、`device="gpu"` のジョブで MLX active
-    memory 検査〔`ResourceBudget.check` の device="gpu" 分岐〕が働かなく
-    なるため、`trained.resource_budget` を優先する設計にした）。
-
-    各行の生テキストは `encode_bytes` を呼ぶ前（NFKC 正規化・UTF-8 化の前）
-    に `MAX_TRAIN_LINE_BYTES` でバイト数を検査する（`encode_bytes` は
-    `max_bytes` への切り詰めを正規化の「後」に行うため、検査なしでは
-    1 件の巨大な入力が正規化コストを無制限に消費しうる。学習データ側は
-    `contract.py` の行読み込みで同じ上限を既に保証しているため、予測経路
-    でも同じ上限値を流用する。Codex レビュー指摘 P0・PR #234）。
-
-    `id` の重複は検査しない（重複の検査はデータ契約層
-    `crates/data::eval_input` の責務であり、ここで評価ロジックを再実装
-    しない。coding-python.md「評価ロジックを Python に再実装しない」）。
+    - 前提: 正解ラベル（gold）は受け取らない（REQ-27）。`id` の重複は検査しない
+      （`crates/data::eval_input` の責務）
+    - 戻り値: ジェネレータ。チャンクごとに逐次 `yield` し全件を蓄積しない（security.md「ガード層: 資
+      源の上限」）。**必ずイテレートすること**（呼ぶだけでは本体は実行されない）
+    - 件数上限（`MAX_AR_PREDICT_ROWS`）の検査だけは呼び出し直後に同期的に行う（fail-closed）
+    - `chunk_size`（既定 `trained.config["batch_size"]`、上限 `MAX_AR_BATCH_SIZE`）は
+      `_max_safe_predict_chunk_size` が逆算した上限へクランプする（予測は選択肢数 `K` 倍に展開するた
+      め）
+    - 資源検査（REQ-39）: 各チャンクで `resource_budget.check()` を `id_lists` の確保前と
+      `_score_choices_mlx` の確保直後・最初の `yield` の前に呼ぶ（遅らせると途中で反復を止められたと
+      き検査が行われない）。`None` なら `trained.resource_budget`、無ければ
+      `_default_predict_resource_budget`
+    - 呼び出し元は将来の CLI `infer --input-file`（TASK-33.1）
     """
     if chunk_size is None:
         chunk_size = int(trained.config.get("batch_size", DEFAULT_CONFIG["batch_size"]))
@@ -1111,10 +858,8 @@ def predict_records(
             ExitCode.LIMIT_EXCEEDED,
         )
 
-    # `list(rows)` で全件コピーしない（`rows` は既に上で件数検査済みだが、
-    # 上限内〔数百万件のオーダー〕でもコピー自体が検査前に RSS を消費する。
-    # Codex レビュー指摘 P0・PR #234）。`rows` をそのまま渡し、チャンクへの
-    # スライスは `_predict_records_stream` 側でチャンクぶんだけ行う。
+    # `list(rows)` で全件コピーしない（上限内の件数でもコピー自体が検査前に RSS を消費する）。`rows`
+    # をそのまま渡し、チャンクへのスライスは `_predict_records_stream` 側でチャンクぶんだけ行う。
     return _predict_records_stream(
         trained, rows, chunk_size, choice_id_list, resource_budget, tally
     )
@@ -1133,15 +878,13 @@ def _predict_records_stream(
 
     `resource_budget` は `predict_records` が必ず有効なインスタンス
     （呼び出し元の指定、または `_default_predict_resource_budget` の既定値）
-    へ解決してから渡す契約とする（REQ-39。以前は `None` を許容し、
-    `is not None` の条件分岐で検査自体を丸ごとスキップできたため、
-    呼び出し元が明示的な予算を渡さない限り予測時の資源検査が働かない
-    空隙があった。Codex レビュー指摘 P0・PR #234）。
+    へ解決してから渡す契約とする（REQ-39。`None` を許容すると検査自体を
+    丸ごとスキップできてしまうため）。
 
     `resource_budget.check()` はチャンクごとに 2 回呼ぶ: (1) そのチャンクの
     `id_lists` を確保する「前」（チャンクのスライス・エンコードより前）、
     (2) `_score_choices_mlx` の呼び出し「直後・最初の `yield` より前」
-    （Codex レビュー指摘 P1・PR #234。計算後の検査を全レコード `yield` した
+    （計算後の検査を全レコード `yield` した
     後まで遅らせると、呼び出し元が途中で反復を止めた場合に検査されず、
     継続する場合も上限超過後の結果が先に渡ってしまう）。
     """
@@ -1185,7 +928,7 @@ def _encode_input_examples(
     examples: list[TrainExample], max_bytes: int, resource_budget: budget_mod.ResourceBudget
 ) -> tuple[np.ndarray, np.ndarray]:
     """学習データ全体を、あらかじめ確保した numpy int32 配列へ行ごとにエンコードする
-    （`kinds/c3.py::_encode_examples` と同じ考え方。P0-1）。
+    （`kinds/c3.py::_encode_examples` と同じ考え方）。
 
     戻り値は `(ids, lengths)`。`ids` は詰め物列を実際の最大長まで切り詰めた
     2 次元配列（各行の実長は `lengths[i]`。`lengths[i]` 列より後ろは 0 詰め）。
@@ -1289,15 +1032,11 @@ class AutoregressiveKind:
         budget_mod.check_model_bytes(_ar_param_count(layers, dims, heads, max_len))
         budget_mod.check_sample_steps(len(examples), epochs)
         budget_mod.check_total_tokens(len(examples), request.max_bytes)
-        # `layers` を乗じる理由: `ByteDecoder.__call__` は `layers` 個の
-        # `DecoderLayer` を直列に適用するが、MLX の自動微分は逆伝播のために
-        # 各層のフォワード時の中間テンソルを保持する。全層分が学習ループの
-        # 1 ステップ内で同時にメモリ上に残り得るため、1 層あたりの見積もりに
-        # `layers` を掛けないと過小評価になる（Codex P0 指摘。修正前は
-        # `layers` を含まず、`layers=32`・`heads=dims=64`・`batch_size=1`・
-        # `max_bytes≈1700` のような設定が判定を素通りしていた。REQ-39）。
-        # `_AR_TRAIN_ATTN_RETAINED_TENSORS`（=2）を乗じる理由は同定数の
-        # docstring 参照（`scores`・`attn` の 2 テンソルが逆伝播用に残る）。
+        # `layers` を乗じる理由: `ByteDecoder.__call__` は `layers` 個の `DecoderLayer` を直列に適用
+        # し、MLX の自動微分は逆伝播のため全層分の中間テンソルを 1 ステップ内で同時に保持しうる。
+        # `layers` を掛けないと、`layers=32`・`heads=dims=64`・`batch_size=1`・`max_bytes≈1700`
+        # のような設定が判定を素通りする（REQ-39）。`_AR_TRAIN_ATTN_RETAINED_TENSORS`（=2）の理由は
+        # 同定数の docstring 参照。
         attn_elements = (
             batch_size * heads * max_len * max_len * layers * _AR_TRAIN_ATTN_RETAINED_TENSORS
         )
@@ -1398,8 +1137,8 @@ def _onnx_layernorm(
     """`mx.fast.layer_norm` 相当（`y = (x-E[x])/sqrt(Var[x]+eps) * weight + bias`。
     population variance・`eps=1e-5`）を基本演算で組む（opset 13 に
     `LayerNormalization` が無いため。`trainer/.venv` の `mlx/nn/layers/
-    normalization.py::LayerNorm.__call__` で eps・分散の式を確認済み。
-    モジュール docstring 参照）。`ReduceMean` は opset 13 でも `axes` が
+    normalization.py::LayerNorm.__call__` で eps・分散の式を確認済み）。
+    `ReduceMean` は opset 13 でも `axes` が
     attribute のまま（`ReduceSum` とは異なり opset 18 まで attribute）。
     """
     eps_name = f"{prefix}_eps"
@@ -1568,33 +1307,21 @@ def _onnx_decoder_layer(
 def _ar_export_attention_elements(
     n: int, k_classes: int, t_bound: int, m: int, layers: int, heads: int
 ) -> int:
-    """decoder attention が確保しうる要素数の見積もり（`N × K × heads ×
-    layers × L^2`。`L = T + 1 + M`）を返す（REQ-39・PR #222 レビュー指摘）。
+    """decoder attention が確保しうる要素数の見積もり（`N × K × heads × layers × L^2`。
+    `L = T + 1 + M`）を返す（REQ-39）。
 
-    推論ランタイム側で `N`・`T` の実測値を使ってそのまま検査できるよう、
-    `N`・`T` を固定値に決め打ちしない計算式として実装している（本ワーカー
-    〔Python〕は実際の推論時の `N`・`T` を観測できないため、書き出し時には
-    `_check_ar_export_resources` が `N=1` を渡す。呼び出し側の docstring
-    参照）。
-
-    decoder は選択肢展開後の `[N*K, L, L]` 形状で attention を計算するため
-    `N`・`K` を乗じ、各層で同形状のテンソルを確保しうるため `layers` を
-    乗じる（層間でメモリが解放される実装でも、上限側は保守的に見積もる）。
-    引数はすべて 0 以上の整数であること（負数・非整数は呼び出し側の
-    バグであり、ここでは検査しない。すべて学習時に確定する固定値、
-    または呼び出し側が検証済みの `N`・`T` のみを渡す契約のため）。
-
-    **学習側の見積もり（`AutoregressiveKind.train` の `attn_elements`）との
-    違い**: 学習側は `_AR_TRAIN_ATTN_RETAINED_TENSORS`（=2）を追加で乗じる
-    （逆伝播のため `scores`・`softmax` 出力の 2 テンソルを同時に保持しうる
-    ため。Codex P0 指摘・REQ-39）。推論（本関数が担う ONNX 書き出し）には
-    逆伝播が無く、ONNX ランタイムは各層の attention 出力を次の層へ渡した
-    後に解放できる（1 層のフォワード計算に必要な一時テンソルだけを保持
-    すればよい）ため、学習側と同じ「保持テンソル数」の乗数は不要と判断
-    した。本関数はそれでも `layers` を乗じる保守的な見積もりを維持して
-    いる（上記コメント参照。実際に層ごとに解放される実装でも上限側は
-    安全側に倒す）ため、学習側の追加乗数を持ち込まなくても fail-closed な
-    安全側の見積もりを保てる。
+    - 推論ランタイム側で `N`・`T` の実測値をそのまま検査できるよう、固定値に決め打ちしない式にして
+      ある（本ワーカーは実際の推論時の `N`・`T` を観測できないため、書き出し時は
+      `_check_ar_export_resources` が `N=1` を渡す）
+    - decoder は選択肢展開後の `[N*K, L, L]` で attention を計算するため `N`・`K` を乗じ、各層で同形
+      状のテンソルを確保しうるため `layers` を乗じる（層ごとに解放される実装でも上限側は保守的に見積
+      もる）
+    - 前提: 引数はすべて 0 以上の整数（学習時に確定する固定値、または呼び出し側が検証済みの `N`・
+      `T`）。負数・非整数は呼び出し側のバグで、ここでは検査しない
+    - 学習側（`AutoregressiveKind.train` の `attn_elements`）との違い: 学習側は逆伝播のため
+      `_AR_TRAIN_ATTN_RETAINED_TENSORS`（=2）を追加で乗じる。推論（ONNX 書き出し）には逆伝播が無く、
+      ONNX ランタイムは各層の attention 出力を次の層へ渡した後に解放できるので、この乗数は持ち込
+      まない
     """
     length = t_bound + 1 + m
     return n * k_classes * heads * layers * length * length
@@ -1605,21 +1332,20 @@ def _check_ar_export_resources(
 ) -> None:
     """`_ar_export_attention_elements` の `N=1`・`T=t_bound` での見積もりが
     `MAX_AR_EXPORT_ATTENTION_ELEMENTS` を超えるとき `limit_exceeded` で
-    fail-closed に拒否する（REQ-39・PR #222 レビュー指摘）。グラフ構築前に
+    fail-closed に拒否する（REQ-39）。グラフ構築前に
     呼ぶことで、過大な attention テンソルを実際に確保する前に停止する。
 
     `t_bound`（`= trained.max_bytes`）は、`_export_ar_onnx` が組み込む
     `Slice(ids, 0, max_bytes, axis=1)` により、推論時に渡される `T` が
     どのような値（PAD を多く含む場合を含む）であっても、グラフ内部で
     実際に計算に使われる長さの**厳密な上限**になる（モジュール docstring
-    6 番参照。以前はここが「密な入力かつ PAD なし」に限った近似だったが、
-    Slice の導入で PAD の有無に関わらず保証されるようになった）。
+    6 番参照。PAD の有無に関わらず保証される）。
     `N`（バッチ件数）についてのみ、本ワーカーは実測値を観測できないため
     `N=1` の最小ケースを検査する。`N > 1` 分の上限は、この関数が返す
     N=1 相当の見積もり（`elements`）を使って `_ar_export_max_batch_n` が
     算出する `n_max` を ONNX グラフ内の固定長テーブル `Gather` へ埋め込み、
-    グラフの内側で fail-closed に検査する（オーナー判断 2026-09-28・
-    PR #222 レビュー指摘。`_export_ar_onnx` 参照）。
+    グラフの内側で fail-closed に検査する（オーナー判断 2026-09-28。
+    `_export_ar_onnx` 参照）。
     """
     elements = _ar_export_attention_elements(1, k_classes, t_bound, m, layers, heads)
     if elements > MAX_AR_EXPORT_ATTENTION_ELEMENTS:
@@ -1635,26 +1361,21 @@ def _check_ar_export_resources(
 def _ar_export_max_batch_n(
     per_n_attention_elements: int, per_n_choice_logprob_elements: int
 ) -> int:
-    """このモデル構成での推論バッチ件数 `N` の上限（`n_max`）を返す
-    （REQ-39・オーナー判断 2026-09-28・PR #222 レビュー指摘）。
+    """このモデル構成での推論バッチ件数 `N` の上限（`n_max`）を返す（REQ-39・オーナー判断
+    2026-09-28）。
 
-    `_export_ar_onnx` が ONNX グラフ内へ埋め込む固定長テーブル
-    `Gather` の長さ（`n_max + 1`）を決めるために使う。次の 3 値の
-    最小値を取る:
+    `_export_ar_onnx` が ONNX グラフ内へ埋め込む固定長テーブル `Gather` の長さ（`n_max + 1`）を決
+    める。次の 3 値の最小値:
 
-    1. `MAX_AR_INFER_BATCH_N`（モデル構成に依らない固定シーリング。
-       `limits.py` docstring 参照）
-    2. `MAX_AR_EXPORT_ATTENTION_ELEMENTS // per_n_attention_elements`
-       （attention テンソルが `N` に比例して膨らむことから逆算した上限）
-    3. `MAX_AR_EXPORT_CHOICE_LOGPROB_ELEMENTS // per_n_choice_logprob_elements`
-       （選択肢対数確率テンソルが `N` に比例して膨らむことから逆算した上限）
+    1. `MAX_AR_INFER_BATCH_N`（モデル構成に依らない固定シーリング。`limits.py` 参照）
+    2. `MAX_AR_EXPORT_ATTENTION_ELEMENTS // per_n_attention_elements`（attention が `N` に比例して膨
+       らむことから逆算した上限）
+    3. `MAX_AR_EXPORT_CHOICE_LOGPROB_ELEMENTS // per_n_choice_logprob_elements`（選択肢対数確率
+       テンソルが `N` に比例して膨らむことから逆算した上限）
 
-    呼び出し側（`_export_ar_onnx`）は `_check_ar_export_resources`・
-    `choice_logprob_elements` の検査で `per_n_attention_elements ≤
-    MAX_AR_EXPORT_ATTENTION_ELEMENTS`・`per_n_choice_logprob_elements ≤
-    MAX_AR_EXPORT_CHOICE_LOGPROB_ELEMENTS` を既に確認済みのため、2・3 の
-    商はいずれも 1 以上になる（`max(..., 1)` は 0 除算・0 除算相当の
-    n_max=0 を避ける防御であり、通常経路では発動しない）。
+    呼び出し側は `_check_ar_export_resources`・`choice_logprob_elements` の検査で `per_n_*` が各上限
+    以下であることを確認済みなので、2・3 の商は 1 以上になる（`max(..., 1)` は n_max=0 を避ける防御
+    で、通常経路では発動しない）。
     """
     n_from_attention = MAX_AR_EXPORT_ATTENTION_ELEMENTS // max(per_n_attention_elements, 1)
     n_from_choice = MAX_AR_EXPORT_CHOICE_LOGPROB_ELEMENTS // max(per_n_choice_logprob_elements, 1)
@@ -1667,7 +1388,8 @@ def _export_ar_onnx(trained: AutoregressiveTrainedModel, out: IO[bytes]) -> None
     `kinds/__init__.py::Kind.export_onnx` docstring 参照）。
 
     入出力契約は C1・C3 と同じ（`ids: INT64 ["N","T"]` → `probs: FLOAT
-    ["N", K]`）。opset 13・`ir_version=8`。opset 13 の `Unsqueeze`/`Squeeze`/
+    ["N", K]`）。opset 13・`ir_version=8`。LayerNorm・GELU・multi-head attention は opset 13 に
+    無いため基本演算で手組みする。opset 13 の `Unsqueeze`/`Squeeze`/
     `ReduceSum` は `axes` が第 2 入力（属性ではない）である点に注意（opset 18 で
     属性へ統一される前の過渡期の仕様。`ReduceMean`/`ReduceMax` は opset 13 でも
     引き続き `axes` 属性のまま。`onnx.checker.check_model` で機械的に検証する）。
@@ -1687,15 +1409,12 @@ def _export_ar_onnx(trained: AutoregressiveTrainedModel, out: IO[bytes]) -> None
     choice_tokens, choice_valid = _build_choice_block(choice_id_list)
     m = choice_tokens.shape[1]
 
-    # 推論 1 件（N=1）あたりの選択肢対数確率抽出テンソル（`choice_logp`・
-    # `choice_onehot`・`masked_vocab`。いずれも [K,M,VOCAB_SIZE]）の要素数を
-    # グラフ構築前に検査する（`limits.py::MAX_AR_EXPORT_CHOICE_LOGPROB_ELEMENTS`
-    # docstring 参照。セキュリティ監査 P0 指摘。PR #222）。K（選択肢数）・
-    # M（選択肢の最大バイト長+1）は学習時に固定される値のため、ここで
-    # 拒否すれば N=1 でも過大な書き出しを fail-closed にできる。バッチ件数
-    # N 分の上限は、この N=1 相当の値を `_ar_export_max_batch_n` へ渡して
-    # 算出する `n_max` を、後述の ONNX グラフ内固定長テーブル `Gather` で
-    # 検査する（オーナー判断 2026-09-28・PR #222 レビュー指摘）。
+    # 推論 1 件（N=1）あたりの選択肢対数確率抽出テンソル（`choice_logp`・`choice_onehot`・
+    # `masked_vocab`。いずれも [K,M,VOCAB_SIZE]）の要素数をグラフ構築前に検査する
+    # （`limits.py::MAX_AR_EXPORT_CHOICE_LOGPROB_ELEMENTS` 参照）。K・M は学習時に固定される値
+    # なので、ここで拒否すれば N=1 でも過大な書き出しを fail-closed にできる。N 分の上限は、この N=1
+    # 相当の値から `_ar_export_max_batch_n` が算出する `n_max` を、後述のグラフ内固定長テーブル
+    # `Gather` で検査する。
     choice_logprob_elements = k_classes * m * VOCAB_SIZE
     if choice_logprob_elements > MAX_AR_EXPORT_CHOICE_LOGPROB_ELEMENTS:
         raise WorkerError(
@@ -1706,23 +1425,16 @@ def _export_ar_onnx(trained: AutoregressiveTrainedModel, out: IO[bytes]) -> None
             ExitCode.LIMIT_EXCEEDED,
         )
 
-    # 推論時に渡されうる T（動的軸）は、グラフ内で組み込む
-    # `Slice(ids, 0, max_bytes, axis=1)`（後述）により学習時の `max_bytes`
-    # を厳密な上限としてクランプされる（モジュール docstring 6 番・
-    # `_check_ar_export_resources` docstring 参照。PAD の有無に関わらず
-    # 成立する）。よって N=1・T=t_bound（`= trained.max_bytes`。Slice 後に
-    # グラフが取りうる最大の T）での decoder attention 要素数を見積もって
-    # 検査すれば、書き出し可能な最大構成を確実に拒否できる
-    # （`limits.py::MAX_AR_EXPORT_ATTENTION_ELEMENTS` docstring・
-    # `_ar_export_attention_elements` docstring 参照。REQ-39・PR #222
-    # レビュー指摘）。
+    # 推論時に渡されうる T（動的軸）は、グラフ内の `Slice(ids, 0, max_bytes, axis=1)`（後述）により
+    # 学習時の `max_bytes` が厳密な上限になる（モジュール docstring 6 番）。よって N=1・T=t_bound
+    # （`= trained.max_bytes`）での decoder attention 要素数を見積もって検査すれば、書き出し可能な最
+    # 大構成を確実に拒否できる（`limits.py::MAX_AR_EXPORT_ATTENTION_ELEMENTS`・
+    # `_ar_export_attention_elements` 参照。REQ-39）。
     t_bound = trained.max_bytes
     _check_ar_export_resources(k_classes, t_bound, m, layers, heads)
 
-    # このモデル構成での推論バッチ件数 N の上限（`n_max`）を算出し、後述の
-    # ONNX グラフ内固定長テーブル `Gather`（`n_guard_table`）へ埋め込む
-    # 長さとして使う（`_ar_export_max_batch_n` docstring 参照。REQ-39・
-    # オーナー判断 2026-09-28・PR #222 レビュー指摘）。
+    # このモデル構成での推論バッチ件数 N の上限（`n_max`）を算出し、後述のグラフ内固定長テーブル
+    # `Gather`（`n_guard_table`）の長さとして使う（`_ar_export_max_batch_n` 参照。REQ-39）。
     per_n_attention_elements = _ar_export_attention_elements(
         1, k_classes, t_bound, m, layers, heads
     )
@@ -1747,15 +1459,12 @@ def _export_ar_onnx(trained: AutoregressiveTrainedModel, out: IO[bytes]) -> None
         numpy_helper.from_array(np.array([[[SEP]]], dtype=np.int64), name="sep_block"),  # [1,1,1]
         numpy_helper.from_array(np.array(0, dtype=np.int64), name="zero_scalar"),  # 0-d
         numpy_helper.from_array(np.array(1, dtype=np.int64), name="one_scalar"),  # 0-d
-        # `ids` 値域ガード用（`MAX_INPUT_ID` docstring・下記コメント参照。
-        # REQ-39・オーナー判断 2026-09-28・PR #222 レビュー指摘）。
+        # `ids` 値域ガード用（`MAX_INPUT_ID` docstring・下記コメント参照。REQ-39）。
         numpy_helper.from_array(
             np.array(MAX_INPUT_ID + 1, dtype=np.int64), name="max_input_id_plus_1"
         ),  # 0-d
-        # `N` 上限ガード用の固定長テーブル（`n_max + 1` 要素の 0 埋め。
-        # `_ar_export_max_batch_n` が算出した `n_max` をこのモデルの
-        # 書き出し時に固定する。REQ-39・オーナー判断 2026-09-28・
-        # PR #222 レビュー指摘）。
+        # `N` 上限ガード用の固定長テーブル（`n_max + 1` 要素の 0 埋め。`_ar_export_max_batch_n` が
+        # 算出した `n_max` を書き出し時に固定する。REQ-39）。
         _i64(np.zeros(n_max + 1, dtype=np.int64), "n_guard_table"),
         _i64(np.array([0]), "idx0"),
         _i64(np.array([1]), "idx1"),
@@ -1774,52 +1483,27 @@ def _export_ar_onnx(trained: AutoregressiveTrainedModel, out: IO[bytes]) -> None
     ]
     nodes: list = []
 
-    # --- T 軸（動的軸）を max_bytes へ Slice で切り詰める（モジュール
-    # docstring 6 番・REQ-39・PR #222 セキュリティレビュー P0 指摘）。
-    # PAD を含む・含まない入力に関わらず、以降のグラフ全体が参照する
-    # `ids_trunc` の T は常に `max_bytes` 以下になる。opset 13 の `Slice` は
-    # data・starts・ends・axes を入力で受ける（属性ではない）。`ends` が
-    # 実際の次元数を超える場合は次元数へ丸められる（ONNX 仕様。
-    # onnx.reference で実測確認済み）ため、`T ≤ max_bytes` の入力には
-    # 影響しない。切り詰めは先頭 `max_bytes` バイトを残す
-    # （`starts=[0]`）方向で、`encoding.encode_bytes` の切り詰め規則
-    # （`fixtures/preprocess/byte_encoding_vectors.json::
-    # truncate_long_ascii`）と一致させる。
+    # --- T 軸（動的軸）を max_bytes へ Slice で切り詰める（モジュール docstring 6 番・REQ-39）。以
+    # 降のグラフが参照する `ids_trunc` の T は PAD の有無に関わらず常に `max_bytes` 以下になる。
+    # opset 13 の `Slice` は data・starts・ends・axes を入力で受ける。`ends` が次元数を超えれば次元
+    # 数へ丸められる（onnx.reference で実測）ので `T ≤ max_bytes` の入力には影響せず、先頭
+    # `max_bytes` バイトを残す方向（`starts=[0]`）は `encoding.encode_bytes` の切り詰め規則と一致
+    # する。
     nodes.append(helper.make_node("Slice", ["ids", "idx0", "max_bytes_vec", "idx1"], ["ids_trunc"]))
 
-    # --- `ids` の値域ガード（REQ-39・オーナー判断 2026-09-28・PR #222
-    # レビュー指摘。Slice の直後・選択肢展開より前に適用する）。外部入力
-    # `ids` として許可するのは `encoding.encode_bytes` の語彙 `[0,
-    # MAX_INPUT_ID]`（PAD=0・バイト値+1=1..256）のみで、SEP（257）・
-    # EOS（258）はグラフが選択肢展開の際に内部で挿入する特殊トークンの
-    # ため、外部入力としては許可しない。範囲外（負数・SEP・EOS・
-    # `VOCAB_SIZE` 以上いずれも）の値は `Where` で「必ず範囲外になる値」
-    # （`vocab_depth`=VOCAB_SIZE=259。埋め込み表 `embed_table` の行数と
-    # 同じ値のため、`Gather(embed_table, ...)` は必ず範囲外参照で失敗
-    # する）へ書き換えてから `ids_exp3`（選択肢展開の起点）へ渡す。
-    #
-    # 切り詰め（Slice）の**後**に検査する理由: `max_bytes` を超えた
-    # 部分は Slice で捨てられ、以降のどの演算にも一切使われない
-    # （モジュール docstring 6 番参照）ため、切り詰め前に検査しても
-    # 意味のある追加の安全性は無く、切り詰め後の短い列だけを検査すれば
-    # グラフに実際に効く全ての値を確実に検査できる（計算量も T ではなく
-    # 切り詰め後の長さで済む）。
-    #
-    # 負のインデックスを `Where` の前に弾く理由: ONNX の `Gather` は
-    # `[-VOCAB_SIZE, -1]` の負インデックスを末尾から「黙って」wrap する
-    # （例: `-1` は EOS 行）ため、`Where` を経由せずに負値が直接
-    # `Gather` へ渡ると、別の正当な値として何のエラーも無く処理されて
-    # しまう（`tests/test_ar_ids_range.py::
-    # test_ar_ids_negative_one_silently_wraps_to_last_vocab_row` で実測
-    # 確認済み）。`Where` によるガードはこの wrap 経路を経由させず、
-    # 範囲外の値をすべて「確実に範囲外になる」正の値（VOCAB_SIZE）へ
-    # 統一することで、負値・特殊 ID・VOCAB_SIZE 以上のいずれも同じ
-    # fail-closed な `Gather` 失敗に帰着させる。
-    #
-    # このガードは「範囲外 Gather はエラーになる」という前提（下の
-    # embed_table への `Gather` 直前のコメント参照）に依存する。その前提の
-    # 根拠・適用範囲・多層防御としての位置づけは、同コメントへ集約する
-    # （Cursor Medium 指摘）。
+    # --- `ids` の値域ガード（REQ-39。Slice の直後・選択肢展開より前）。外部入力 `ids` に許可するの
+    # は `encode_bytes` の語彙 `[0, MAX_INPUT_ID]`（PAD=0・バイト値+1=1..256）だけで、SEP（257）・
+    # EOS（258）はグラフが内部で挿入する特殊トークンのため許可しない。範囲外（負数・SEP・EOS・
+    # `VOCAB_SIZE` 以上）は `Where` で `vocab_depth`（=VOCAB_SIZE=259。`embed_table` の行数と同
+    # じなので `Gather` が必ず範囲外参照で失敗する）へ書き換えてから `ids_exp3` へ渡す。Slice の後に
+    # 検査する理由: `max_bytes` 超の部分は捨てられ以降の演算に使われないので、切り詰め後の短い列
+    # だけを検査すればグラフに効く全ての値を検査でき、計算量も小さい。負値を `Where` の前に弾く理由:
+    # ONNX の `Gather` は `[-VOCAB_SIZE, -1]` の負インデックスを末尾から黙って wrap する（`-1` は
+    # EOS 行。
+    # `tests/test_ar_ids_range.py:: test_ar_ids_negative_one_silently_wraps_to_last_vocab_row` で実
+    # 測）。`Where` で範囲外をすべて正の VOCAB_SIZE へ統一し、同じ fail-closed な `Gather` 失敗に帰
+    # 着させる。このガードは「範囲外 Gather はエラーになる」前提に依存する（根拠は embed_table への
+    # `Gather` 直前のコメント）。
     nodes.append(helper.make_node("GreaterOrEqual", ["ids_trunc", "zero_scalar"], ["id_ge_zero"]))
     nodes.append(helper.make_node("Less", ["ids_trunc", "max_input_id_plus_1"], ["id_lt_sep"]))
     nodes.append(helper.make_node("And", ["id_ge_zero", "id_lt_sep"], ["id_in_range"]))
@@ -1832,19 +1516,12 @@ def _export_ar_onnx(trained: AutoregressiveTrainedModel, out: IO[bytes]) -> None
     nodes.append(helper.make_node("Gather", ["shape_ids", "idx0"], ["n_vec"], axis=0))
     nodes.append(helper.make_node("Gather", ["shape_ids", "idx1"], ["t_vec"], axis=0))
 
-    # --- `N`（バッチ件数）上限ガード（REQ-39・オーナー判断 2026-09-28・
-    # PR #222 レビュー指摘）。`n_guard_table`（長さ `n_max + 1`。
-    # `_ar_export_max_batch_n` がこのモデル構成から算出した値を書き出し
-    # 時に固定する）を実際の `N`（`n_vec`）で `Gather` する。`N` は
-    # `Shape` から得られる非負の次元値であり、`n_max` を超えると
-    # `Gather` が範囲外参照で失敗する（負のインデックス wrap の懸念は
-    # ここでは生じない。`N` が負になることは無いため）。ガード結果
-    # （常に 0）を `n_vec` へ加算して `n_vec_checked` を作り、以降の
-    # 形状計算をすべてこちら経由にすることで、グラフ最適化による
-    # デッドコード除去でガードが消えない（`n_vec_checked` は最終出力
-    # `probs` の形状計算へ直結する依存経路に乗る）。「範囲外 Gather は
-    # エラーになる」という前提の根拠・適用範囲は、下の embed_table への
-    # `Gather` 直前のコメントへ集約する（Cursor Medium 指摘）。
+    # --- `N`（バッチ件数）上限ガード（REQ-39）。`n_guard_table`（長さ `n_max + 1`）を実際の `N`
+    # （`n_vec`）で `Gather` する。`N` は `Shape` 由来の非負値で、`n_max` を超えると範囲外参照で失敗
+    # する（負の wrap の懸念は無い）。ガード結果（常に 0）を `n_vec` へ加算した `n_vec_checked` を以
+    # 降の形状計算すべての経路にし、最終出力 `probs` の形状計算へ直結させることで、グラフ最適化の
+    # デッドコード除去でガードが消えないようにする。「範囲外 Gather はエラーになる」前提の根拠は
+    # embed_table への `Gather` 直前のコメント。
     nodes.append(helper.make_node("Gather", ["n_guard_table", "n_vec"], ["n_guard_zero"], axis=0))
     nodes.append(helper.make_node("Add", ["n_vec", "n_guard_zero"], ["n_vec_checked"]))
 
@@ -1923,41 +1600,23 @@ def _export_ar_onnx(trained: AutoregressiveTrainedModel, out: IO[bytes]) -> None
     nodes.append(helper.make_node("Cast", ["pos_f_clamped"], ["pos_i64"], to=TensorProto.INT64))
 
     # --- 埋め込み ---
-    # `full_ids_2d` に含まれる外部入力由来の値は、上流の `ids` 値域ガード
-    # （`ids_guarded` を参照するコメント参照）で既に `[0, MAX_INPUT_ID]`
-    # へ矯正済み（範囲外は `vocab_depth`=VOCAB_SIZE へ書き換え済みのため、
-    # この `Gather` が範囲外参照で fail-closed に失敗する）。`full_ids_2d`
-    # にはグラフが内部で挿入する SEP（257）・選択肢トークン（`choice_flat`
-    # 由来。学習時に固定された語彙内の正当な値）も混在するが、これらは
-    # 外部入力ではなく検査対象外でよい（REQ-39・オーナー判断
-    # 2026-09-28・PR #222 レビュー指摘。以前はここで値域検査を一切行わず
-    # 推論ランタイム・ガード層側の将来対応としていたが、グラフ内で
-    # fail-closed にする方針へ変更した）。
+    # `full_ids_2d` の外部入力由来の値は、上流の `ids` 値域ガードで `[0, MAX_INPUT_ID]` へ矯正済み
+    # （範囲外は `vocab_depth` へ書き換え済みで、この `Gather` が範囲外参照で fail-closed に失敗
+    # する）。グラフが内部で挿入する SEP（257）・選択肢トークン（`choice_flat` 由来の学習時に固定
+    # した語彙内の値）は外部入力ではないので検査対象外でよい（REQ-39）。
     #
-    # 上記の `ids` 値域ガード・`N` 上限ガードは、いずれも「範囲外
-    # インデックスの `Gather` はエラーになる」ことを安全側の前提にしている
-    # （Cursor Medium 指摘。この前提の根拠・適用範囲・多層防御としての
-    # 位置づけを次の 3 点として明記する）。
-    #
-    # (a) 根拠: ONNX の `Gather` 演算子仕様（opset 13。opset 1 以来不変）は
-    #     "It is an error if any of the index values are out of bounds"
-    #     と明記しており、範囲外インデックスの挙動は実装依存の未規定
-    #     ではなく仕様違反（エラーにすべき条件）として定義されている。
-    #     onnx.reference は実際に `IndexError` を送出する（本ファイルの
-    #     `tests/test_ar_ids_range.py` で実測確認済み）。
-    # (b) 適用範囲: 配布先の推論ランタイムは CPU 上の ONNX Runtime（`ort`
-    #     crate）を前提とし、CPU Execution Provider は上記仕様どおり
-    #     エラーを返す（本ワーカーは学習側であり `ort` を持たないため
-    #     onnx.reference までが実機未検証の範囲。証拠種別: テスト
-    #     ハーネス）。仕様に厳密に従わない Execution Provider（一部の
-    #     GPU EP 等、範囲外インデックスを clamp・wrap する可能性がある
-    #     実装）への依存は本ガードの前提外とする。
-    # (c) 位置づけ: 本ガードはグラフ内での fail-closed な多層防御の
-    #     一層であり、これに加えて推論ランタイム・ガード層（REQ-39。
-    #     パス未確定）が推論の入口で `ids` の値域（`[0, MAX_INPUT_ID]`
-    #     外）と `N`（`n_max` 超過）を `invalid_input` として事前検査
-    #     する必要がある（本ガードの `Gather` 失敗は `runtime_error`・
-    #     exit 70 にしかならず、機械可読な入力エラーにはならないため）。
+    # `ids` 値域ガードと `N` 上限ガードは「範囲外インデックスの `Gather` はエラーになる」前提に立つ:
+    # (a) 根拠: ONNX の `Gather` 仕様（opset 13。opset 1 以来不変）は "It is an error if any of the
+    #     index values are out of bounds" と定め、範囲外は実装依存ではなく仕様違反。onnx.reference
+    #     は `IndexError` を送出する（`tests/test_ar_ids_range.py` で実測）。
+    # (b) 適用範囲: 配布先は CPU 上の ONNX Runtime（`ort` crate）が前提で、CPU EP は仕様どおりエラー
+    #     を返す（本ワーカーは `ort` を持たず、onnx.reference までが実機未検証の範囲。証拠種別:
+    #     テストハーネス）。範囲外を clamp・wrap しうる Execution Provider（一部の GPU EP 等）は本
+    #     ガードの前提外。
+    # (c) 位置づけ: 本ガードはグラフ内の fail-closed な多層防御の一層。推論ランタイム・ガード層
+    #     （REQ-39。パス未確定）も入口で `ids` の値域（`[0, MAX_INPUT_ID]` 外）と `N`（`n_max`
+    #     超過）を `invalid_input` として事前検査する必要がある（`Gather` 失敗は `runtime_error`・
+    #     exit 70 にしかならないため）。
     nodes.append(helper.make_node("Gather", ["embed_table", "full_ids_2d"], ["token_emb"], axis=0))
     nodes.append(helper.make_node("Gather", ["pos_table", "pos_i64"], ["pos_emb"], axis=0))
     nodes.append(helper.make_node("Add", ["token_emb", "pos_emb"], ["h0"]))

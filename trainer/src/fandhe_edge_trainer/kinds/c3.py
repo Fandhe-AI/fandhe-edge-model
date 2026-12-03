@@ -1,37 +1,22 @@
 """kind="c3"（バイト入力の小型 CNN。ByteCNN）。
 
-PoC-10（`docs/spec/03-poc/scratch-classifier/scripts/train_mlx.py`。
-`ByteCNN`・`train_config` 相当）の移植。以下の点は元 PoC から意図的に変更している。
+PoC-10（`docs/spec/03-poc/scratch-classifier/scripts/train_mlx.py`。`ByteCNN`・`train_config`
+相当）の移植。以下の点は元 PoC から意図的に変えている。
 
-1. **train データのみで学習する**（本ワーカーの担当外である評価・選定・作り直し判定は
-   TASK-18.x/20.x・評価器 TASK-24.1 の責務）。PoC-10 は validation 正解率で早期終了・
-   最良エポック復元・学習率グリッド探索を行っていたが、これは全て validation 依存の
-   ため持ち込まない。代わりに固定エポック数（既定 `epochs=40`。PoC-10 の学習率
-   グリッドの代表値 `lr=1e-3` を既定値として採用）で最後まで学習し、最終エポックの
-   重みをそのまま使う。
-2. **ONNX 書き出しがバッチ推論に対応する**（REQ-28: 1 件ずつの推論とバッチ推論が
-   全件一致する契約）。PoC-16（`docs/spec/03-poc/core-cli-vertical-slice/`）の診断
-   （`scripts/diagnose_batch_dependence.py`。README「成功基準 3」節）で、PoC-10 の
-   `ByteCNN.__call__` を使う MLX 側のバッチ推論（`predict_probs`。詰め物位置の
-   埋め込みが畳み込みへ混ざる）が、バッチ 1 の推論と実際に食い違うことが確認されて
-   いる（2/650 件、最大スコア差 0.2135）。PoC-14
-   （`docs/spec/03-poc/pc-inference-performance/scripts/export.py::export_c3_onnx`）は
-   バッチ次元を 1 に固定しており、この問題を当時作り込んではいなかった。本実装は
-   ONNX 側の入力 `ids` の形状を `["N", "T"]`（バッチ・時間の両方を動的軸）にする
-   ため、同種の不一致を新たに作り込まないよう、詰め物トークン（id=0）が最大値
-   プーリングへ影響しないよう時間軸方向に `_MASK_NEG_VALUE` を加算してからプーリング
-   する。この処理は MLX 側の学習時フォワード（`ByteCNN.__call__`）と ONNX 側の
-   両方に実装し、同一入力を単独で渡した場合とパディングして他の系列とバッチ化して
-   渡した場合とで確率が一致するようにする（学習ワーカー側のテスト
-   `tests/test_c3_batch_parity.py` で検証。**この検証は ONNX 書き出しモデル自体の
-   契約を満たすことの確認であり、最終的な推論ランタイム〔Rust 側 `ort` crate〕での
-   一致確認は TASK-28（推論ランタイム層）・評価器〔REQ-28〕の責務**。ONNX 書き出しの
-   前提条件としてここでも検証する）。
-3. **embedding の詰め物行（id=0 に対応する行）を常にゼロへ固定する**。詰め物トークンの
-   埋め込みが非ゼロだと、畳み込みが「暗黙のゼロパディング境界」と「バッチ内の
-   他系列由来の詰め物」を区別できず、単独推論とバッチ推論の結果が食い違いうる
-   （2 で述べた一致契約が崩れる）。学習の各更新後にこの行を明示的にゼロへ戻し、
-   書き出し前に厳密ゼロであることを検証する（fail-closed）。
+1. **train データのみで学習する**: 評価・選定・作り直し判定は本ワーカーの担当外（TASK-18.x/
+   20.x・TASK-24.1）。validation 依存の早期終了・最良エポック復元・学習率探索は持ち込まず、
+   固定エポック数（既定 `epochs=40`・`lr=1e-3`）で最後まで学習し、最終エポックの重みを使う。
+2. **ONNX 書き出しがバッチ推論に対応する**（REQ-28: 単独推論とバッチ推論が全件一致）。
+   PoC-10 のバッチ推論は詰め物位置の埋め込みが畳み込みへ混ざり、バッチ 1 と食い違う（PoC-14 の
+   `export_c3_onnx` はバッチ次元 1 固定でこの問題を作り込んでいなかった）
+   （PoC-16 `scripts/diagnose_batch_dependence.py` で確認）。入力 `ids` の形状は `["N", "T"]`
+   （バッチ・時間とも動的軸）なので、最大値プーリングの前に詰め物（id=0）の位置へ時間軸方向に
+   `_MASK_NEG_VALUE` を加算し、MLX 側 `ByteCNN.__call__` と ONNX 側の両方に実装する。
+   検証は `tests/test_c3_batch_parity.py`（書き出しモデルの契約の確認まで。Rust 側 `ort` での
+   一致確認は TASK-28・REQ-28 の評価器の責務）。
+3. **embedding の詰め物行（id=0）を常にゼロへ固定する**: 非ゼロだと畳み込みが暗黙の
+   ゼロパディングと他系列由来の詰め物を区別できず、2 の一致契約が崩れる。学習の各更新後に
+   ゼロへ戻し、書き出し前に厳密ゼロであることを検証する（fail-closed）。
 """
 
 from __future__ import annotations
@@ -130,7 +115,7 @@ def _validate_config(cfg: dict[str, Any]) -> None:
     unknown = set(cfg) - _CONFIG_FIELDS
     if unknown:
         # フィールド名はリクエスト JSON の全体サイズ上限まで利用者が自由に長く
-        # できるため、切り詰めてから埋め込む（P1-1）。
+        # できるため、切り詰めてから埋め込む。
         raise WorkerError(
             "invalid_config",
             f"unknown config fields: {truncate_list_for_message(sorted(unknown))}",
@@ -209,7 +194,7 @@ def _batchify(id_lists: list[list[int]]) -> tuple[mx.array, mx.array]:
     """可変長のトークン列を 0 パディングして (ids, mask) のバッチへ変換する。
 
     `C3Kind.train` の学習ループ自体はこの関数を使わない（`_encode_examples` が
-    あらかじめ確保した配列から直接スライスする。P0-1）。任意の可変長トークン列を
+    あらかじめ確保した配列から直接スライスする）。任意の可変長トークン列を
     まとめてバッチ化したいテスト（`tests/test_c3_mlx_onnx_parity.py` 等）向けに
     残してある小さなユーティリティ。
     """
@@ -236,7 +221,7 @@ def _encode_texts(
     """入力本文の列を、あらかじめ確保した numpy int32 配列へ行ごとにエンコードする
     （学習データ・学習直後の validation 予測〔`predict_labels`〕で共有する）。
 
-    P0-1: Python のリストのリスト（`[[encode_bytes(...)], ...]`）として全件を
+    Python のリストのリスト（`[[encode_bytes(...)], ...]`）として全件を
     保持すると、呼び出し前の `budget_mod.check_total_tokens` による見積もり
     検査を経ずに、examples 件数 × max_bytes に比例したメモリを確保してしまう。
     ここでは検査済みの上限に収まるサイズの配列を 1 回だけ確保し（`np.zeros`）、
@@ -265,7 +250,7 @@ def _encode_texts(
 
 def _c3_param_count(n_classes: int, emb: int, filters: int, widths: tuple[int, ...]) -> int:
     """`ByteCNN(n_classes, emb, filters, widths, dropout)` のパラメータ総数を、
-    モデルを実際に構築せずに解析的に求める（P0-2: サイズ超過のモデルを
+    モデルを実際に構築せずに解析的に求める（サイズ超過のモデルを
     構築する前に拒否するため）。
 
     内訳: `embed`（`_N_TOKENS × emb`）・各 `convs[i]`（重み `filters × k × emb`
@@ -286,7 +271,7 @@ class C3TrainedModel:
     `config`・`label_order`・`max_bytes` は `kinds/__init__.py::TrainedModel`
     プロトコルが宣言する共通フィールド（`cli.py::run_train` が種類非依存で読む）。
     `resource_budget` は学習ループで使ったものと同じインスタンスを持ち回り、
-    ONNX 書き出し（`export_onnx`）でも 1 回だけ資源上限を検査する（P0-B。
+    ONNX 書き出し（`export_onnx`）でも 1 回だけ資源上限を検査する（
     書き出し自体は学習ほど長時間・大量のメモリを使わないが、念のため検査する）。
     """
 
@@ -309,7 +294,7 @@ class C3Kind:
         resource_budget: budget_mod.ResourceBudget,
     ) -> C3TrainedModel:
         """呼び出し元（`cli.py`）が生成した `resource_budget` をそのまま使う
-        （P0-1: 学習データの読み込み・学習・書き出しを 1 つの予算として扱う。
+        （学習データの読み込み・学習・書き出しを 1 つの予算として扱う。
         ここで新しい `ResourceBudget` を作らない）。
         """
         cfg = {**DEFAULT_CONFIG, **request.config}
@@ -322,13 +307,13 @@ class C3Kind:
         epochs = int(cfg["epochs"])
         emb = int(cfg["emb"])
         filters = int(cfg["filters"])
-        # P0-2: モデルを実際に構築する前に、パラメータ数から見積もったサイズが
+        # モデルを実際に構築する前に、パラメータ数から見積もったサイズが
         # 上限（REQ-30 の配布パッケージ容量目安 40MB を準用）を超えないか検査する。
         budget_mod.check_model_bytes(_c3_param_count(n_classes, emb, filters, widths))
-        # P0-B: 学習開始前に総ステップ数（examples 件数 × epochs）の見積もりで
+        # 学習開始前に総ステップ数（examples 件数 × epochs）の見積もりで
         # 上限を検査する（REQ-39。1 ステップも回さずに reject できる）。
         budget_mod.check_sample_steps(len(examples), epochs)
-        # P0-1: エンコード前に総トークン数（examples 件数 × max_bytes）の見積もりで
+        # エンコード前に総トークン数（examples 件数 × max_bytes）の見積もりで
         # 上限を検査する（Python のリストのリストとして無検査のまま確保しない）。
         budget_mod.check_total_tokens(len(examples), request.max_bytes)
 
@@ -342,7 +327,7 @@ class C3Kind:
 
         opt = optim.AdamW(learning_rate=cfg["lr"], weight_decay=cfg["weight_decay"])
 
-        # P0-1: あらかじめ確保した numpy 配列へエンコードする（Python のリストの
+        # あらかじめ確保した numpy 配列へエンコードする（Python のリストの
         # リストにしない）。行の並びは examples の順序のまま（決定性テスト・
         # rng.permutation の対象インデックスの意味を変えない）。
         ids_arr = _encode_examples(examples, request.max_bytes, resource_budget)
@@ -379,7 +364,7 @@ class C3Kind:
                         "training loss became non-finite",
                         ExitCode.PENDING,
                     )
-                # P0-B: 壁時計・RSS（device="gpu" なら MLX active memory も）を
+                # 壁時計・RSS（device="gpu" なら MLX active memory も）を
                 # バッチごとに検査する（REQ-39。budget.py::ResourceBudget 参照）。
                 resource_budget.check()
         model.eval()
@@ -455,7 +440,7 @@ def _i64(arr: np.ndarray, name: str) -> TensorProto:
 
 
 def _export_c3_onnx(trained: C3TrainedModel, out: IO[bytes]) -> None:
-    # P0-2: 書き出しの各段（テンソル抽出・グラフ構築・検証・保存）の間で
+    # 書き出しの各段（テンソル抽出・グラフ構築・検証・保存）の間で
     # 資源上限（REQ-39）を検査する。`resource_budget` は学習ループと同じ
     # インスタンス（`C3Kind.export_onnx` が渡す）で、無い場合は検査をスキップする
     # （テスト等で `resource_budget=None` の `C3TrainedModel` を直接構築した場合）。

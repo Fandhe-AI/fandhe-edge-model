@@ -50,7 +50,7 @@ class Kind(Protocol):
 
         `resource_budget` は呼び出し元（`cli.py`）がリクエスト処理の開始時に
         1 つだけ生成したインスタンス（`contract.load_train_examples` の
-        データ読み込みとも共有する。P0-1）。学習ループの中で新しい
+        データ読み込みとも共有する）。学習ループの中で新しい
         `ResourceBudget` を作らず、渡された物だけを使うこと（学習データの
         読み込み・学習・書き出しを 1 つの予算として扱う契約）。
         """
@@ -98,7 +98,7 @@ def resolve_kind(kind: str, kind_version: int) -> Kind:
     registry = _registry()
     versions = registry.get(kind)
     # `kind` はリクエスト JSON の全体サイズ上限まで利用者が自由に長くできるため、
-    # エラーメッセージへ埋め込む前に切り詰める（P1-1。データ本文ではないが同じ
+    # エラーメッセージへ埋め込む前に切り詰める（データ本文ではないが同じ
     # 理由で無制限の長さを許さない。`contract.validate_request` が str であることを
     # 検証済み）。
     kind_for_message = truncate_for_message(kind)
