@@ -168,7 +168,7 @@ fn req30_fifo_does_not_block() {
     ));
 }
 
-/// 一時ディレクトリは既存パスを消さずに一意に作る（レビュー指摘 P0・REQ-39 の完全性）。
+/// 一時ディレクトリは既存パスを消さずに一意に作る（REQ-39 の完全性）。
 #[test]
 fn temp_dir_is_unique_and_never_removes_existing_content() {
     let a = TempDir::new("uniq");

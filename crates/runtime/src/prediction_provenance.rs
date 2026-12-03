@@ -1,35 +1,23 @@
 //! 予測の出どころ（判定用か参考測定用か・バッチ API か）の記録ルール
-//! （REQ-28 境界値・TASK-28.3・#120。根拠: PoC-12 `abstention-calibration` のレビュー運用）。
+//! （REQ-28 境界値・TASK-28.3。根拠: PoC-12 `abstention-calibration` のレビュー運用）。
 //!
-//! # 役割
-//!
-//! 判定（合否・評価器の指標）に使う予測は、TASK-28.1（#117・#118）で単体とバッチの全件一致を
-//! 保証した経路を通る。一方、判定に使わない参考測定でバッチ予測 API を使った場合は、
-//! 「バッチ予測である」ことを記録に明記する。PoC-12 では、判定は 1 件ずつの予測で行い、
-//! 参考測定（ood_mix）のみバッチ API を使って、それを記録に明記することで判定への影響が
-//! ないことを示した。本モジュールはその規則を型で固定する。
+//! 判定（合否・評価器の指標）に使う予測は、TASK-28.1 で単体とバッチの全件一致を保証した経路を通る。一方、
+//! 判定に使わない参考測定でバッチ予測 API を使った場合は、「バッチ予測である」ことを記録に明記する。
+//! PoC-12 では判定は 1 件ずつの予測で行い、参考測定（ood_mix）のみバッチ API を使って記録に明記し、
+//! 判定への影響がないことを示した。本モジュールはその規則を型で固定する。
 //!
 //! - 明記が必要な組み合わせの規則は [`PredictionProvenance::batch_prediction_notice`] の 1 箇所に集約する
-//! - [`PredictionProvenance::Judgment`] は mode を持たない。判定経路にバッチのフラグを付けること
-//!   自体を型で表現できない（判定経路にフラグは不要）
-//! - [`ReferenceBatchPredictions`] は結果と注記を分離できない形で束ねる。結果は要素ごとに注記と一体の
-//!   [`AnnotatedPrediction`] としてのみ読め、結果だけを返す公開アクセサは持たない
-//! - 注記なしの `InferencePipeline::infer_batch` は判定経路と共通の入口（TASK-28.1）で、
-//!   参考測定の記録を作る側は `infer_batch_for_reference` を使う（記録生成の入口はこちらに一本化）
-//!
-//! # 呼び出し元と範囲外
-//!
-//! - CLI に参考測定なし。規則は型とテストで固定（#493）。CLI のバッチ API 呼び出しは判定経路
-//!   （`infer --input-file`）だけで、`infer_batch_for_reference` の呼び出しは 0 件。これを
-//!   `crates/cli/tests/batch_prediction_sites.rs` が機械照合する（明記すべき記録が存在しないことの照合）
-//! - 今後 CLI が参考測定にバッチ API を使うときは `infer_batch_for_reference` を通し、その記録 JSON に
-//!   `"batch_prediction":true`（キーは [`BATCH_PREDICTION_FIELD`]）と `"batch_prediction_notice"`
-//!   （値は [`BATCH_PREDICTION_NOTICE`]）を出す。キー・注記は本モジュールの定数を SSOT とし、直列化は
-//!   CLI 側で行う（`latency_report::P95_METHOD` と同じ分担。runtime は serde に依存しない）
-//! - 範囲外（未実装。実装済みを装わない）: 評価器・診断側の参考測定そのもの、
-//!   不一致発見時の原因特定プロセス（TASK-28.2・#119）
-//!
-//! 証拠種別: テストハーネス（`tests/batch_prediction_notice.rs`）。
+//! - [`PredictionProvenance::Judgment`] は mode を持たない（判定経路にバッチのフラグを付けること自体を型で表現できない）
+//! - [`ReferenceBatchPredictions`] は結果と注記を分離できない形で束ね、結果は要素ごとに注記と一体の [`AnnotatedPrediction`] として
+//!   のみ読める（結果だけを返す公開アクセサは持たない）。注記なしの `InferencePipeline::infer_batch` は判定経路と共通の入口
+//!   （TASK-28.1）で、参考測定の記録を作る側は `infer_batch_for_reference` を使う（記録生成の入口はこちらに一本化）
+//! - CLI に参考測定はなく、CLI のバッチ API 呼び出しは判定経路（`infer --input-file`）だけ（`infer_batch_for_reference` の呼び出しは
+//!   0 件。`crates/cli/tests/batch_prediction_sites.rs` が機械照合する）。今後 CLI が参考測定にバッチ API を使うときは
+//!   `infer_batch_for_reference` を通し、記録 JSON に `"batch_prediction":true`（キーは [`BATCH_PREDICTION_FIELD`]）と
+//!   `"batch_prediction_notice"`（値は [`BATCH_PREDICTION_NOTICE`]）を出す。キー・注記は本モジュールの定数を SSOT とし、
+//!   直列化は CLI 側で行う（runtime は serde に依存しない）
+//! - 範囲外: 評価器・診断側の参考測定そのもの、不一致発見時の原因特定プロセス（TASK-28.2）。証拠種別はテストハーネス
+//!   （`tests/batch_prediction_notice.rs`）
 
 use crate::pipeline::{BatchResult, InferError, Prediction};
 use std::fmt;

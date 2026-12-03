@@ -1,51 +1,22 @@
-//! 学習依存の無い ONNX 推論バックエンド（C1・C3。REQ-32・REQ-28・REQ-39・TASK-32.1-2・#113）。
+//! 学習依存の無い ONNX 推論バックエンド（C1・C3。REQ-32・REQ-28・REQ-39・TASK-32.1-2）。
 //!
-//! # 役割
+//! 学習ワーカー（`trainer/`）が書き出した C1・C3 の ONNX を読み込み、[`crate::pipeline::ScoringBackend`] として推論経路へ差し込む。
+//! 呼び出し元は CLI の `infer` 工程（TASK-33.x）と評価器の推論関数（TASK-27.2 経由。[`crate::pipeline::InferencePipeline::as_predict_fn`]）。
+//! 学習側（Python・MLX・学習用 crate）には依存しない（REQ-32）。
 //!
-//! 学習ワーカー（`trainer/`）が書き出した C1（バイト n-gram TF-IDF + ロジスティック回帰）・
-//! C3（バイト CNN）の ONNX を読み込み、[`crate::pipeline::ScoringBackend`] として推論経路へ
-//! 差し込む。呼び出し元（想定）は CLI の `infer` 工程（TASK-33.x）と評価器の推論関数
-//! （TASK-27.2 経由。[`crate::pipeline::InferencePipeline::as_predict_fn`]）。学習側（Python・
-//! MLX・学習用 crate）には依存しない（REQ-32）。
-//!
-//! # 自作ランタイムを選んだ理由（依存の承認事項）
-//!
-//! TASK-32.1 は推論ランタイムに「自作・ONNX Runtime・tract」のいずれかを許す。`ort`（PoC-16 は
-//! `download-binaries` でプリビルド ONNX Runtime を取得し REQ-38 と衝突しうる）・`tract-onnx`・
-//! `prost` はいずれもユーザー未承認のため、本実装は std と承認済み依存だけで動く自作にした。
-//! `ort` の採用は依存追加の承認事項であり、承認された場合の差し替え口は `ScoringBackend`。
-//!
-//! # 汎用インタプリタではなく「テンプレート照合＋種類別の実行器」
-//!
-//! 書き出し器（`kinds/c1.py::_export_c1_onnx`・`kinds/c3.py::_export_c3_onnx`）と同じリポ内で
-//! グラフは固定の形のため、汎用の演算子実装は作らない。読み込み時にノード列（op_type・入出力名の
-//! 順序）・属性・initializer の名前と形状を書き出し器のテンプレートと**完全一致**で照合し、
-//! 一致しなければ fail-closed で拒否する（形式の許可制。REQ-39）。照合を通ったモデルだけを
-//! 手書きの f32 順伝播で実行する。書き出し器を変えてテンプレートがずれた場合は
-//! `tests/onnx_parity.rs` が失敗する（コードを直す。テストを緩めない）。
-//!
-//! # 数値
-//!
-//! `Gemm`・`Conv`・L2 ノルムは ONNX の型どおり f32 で計算する。**最後の Softmax だけは f32 の
-//! ロジットから f64 で計算する**。f32 の softmax を f64 へ変換すると、クラス数が多い場合
-//! （上限 `MAX_OPTIONS`=1024）に確率の合計が 1 から [`SCORE_SUM_TOLERANCE`]
-//! （[`crate::pipeline`] の検査）を超えてずれうるため。argmax の結果はロジットの argmax と同じで
-//! 変わらない。許容差を広げて通すことはしない。
-//!
-//! # 契約
-//!
-//! - `artifact.json` は本層で読まない（解釈は packaging・CLI〔TASK-33.x〕の責務）。`kind`・
-//!   `max_bytes`・モデルファイルの経路・期待する sha256 は呼び出し側が渡す。ラベル ID への写像も
-//!   呼び出し側（[`crate::pipeline::Prediction::label_index`]）
-//! - [`OnnxBackend`] は `&self` の純粋計算で内部可変性を持たない（呼び出し間で結果に影響する
-//!   状態を持たない。REQ-28）。`ScoringBackend` の「`&mut` を要求する場合の扱い」は不要になった
-//! - エラーの 7 種終了コードへの写像は CLI 側の責務。想定は形式・内容の不正が
-//!   `invalid_input`（64）、上限超過が `limit_exceeded`（20）、ファイル I/O 失敗が
-//!   `runtime_error`（70）
-//! - 対応するのは C1・C3 と、追加学習 `qwen2_lora` の採点グラフ（[`scoring`]。外部データ付きで
-//!   [`OnnxBackend::from_bytes_with_shards`] だけが読める。REQ-41・#434）、`autoregressive`
-//!   （REQ-19b。重みを内蔵した採点グラフ。`qwen2_lora` と同じ [`scoring`] の実行器で
-//!   [`OnnxBackend::from_bytes`] が読む。#420）。それ以外の `kind` は [`ModelKind::parse`] が
+//! - 自作ランタイムの理由（依存の承認事項）: TASK-32.1 は「自作・ONNX Runtime・tract」を許すが、`ort`（PoC-16 は `download-binaries` で
+//!   プリビルドを取得し REQ-38 と衝突しうる）・`tract-onnx`・`prost` は未承認のため、std と承認済み依存だけで書く。差し替え口は `ScoringBackend`
+//! - テンプレート照合: グラフは書き出し器（`kinds/c1.py`・`kinds/c3.py`）と同じリポ内で固定の形のため、汎用の演算子実装は作らず、
+//!   読み込み時にノード列・属性・initializer をテンプレートと完全一致で照合し、一致しなければ fail-closed で拒否する（許可制。REQ-39）。
+//!   ずれたら `tests/onnx_parity.rs` が失敗する（コードを直す。テストを緩めない）
+//! - 数値: `Gemm`・`Conv`・L2 ノルムは f32、**最後の Softmax だけ f32 のロジットから f64 で計算する**（f32 の softmax を f64 へ変換すると、
+//!   クラス数が多い場合〔上限 `MAX_OPTIONS`=1024〕に確率の合計が [`SCORE_SUM_TOLERANCE`] を超えてずれうるため。許容差は広げない）
+//! - `artifact.json` は本層で読まない（解釈は packaging・CLI〔TASK-33.x〕の責務）。`kind`・`max_bytes`・モデルファイルの経路・期待する
+//!   sha256 と、ラベル ID への写像（[`crate::pipeline::Prediction::label_index`]）は呼び出し側が持つ
+//! - [`OnnxBackend`] は `&self` の純粋計算で内部可変性を持たない（呼び出し間で結果に影響する状態を持たない。REQ-28）
+//! - エラーの終了コードへの写像は CLI 側の責務（想定: 形式・内容の不正が `invalid_input`（64）、上限超過が `limit_exceeded`（20）、I/O 失敗が `runtime_error`（70））
+//! - 対応する `kind` は C1・C3 と、`qwen2_lora`（採点グラフ [`scoring`]。外部データ付きで [`OnnxBackend::from_bytes_with_shards`] だけが
+//!   読める。REQ-41）・`autoregressive`（REQ-19b。重みを内蔵し [`OnnxBackend::from_bytes`] が読む）。それ以外は [`ModelKind::parse`] が
 //!   `unsupported_kind` で拒否する
 
 mod c1;

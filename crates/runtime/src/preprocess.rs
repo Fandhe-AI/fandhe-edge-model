@@ -1,40 +1,23 @@
-//! バイト前処理（NFKC 正規化＋バイトエンコード。REQ-32・REQ-28・TASK-32.1-1・#112）。
+//! バイト前処理（NFKC 正規化＋バイトエンコード。REQ-32・REQ-28・TASK-32.1-1）。
 //!
-//! # 役割
-//!
-//! 学習ワーカー（Python `trainer/src/fandhe_edge_trainer/encoding.py` の `normalize_input`・
-//! `encode_bytes`）と推論側で入力表現がずれると、学習時と推論時で別の入力を見ることになる。
-//! 本モジュールは PoC-16（`03-poc/core-cli-vertical-slice/core/src/preprocess.rs`。PoC-14 から
-//! 無変更のコピー）の C3（バイト CNN）用関数だけを移植した推論側の前処理で、
-//! [`crate::pipeline::Preprocessor`] の実装 [`ByteEncodingPreprocessor`] として推論経路へ差し込まれる。
-//! C1 の TF-IDF は ONNX グラフ内で計算するため移植しない。
-//!
-//! - 正規化: NFKC → 前後の空白除去 → 内部の連続空白を半角スペース 1 つへ圧縮。空白判定は
-//!   Python の `str.split()` 互換で、`char::is_whitespace` に U+001C〜U+001F を加える
-//! - エンコード: UTF-8 バイトに 1 を足した値（0 はパディング用に予約）を先頭 `max_bytes`
-//!   バイトまで並べる。空なら `[0]`
-//!
-//! # 二重実装の理由と機械照合
-//!
-//! runtime は共通コアのみに依存し、データ契約層（`fandhe-edge-data`）の正規化器は使えない
-//! （REQ-32。共通コアへの集約は `unicode-normalization` の配置承認が無いため見送り）。結果として
-//! 同じ規則が Python・データ契約層・本モジュールの 3 箇所にあり、共有ゴールデンベクタ
-//! `fixtures/preprocess/byte_encoding_vectors.json` が一致を保つ唯一の機械照合になる
-//! （`tests/preprocess_golden.rs`）。NFKC の結果は Unicode の版に依存するため、
-//! `unicode-normalization` は Python 3.12 と同じ Unicode 15.0.0 の版で固定している
-//! （`.claude/rules/dependency-policy.md`）。
-//!
-//! # 契約上の注意
-//!
-//! - [`encode_bytes`] は **正規化済み** 文字列を受け取る（PoC の署名）。Python の `encode_bytes` は
-//!   内部で正規化するため署名が異なる。fixture の `ids` は「正規化 → エンコード」の合成結果
-//! - `max_bytes == 0` は `[0]` を返す（fixture `max_bytes_zero`）。実モデルの `max_bytes` の範囲
-//!   検証は [`crate::onnx::load_pipeline`]（#113。学習ワーカーの `limits.py` と同値の範囲）が
-//!   行い、本モジュールは学習ワーカー層の定数に依存しない
-//! - 資源上限: 入力長は [`crate::pipeline`] が前処理前に検査し、出力長は `max_bytes` で有界。
-//!   NFKC の膨張は正規化後の中間文字列に現れるが、入力上限で有界
-//! - 状態を持たない（呼び出し間で結果が変わらない。REQ-28）。外部入力の経路のため
-//!   `unwrap` / 添字アクセスを使わず panic しない
+//! 学習ワーカー（Python `trainer/src/fandhe_edge_trainer/encoding.py` の `normalize_input`・`encode_bytes`）と
+//! 推論側で入力表現がずれると、学習時と推論時で別の入力を見ることになる。本モジュールは PoC-16
+//! （`03-poc/core-cli-vertical-slice/core/src/preprocess.rs`。PoC-14 から無変更のコピー）の C3（バイト CNN）用関数だけを
+//! 移植した推論側の前処理で、[`crate::pipeline::Preprocessor`] の実装 [`ByteEncodingPreprocessor`] として推論経路へ
+//! 差し込まれる。C1 の TF-IDF は ONNX グラフ内で計算するため移植しない。
+//! - 正規化: NFKC → 前後の空白除去 → 内部の連続空白を半角スペース 1 つへ圧縮。空白判定は Python の
+//!   `str.split()` 互換で、`char::is_whitespace` に U+001C〜U+001F を加える
+//! - エンコード: UTF-8 バイトに 1 を足した値（0 はパディング用に予約）を先頭 `max_bytes` バイトまで並べる。空なら `[0]`
+//! - 二重実装: runtime は共通コアのみに依存し、データ契約層（`fandhe-edge-data`）の正規化器は使えない（REQ-32。
+//!   共通コアへの集約は `unicode-normalization` の配置承認が無いため見送り）。同じ規則が Python・データ契約層・本モジュール（PoC-14・PoC-16 から移植）の
+//!   3 箇所にあり、共有ゴールデンベクタ `fixtures/preprocess/byte_encoding_vectors.json` が一致を保つ唯一の機械照合になる
+//!   （`tests/preprocess_golden.rs`）。NFKC の結果は Unicode の版に依存するため、`unicode-normalization` は Python 3.12 と
+//!   同じ Unicode 15.0.0 の版で固定している（`.claude/rules/dependency-policy.md`）
+//! - [`encode_bytes`] は **正規化済み** 文字列を受け取る（PoC の署名。Python の `encode_bytes` は内部で正規化する）。
+//!   fixture の `ids` は「正規化 → エンコード」の合成結果。`max_bytes == 0` は `[0]` を返す（fixture `max_bytes_zero`）。
+//!   実モデルの `max_bytes` の範囲検証は [`crate::onnx::load_pipeline`] が行い、本モジュールは学習ワーカー層の定数に依存しない
+//! - 入力長は [`crate::pipeline`] が前処理前に検査し、出力長は `max_bytes` で有界（NFKC の膨張も入力上限で有界）。
+//!   状態を持たず（REQ-28）、外部入力の経路のため `unwrap` / 添字アクセスを使わず panic しない
 
 use crate::pipeline::{PreprocessError, Preprocessor, TokenIds};
 use crate::tokenizer::{MAX_ENCODE_BYTES, TokenizerSpec};

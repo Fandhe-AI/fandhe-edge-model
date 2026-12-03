@@ -1,31 +1,21 @@
-//! 利用者設定の容量上限と合計容量の照合（REQ-30 異常系・REQ-21・TASK-30.2・#124）。
+//! 利用者設定の容量上限と合計容量の照合（REQ-30 異常系・REQ-21・TASK-30.2）。
 //!
-//! 容量計測コア（`capacity`。#122）が得た非圧縮合計バイト数を、利用者が設定した上限と
-//! 突き合わせて [`LimitBreach::Capacity`] を作る「上限超過ハンドラ」。CLI の `package` 工程が、
-//! ここで得た [`CapacityLimitCheck::breach`] を
-//! [`crate::package_outcome::resolve_package_outcome`] へ渡して終了コード 20（`limit_exceeded`）を得る。
-//!
-//! # 設計上の不変条件
+//! 容量計測コア（`capacity`）が得た非圧縮合計バイト数を、利用者が設定した上限と突き合わせて
+//! [`LimitBreach::Capacity`] を作る「上限超過ハンドラ」。CLI の `package` 工程が、ここで得た
+//! [`CapacityLimitCheck::breach`] を [`crate::package_outcome::resolve_package_outcome`] へ渡して
+//! 終了コード 20（`limit_exceeded`）を得る。
 //!
 //! - 強制の判定は利用者の設定値に対してだけ行う。上限が無ければ照合せず（[`CapacityLimitCheck::NotConfigured`]）、
-//!   exit 20 にも `package/` 非公開にもならない（2026-10-06 オーナー判断）。40MB
-//!   （[`REFERENCE_CAPACITY_BYTES`]）は目安で、`Default` もコンストラクタからの参照も持たない。
-//!   目安の超過は [`exceeds_reference`] で警告として知らせるだけで、終了コードに影響しない
-//! - 境界規則（`>` で超過・`==` は超過でない）は [`LimitBreach::capacity_if_exceeded`] の
-//!   1 箇所に集約されており、本モジュールは再実装せず 1 回だけ呼ぶ
+//!   exit 20 にも `package/` 非公開にもならない（2026-10-06 オーナー判断）。40MB（[`REFERENCE_CAPACITY_BYTES`]）は
+//!   目安で、`Default` もコンストラクタからの参照も持たない。超過は [`exceeds_reference`] の警告のみで終了コードに影響しない
+//! - 境界規則（`>` で超過・`==` は超過でない）は [`LimitBreach::capacity_if_exceeded`] の 1 箇所に集約し、
+//!   本モジュールは再実装せず 1 回だけ呼ぶ
 //! - 終了コードの決定は `resolve_package_outcome` に一本化する。本モジュールは終了コードを持たず、
 //!   優先順（上限超過 > 不合格 > 判定不能 > ok）を迂回する経路を作らない
-//! - 上限値は外部入力として 0 を拒否する（`invalid_input`）。最大値は設けない（u64 の比較のみで
-//!   算術をせず overflow しない。spec にも最大値の根拠が無い）
-//! - [`crate::capacity::CapacityError`]（1 ファイル上限・合計あふれ。REQ-39 の資源上限）とは別物で、
-//!   本モジュールは `CapacityError` を生成しない
-//!
-//! # 範囲外（実装済みを装わない）
-//!
-//! - 上限値の取り込みは CLI `package` が定義ファイルの `limits.max_package_bytes` から行う
-//!   （無ければ `None` を渡す。`CapacityLimit` の既定値は無い）
-//! - 語彙ファイル超過構成の除外記録（TASK-30.3）・JSON 出力（CLI 側）
-//! - 証拠種別: テストハーネス。本番データでの `limit_exceeded` 再実演は未実施
+//! - 上限値は外部入力として 0 を拒否する（`invalid_input`）。最大値は設けない（u64 の比較のみで overflow しない）
+//! - [`crate::capacity::CapacityError`]（1 ファイル上限・合計あふれ。REQ-39 の資源上限）とは別物で生成しない
+//! - 範囲外: 上限値の取り込みは CLI `package` が定義ファイルの `limits.max_package_bytes` から行う（無ければ `None`）。
+//!   語彙ファイル超過構成の除外記録（TASK-30.3）・JSON 出力は別（CLI 側）。証拠種別はテストハーネス
 
 use crate::capacity::CapacityBreakdown;
 use crate::package_outcome::LimitBreach;

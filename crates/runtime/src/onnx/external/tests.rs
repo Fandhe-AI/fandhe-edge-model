@@ -558,7 +558,7 @@ fn req28_req32_parallel_load_matches_serial_675() {
 }
 
 /// `try_clone` で読み取り位置を共有する File を別の location として渡しても、並列読み込みが
-/// 互いの位置を動かさず読める（#675・PR #677 のレビュー指摘）。
+/// 互いの位置を動かさず読める（#675）。
 #[test]
 fn req41_parallel_load_with_cloned_handles_sharing_cursor_675() {
     let d = Dir::new();

@@ -1,51 +1,21 @@
-//! 書き出し不能・予測ずれの構成を配布候補から外し、理由を記録する（REQ-32 異常系・TASK-32.2・#114）。
+//! 書き出し不能・予測ずれの構成を配布候補から外し、理由を記録する（REQ-32 異常系・TASK-32.2）。
 //!
-//! # 役割と呼び出し文脈
+//! 成果物・推論 SDK 層の部品。CLI の `package`・`select` 工程から呼ぶ想定だが現行の CLI は呼んでいない
+//! （自作バックエンドだけを対象に ONNX の読み込み可否を検証し、失敗は除外でなく終了コードで止める
+//! fail-closed のため除外対象が無い。2026-10-12 オーナー判断で未配線。REQ-41 の TASK-41.6 で再利用予定）。
+//! 候補構成（種類 × 推論ランタイム × 数値形式）ごとに [`screen_candidate`] を呼び、[`ExportScreening`] の
+//! `eligible` だけを配布候補に残し、`excluded` を [`ExclusionRecord`] として出力する。JSON 直列化は CLI 側
+//! （runtime は serde を持たない）。合否判定（[`crate::package_outcome`]）・容量（[`crate::capacity`]）は変更しない。
 //!
-//! 成果物・推論 SDK 層の一部。CLI の `package`・`select` 工程から呼ぶ想定の部品で、CLI からは呼んでいない。
-//! 現行の CLI は自作バックエンドだけを対象に ONNX の読み込み可否を検証し、失敗は除外でなく終了コードで
-//! 止める（fail-closed）ため、除外対象の構成が無い（2026-10-12 オーナー判断で未配線のまま。REQ-41 の
-//! TASK-41.6 で再利用予定）。呼ぶ場合は、候補構成（種類 × 推論ランタイム × 数値形式）ごとに
-//! [`screen_candidate`] を呼び、[`ExportScreening`] の
-//! `eligible` だけを配布候補に残し、`excluded` を機械可読な [`ExclusionRecord`] として出力する。
-//! JSON への直列化は CLI 側（`fandhe-edge-cli` の `output.rs`。runtime は serde を持たない）。
-//! 合否判定（[`crate::package_outcome`]）・容量（[`crate::capacity`]）は変更しない。
-//!
-//! # 除外の根拠と証拠種別
-//!
-//! - 既知制約の表 [`KNOWN_INFEASIBLE`]: PoC-14 実測（証拠種別: 実機）。`tract-onnx` 0.21.18 は
-//!   C3 の動的量子化 INT8（`DynamicQuantizeLinear` の U8 出力と `ConvInteger` の I8 重み）を
-//!   `Impossible to unify U8 with I8` で読み込めなかった。TRACT-i8 × C1・TRACT-f32 × C3 は成功
-//! - `tract-onnx`・`ort` は未承認の依存のため本 crate では実行しない。除外は表で宣言的に判定し、
-//!   判定と記録をテストで固定する（証拠種別: テストハーネス）
-//! - 実行時に検出した除外（予測ずれ・読み込み拒否など）の証拠種別は [`EvidenceKind::TestHarness`]
-//!   （本ツールの照合による検出で、実機計測ではない）
-//!
-//! # 判定基準
-//!
-//! 予測ラベルは全件一致を基準にする（REQ-32 正常系・`tests/onnx_parity.rs` に合わせる）。
-//! 量子化形式に許容幅（McNemar 等）を設けるかは評価契約の判断事項で、本 TASK の範囲外。
-//!
-//! # 呼び出し側への契約
-//!
-//! - 照合ケースに凍結済みの最終 test を使わない（REQ-27「最終 test は 1 回限り」）。参照ラベルは
-//!   学習フレームワーク内の推論の予測ラベルで、正解ラベルではない。推論には `input` だけを渡す
-//! - モデルの読み込み経路の閉じ込め（`safe_join` 相当）は呼び出し側（ガード層。REQ-39）の責務
-//! - sha256 不一致・破損・上限超過・I/O 失敗は「除外」にせず [`ScreeningError`] で全体を止める
-//!   （fail-closed。REQ-39）
-//! - 語彙ファイル超過構成の除外（TASK-30.3・#125）は [`crate::vocab_exclusion`] が持つ。
-//!   [`ExportConfig`] は Qwen 語彙流用の構成を表せないため、本モジュールへは相乗りしない
-//!
-//! # 追加学習の種類 `qwen2_lora` の対応範囲外（REQ-41・TASK-41.6-4・#433）
-//!
-//! [`screen_scoring_candidate`] が、書き出した ONNX の演算（演算名 × domain。許可リストは
-//! [`SUPPORTED_SCORING_OPS`]、設計書 `docs/design/qwen2-scoring-onnx-ops.md` §3）とトークナイザー
-//! JSON（[`TokenizerSpec`] の対応範囲）を判定し、範囲外を [`ExclusionReason::UnsupportedOps`]・
-//! [`ExclusionReason::UnsupportedTokenizer`] で除外する。属性・dtype・rank の範囲外は実行器の
-//! 読み込み（#434）で判定する。範囲内でも実行器が未接続で予測照合ができないため
-//! [`ExclusionReason::ParityUnverified`] で除外する（#434 で推論照合へ差し替え）。
-//! 7B 非 tie の lm_head（約 1.09 GB）は shard 上限 2 GiB に収まる（オーナー判断 2026-10-25・
-//! #654）ため、本モジュールでは上限超過を扱わない。
+//! - 除外の根拠: 既知制約の表 [`KNOWN_INFEASIBLE`] は PoC-14 実測（証拠種別: 実機）。`tract-onnx` 0.21.18 は C3 の
+//!   動的量子化 INT8 を `Impossible to unify U8 with I8` で読み込めなかった（TRACT-i8 × C1・TRACT-f32 × C3 は成功）。
+//!   `tract-onnx`・`ort` は未承認の依存のため実行せず、除外は表で宣言的に判定する。実行時に検出した除外の
+//!   証拠種別は [`EvidenceKind::TestHarness`]（実機計測ではない）
+//! - 予測ラベルは全件一致が基準（REQ-32・`tests/onnx_parity.rs`）。照合に凍結済みの最終 test を使わず（REQ-27）、
+//!   推論には `input` だけを渡す。参照ラベルは学習側推論の予測ラベルで、正解ラベルではない
+//! - 読み込み経路の閉じ込め（`safe_join` 相当）は呼び出し側（ガード層。REQ-39）の責務。sha256 不一致・破損・
+//!   上限超過・I/O 失敗は除外にせず [`ScreeningError`] で全体を止める（fail-closed。REQ-39）
+//! - 語彙ファイル超過構成の除外（TASK-30.3）は [`crate::vocab_exclusion`]。`qwen2_lora`（REQ-41。TASK-41.6 配下の TASK-41.6-4）は [`screen_scoring_candidate`]
 
 use crate::onnx::{
     FINETUNE_MODEL_LIMITS, ModelKind, NodeOp, OnnxBackend, OnnxLoadError, load_pipeline,
@@ -784,12 +754,16 @@ pub fn classify_tokenizer_error(err: &TokenizerLoadError) -> LoadErrorClass {
     }
 }
 
-/// 追加学習の種類（`qwen2_lora`）の書き出し物 1 構成を判定する（REQ-41・TASK-41.6-4・#433）。
+/// 追加学習の種類（`qwen2_lora`）の書き出し物 1 構成を判定する（REQ-41・TASK-41.6-4）。
 ///
+/// 書き出した ONNX の演算（許可リスト [`SUPPORTED_SCORING_OPS`]・設計書
+/// `docs/design/qwen2-scoring-onnx-ops.md` §3）とトークナイザー JSON（[`TokenizerSpec`] の対応範囲）の
+/// 範囲外を [`ExclusionReason::UnsupportedOps`]・[`ExclusionReason::UnsupportedTokenizer`] で除外する。
 /// 順序: 両ファイルの完全性系エラーを先に全体停止 → 既知制約 → ランタイム・形式の門
 /// （`Own` × `F32` のみ）→ トークナイザー範囲外 → ONNX の読み込み拒否 → 未対応演算 →
-/// 実行器未接続（[`ExclusionReason::ParityUnverified`]。#434 で推論照合へ差し替える）。
-/// 経路の閉じ込めは呼び出し側（ガード層）の責務。
+/// 実行器未接続のため予測照合ができない（[`ExclusionReason::ParityUnverified`]。推論照合へ差し替える）。
+/// 7B 非 tie の lm_head（約 1.09 GB）は shard 上限 2 GiB に収まる（オーナー判断 2026-10-25・#654）ため
+/// 上限超過を扱わない。経路の閉じ込めは呼び出し側（ガード層）の責務。
 ///
 /// # Errors
 /// [`ScreeningError`]（sha256 不一致・破損・上限超過・I/O 失敗・トークナイザーの内容不正）。
