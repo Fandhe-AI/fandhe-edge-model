@@ -1,50 +1,23 @@
 """依存の承認台帳（dependency-approvals.json）と manifest・lock を照合し、未承認の依存変更を止める。
 
-REQ-38・TASK-38.3・#165。依存の追加・更新・削除は通信を伴う操作（crates.io・PyPI からの取得）で、
-ユーザーの明示承認が要る（`.claude/rules/dependency-policy.md`）。承認を口頭や PR 本文だけに
-任せると記録の欠落に気付けないため、承認記録を機械可読な台帳に残し、manifest・lock との差分が
-あれば fail-closed で失敗させる。手順は `docs/design/dependency-approval-flow.md`。
+REQ-38・TASK-38.3。依存の追加・更新・削除は通信を伴う操作でユーザーの明示承認が要る
+（`.claude/rules/dependency-policy.md`、手順は `docs/design/dependency-approval-flow.md`）。
+承認記録を台帳に残し、manifest・lock との差分があれば fail-closed で失敗させる。
 
-呼び出し元: `make check-dependency-approvals`（`make ci` の前提）・lefthook の pre-commit・
-`trainer/tests/test_dependency_approvals.py`（python-ci の `make py-ci` 経由で全 PR に効く）。
-製品（CLI・推論経路・配布物）には入らない検証用スクリプトで、標準ライブラリだけを使う
-（依存の追加なし）。通信・子プロセス起動・書き込みは一切しない。`python3 -I` で起動する想定
-（tomllib は Python 3.11 以上が必要なため、Makefile は trainer の Python を `uv run` で使う）。
-
-入力（引数 `--root` のみ。環境変数は読まない）: ルート相対の固定パス
-`Cargo.toml`・各メンバー crate の `Cargo.toml`・`Cargo.lock`・`trainer/pyproject.toml`・
-`trainer/uv.lock`・`dependency-approvals.json`。読み込む前に `lstat` で通常ファイルであること
-（symlink を拒否）とサイズ上限（REQ-39 と同じ方針）を確認する。
-
-出力: stdout に JSON 1 行（キーは英語）。終了コードは 7 種のうち 4 つを使う（REQ-21）。
-0=全件承認済み（ok）・10=未承認・固定違反・余分な記録（judged_fail）・
-64=台帳・manifest の形式不正や欠落（invalid_input）・70=予期しない例外（runtime_error）。
-
-照合規則の要点:
-- Rust: ルートの `[workspace.dependencies]` は `=x.y.z` の完全固定（git・registry・範囲指定は
-  拒否）で、
-  台帳の `cargo.direct` に記録があること。メンバー crate は `workspace = true` のみ（依存の集約を
-  機械で担保）。`Cargo.lock` の registry パッケージは台帳（direct ∪ locked）に (name, version) が
-  あること。source の無いパッケージはワークスペースメンバー名に限る（内部 crate の追加は台帳不要）。
-- Python: `pyproject.toml` の依存は `name[extras]==x.y.z` のみで、extras は台帳 `extras`
-  （PEP 685 正規化）と一致すること（`extras_mismatch`）。配置層は manifest のディレクトリ名
-  （trainer 層）が台帳 layers に含まれること。dev（groups・dev-dependencies）は `trainer(dev)`、
-  build-system は `trainer(build)` でも可（`unapproved_layer`）。`uv.lock` の registry パッケージも
-  台帳に (name, version) があること。
-- ルート manifest 自身の `[dependencies]` 等もメンバーと同じ規則（`workspace = true` のみ）で
-  検査する。
-  ワークスペース依存の `path` は、実在するメンバーのパスで、依存名がその package 名と一致すること。
-- 配置層・機能: メンバー crate の依存は、台帳 `direct[].layers` に crate の層（`crates/<層>`。
-  dev-dependencies のみなら `<層>(dev)` も可）が含まれること。ルートの features・
-  default-features は台帳の `features`・`default_features` と一致すること。メンバー側の
-  features・default-features・optional による上書きは拒否する。
-- Python: `[build-system].requires` も固定と台帳記録を照合する（uv.lock には現れないので
-  lock 照合は対象外）。
-- 逆方向: manifest の直接依存が lock に同じ版で現れること（`missing_in_lock`）。
-- 台帳の余分な記録（manifest・lock に無い記録）も失敗（削除にも承認記録の更新が要る）。
-
-限界: 台帳を同じ PR で書き換えれば機械照合は通る。承認の実在は PR レビューで確認する
-（AGENTS.md「依存の追加・更新」）。証拠種別: テストハーネス（合成リポジトリでの陰性対照）。
+- 呼び出し元: `make check-dependency-approvals`（`make ci` の前提）・lefthook の pre-commit・
+  `trainer/tests/test_dependency_approvals.py`。製品には入らない検証用で、標準ライブラリだけを使い
+  通信・子プロセス・書き込みをしない。`python3 -I` で起動する（tomllib のため 3.11 以上）。
+- 入力: 引数 `--root` のみ（環境変数は読まない）。ルート相対の固定パスの `Cargo.toml`・各メンバーの
+  `Cargo.toml`・`Cargo.lock`・`trainer/pyproject.toml`・`trainer/uv.lock`・台帳を、`lstat` で
+  通常ファイル（symlink 拒否）とサイズ上限（REQ-39）を確認してから読む。
+- 出力: stdout に JSON 1 行。終了コード（REQ-21）は 0=ok・10=judged_fail（未承認・固定違反・余分な
+  記録）・64=invalid_input（台帳・manifest の形式不正や欠落）・70=runtime_error。
+- 照合: Rust は `[workspace.dependencies]` を `=x.y.z` の完全固定にして台帳 `cargo.direct` と、
+  メンバー crate は `workspace = true`のみ、`Cargo.lock` の registry パッケージは台帳の (name,
+  version) と突き合わせる。Python は `name[extras]==x.y.z` のみで、extras・層・`uv.lock` を台帳と
+  突き合わせる。直接依存が lock に無い場合と台帳の余分な記録も失敗する。
+- 限界: 台帳を同じ PR で書き換えれば通る（承認の実在は PR レビューで確認する）。
+  証拠種別: テストハーネス（合成リポジトリでの陰性対照）。
 """
 
 from __future__ import annotations

@@ -74,7 +74,7 @@ class _AssertNoEncode(str):
 
     文字数（コードポイント数）による事前検査が `text.encode("utf-8")` より
     先に機能し、上限超過の入力では `encode` が一度も呼ばれないことを、
-    実際に `encode` を失敗させて証明する（Codex レビュー指摘 P0・PR #234）。
+    実際に `encode` を失敗させて証明する。
     """
 
     def encode(self, *args: object, **kwargs: object) -> bytes:
@@ -170,10 +170,9 @@ def test_req19b_map_scores_argmax_uses_softmax_probs_not_raw_loglik() -> None:
     `scores`（softmax 後）に対して宣言順タイブレークで argmax を取ると
     先頭の `"cat_a"` になるべきで、`predicted_label` は
     `max(mapping.probs)` を実現する最初の添字と一致しなければならない
-    （Codex レビュー #234 指摘の回帰テスト。生の対数尤度で argmax を
-    決めていた旧実装では `"cat_b"`（index 1）になり、
+    （生の対数尤度で argmax を決めると `"cat_b"`（index 1）になり、
     `crates/core/src/judgment.rs::JudgmentResult::new` の
-    `predicted_choice_id` と最大スコア一致の契約に反していた）。
+    `predicted_choice_id` と最大スコア一致の契約に反する）。
     """
     label_order = ["cat_a", "cat_b", "cat_c"]
     choice_ids_by_label = _encode_choices(label_order)
@@ -334,9 +333,8 @@ def test_req39_build_prediction_record_rejects_long_id_before_full_utf8_encode()
 def test_req39_build_prediction_record_rejects_lone_surrogate_id() -> None:
     """`id` に孤立サロゲート（有効な UTF-8 で表現できない `str`）が含まれる
     場合、`UnicodeEncodeError` を送出せず `invalid_request`・exit 64 で
-    拒否されること（advisor レビュー指摘・PR #234 フォローアップ。
-    `_guarded_encode_bytes` の同種の穴〔孤立サロゲート〕が `record_id.
-    encode("utf-8")` にも残っていた）。エラーメッセージに `id` 自体を
+    拒否されること（`_guarded_encode_bytes` と同様に `record_id.
+    encode("utf-8")` でも孤立サロゲートを扱う）。エラーメッセージに `id` 自体を
     含めない（security.md）。
     """
     label_order = ["cat_a", "cat_b"]
@@ -429,7 +427,7 @@ def test_req39_predict_records_checks_budget_between_chunks(
 ) -> None:
     """`resource_budget.check` が各チャンクの計算「前」と「後」の両方で
     呼ばれること（REQ-39。計算後だけの検査では確保済みの資源を検査する
-    頃には手遅れという Codex レビュー指摘。PR #234）。"""
+    頃には手遅れになる）。"""
     kind = AutoregressiveKind()
     req = make_request(tmp_path, kind="autoregressive", config=TINY_AR_CONFIG)
     examples = make_examples()
@@ -450,7 +448,7 @@ def test_req39_predict_records_checks_budget_between_chunks(
     list(predict_records(trained, rows, chunk_size=chunk_size, resource_budget=budget))
 
     expected_chunks = math.ceil(len(rows) / chunk_size)
-    # チャンクごとに計算「前」と「後」の 2 回呼ぶ設計（PR #234 レビュー対応）。
+    # チャンクごとに計算「前」と「後」の 2 回呼ぶ設計。
     assert calls["n"] == expected_chunks * 2
 
 
@@ -460,8 +458,7 @@ def test_req39_predict_records_rejects_rows_over_limit(
     """`rows` の件数が `MAX_AR_PREDICT_ROWS` を超える場合、一括リスト化・
     予測レコードの蓄積を始める前に `limit_exceeded`・exit 20 で拒否する
     （REQ-39。`chunk_size` はチャンクあたりの計算量しか制限しないため、
-    件数自体の上限は別に必要という Codex レビュー指摘への回帰テスト。
-    PR #234）。
+    件数自体の上限は別に必要）。
     """
     import fandhe_edge_trainer.kinds.autoregressive as ar_module
 
@@ -486,8 +483,7 @@ def test_req39_predict_records_rejects_oversized_raw_input(
 ) -> None:
     """1 行の生テキストが `MAX_TRAIN_LINE_BYTES` を超える場合、`encode_bytes`
     （NFKC 正規化・UTF-8 化）を呼ぶ前に `limit_exceeded`・exit 20 で拒否する
-    （REQ-39。正規化前にサイズを検査すべきという Codex レビュー指摘への
-    回帰テスト。PR #234）。
+    （REQ-39。正規化前にサイズを検査する）。
     """
     import fandhe_edge_trainer.kinds.autoregressive as ar_module
 
@@ -512,8 +508,7 @@ def test_req39_predict_records_rejects_oversized_raw_input_before_full_utf8_enco
     （コードポイント数）による足切りが `text.encode("utf-8")` より先に働き、
     `encode` が一度も呼ばれずに拒否されること（REQ-39。UTF-8 のバイト数は
     文字数以上であることを利用した事前検査。`text.encode("utf-8")` を検査
-    前に呼ぶと 1 件の巨大な入力でメモリを無制限に消費しうるという Codex
-    レビュー指摘 P0・PR #234 への回帰テスト）。
+    前に呼ぶと 1 件の巨大な入力でメモリを無制限に消費しうる）。
     """
     import fandhe_edge_trainer.kinds.autoregressive as ar_module
 
@@ -536,10 +531,9 @@ def test_req39_predict_records_accepts_tuple_rows_without_full_list_copy(
     tmp_path: Path,
 ) -> None:
     """`rows` に `list` 以外のスライス可能な `Sequence`（`tuple`）を渡しても
-    `list` を渡した場合と同じ結果になること（REQ-39。`predict_records` が
-    `list(rows)` で全件コピーしてから渡す設計をやめ、`rows` をそのまま
-    `_predict_records_stream` へ渡すようにした変更〔Codex レビュー指摘 P0・
-    PR #234〕への回帰テスト。上限内の件数でもコピー自体が検査前に RSS を
+    `list` を渡した場合と同じ結果になること（REQ-39。`predict_records` は
+    `rows` をそのまま `_predict_records_stream` へ渡し、`list(rows)` で全件
+    コピーしない。上限内の件数でもコピー自体が検査前に RSS を
     消費してしまうため、コピーをせずに動作することを確認する）。
     """
     kind = AutoregressiveKind()
@@ -560,8 +554,7 @@ def test_req39_predict_records_checks_budget_before_first_yield(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """計算後の `resource_budget.check()` が、チャンク内のレコードを 1 件でも
-    `yield` する前に呼ばれること（REQ-39。Codex レビュー指摘 P1・PR #234
-    への回帰テスト。計算後の検査を全件 `yield` した後まで遅らせると、
+    `yield` する前に呼ばれること（REQ-39。計算後の検査を全件 `yield` した後まで遅らせると、
     呼び出し元が途中で反復を止めた場合に検査自体が行われず、継続する場合も
     上限超過後の結果が先に呼び出し元へ渡ってしまう）。
     """
@@ -597,8 +590,7 @@ def test_req39_predict_records_rejects_oversized_attention_elements(
     """`_score_choices_mlx` が `full`・attention テンソルを確保する前に、
     見積もり要素数（`N x K x heads x layers x length^2`）を
     `MAX_AR_EXPORT_ATTENTION_ELEMENTS` で fail-closed に拒否すること
-    （REQ-39。`chunk_size` だけでは確保量を抑えきれないという Codex
-    レビュー指摘への回帰テスト。PR #234）。
+    （REQ-39。`chunk_size` だけでは確保量を抑えきれない）。
     """
     import fandhe_edge_trainer.kinds.autoregressive as ar_module
 
@@ -624,7 +616,7 @@ def test_req39_predict_records_rejects_oversized_logprob_elements(
     VOCAB_SIZE]`）を確保する前に、見積もり要素数（`N x K x length x
     vocab_size`）を `MAX_AR_EXPORT_CHOICE_LOGPROB_ELEMENTS` で fail-closed
     に拒否すること（REQ-39。attention の見積もりだけでは vocab 次元の
-    確保量を見逃すという Cursor Bugbot 指摘への回帰テスト。PR #234）。
+    確保量を見逃す）。
 
     `MAX_AR_EXPORT_ATTENTION_ELEMENTS` は十分大きいまま
     （attention 側の検査を通過させる）にし、
@@ -670,7 +662,7 @@ def test_req19b_predict_records_empty_input(tmp_path: Path) -> None:
 def test_req39_predict_records_rejects_lone_surrogate_input(tmp_path: Path) -> None:
     """孤立サロゲート（有効な UTF-8 で表現できない `str`）を含む入力が
     `UnicodeEncodeError` を送出せず `invalid_request`・exit 64 で拒否される
-    こと（Codex レビュー指摘 P1・PR #234。`json.loads('"\\ud800"')` 等で
+    こと（`json.loads('"\\ud800"')` 等で
     生成されうる、サロゲートペアでない単体のサロゲートを想定する）。エラー
     メッセージに入力本文を含めない（security.md）。
     """
@@ -696,7 +688,7 @@ def test_req39_predict_records_reuses_trained_resource_budget_by_default(
 ) -> None:
     """`resource_budget` を省略した場合、`_default_predict_resource_budget`
     ではなく `trained.resource_budget`（学習時に使ったのと同じインスタンス）
-    が使われること（advisor レビュー指摘・PR #234 フォローアップ。`device`
+    が使われること（`device`
     がそのジョブの実際のリクエスト値を反映したインスタンスを優先する）。
     `trained.resource_budget` を期限切れにすると、`resource_budget` 未指定
     でも `limit_exceeded` で打ち切られることで確認する。
@@ -726,8 +718,7 @@ def test_req39_predict_records_falls_back_to_default_budget_without_trained_budg
 ) -> None:
     """`resource_budget` 省略かつ `trained.resource_budget` も `None`
     （`AutoregressiveTrainedModel` を学習の外で直接構築した場合）のときだけ
-    `_default_predict_resource_budget` が使われること（advisor レビュー
-    指摘・PR #234 フォローアップ）。
+    `_default_predict_resource_budget` が使われること。
     """
     kind = AutoregressiveKind()
     req = make_request(tmp_path, kind="autoregressive", config=TINY_AR_CONFIG)
@@ -771,7 +762,7 @@ def test_req39_max_safe_predict_chunk_size_bounds_default_ar_config() -> None:
     短い選択肢（`max_label_len=8`）で、既定の `batch_size=32` がそのままでは
     `_score_choices_mlx` の見積もり上限を超えるが、`_max_safe_predict_
     chunk_size` が返す上限まで `chunk_size` を落とせば超えないこと
-    （Cursor Bugbot 指摘・PR #234 への回帰テスト。具体値で確認する）。
+    （具体値で確認する）。
     """
     heads, layers, k, m, max_bytes = 4, 2, 3, 9, 512
     length = max_bytes + 1 + m
@@ -803,8 +794,8 @@ def test_req39_predict_records_auto_shrinks_chunk_size_to_stay_within_limit(
 ) -> None:
     """既定の `chunk_size`（`trained.config["batch_size"]`）が
     `_score_choices_mlx` の見積もり上限を超える設定でも、`predict_records`
-    が自動的にチャンクサイズを縮めて全件を正常に処理できること（Cursor
-    Bugbot 指摘・PR #234。上限自体は変更しない）。
+    が自動的にチャンクサイズを縮めて全件を正常に処理できること
+    （上限自体は変更しない）。
     """
     import fandhe_edge_trainer.kinds.autoregressive as ar_module
 

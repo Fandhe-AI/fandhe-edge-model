@@ -1,27 +1,21 @@
 #!/bin/sh
 # 推論ランタイムが学習フレームワーク（Python・MLX）へ動的リンクしていないことの確認
-# （REQ-32・TASK-32.3・#115）。Mac 実機で人間が実行する実機前提の手順で、`make ci` には含めない。
+# （REQ-32・TASK-32.3）。Mac 実機で人間が実行する手順で、`make ci` には含めない。
 #
-# 証拠種別:
-#   - Darwin の `otool -L`: 実機（Mac）
-#   - Linux の `ldd`: 補助（Mac 実機の証拠ではない）
-#
+# 証拠種別: Darwin の `otool -L` は実機（Mac）の証拠。Linux の `ldd` は補助で Mac 実機の証拠ではない。
 # cargo は `--locked` で起動し、Cargo.lock を暗黙に更新しない（REQ-38）。
 #
 # 確認対象:
-#   1. CLI バイナリ `fandhe-edge`（`fandhe-edge-train` を含むが、Python へは子プロセスでしか
-#      到達せず動的リンクは無い見込み）
+#   1. CLI バイナリ `fandhe-edge`（`fandhe-edge-train` は Python へ子プロセスでしか到達しない）
 #   2. 推論ランタイムの結合テスト実行ファイル `env_isolation`
 # Darwin では依存ライブラリを再帰的に辿る（直接リンクのみだと間接依存を見逃すため）。
 # 続けて `env -i PATH=/usr/bin:/bin` で env_isolation を実行し、実機での実行記録を採る。
-# CLI `infer` は工程の接続（#136）済みだが、推論そのものの `env -i` 実行 smoke は本スクリプトに
-# 未追加（別課題。現状は help のみ smoke）。
+# CLI `infer` の `env -i` 実行 smoke は未追加で、現状は help のみ smoke。
 #
 # CLI の場所は cargo の `--message-format=json` が報告した実物から取る（`build.target-dir`・
 # `CARGO_BUILD_TARGET_DIR`・`CARGO_TARGET_DIR` のどれにも追従する。規則を再実装しない）。
 # 取り出した絶対パスは `cli_bin: <path>` の 1 行で stdout へ出す（real_machine_check_record.py が
 # 読み、B・C・E で実行する CLI との同一性照合に使う。形式を変えない）。
-#
 # eval は使わない。ネットワークには接続しない（REQ-38）。
 
 set -eu

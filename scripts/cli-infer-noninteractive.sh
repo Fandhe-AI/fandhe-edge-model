@@ -1,74 +1,24 @@
 #!/bin/sh
-# Bash ツールなど非対話の呼び出し元から `fandhe-edge infer` を実行し、
-# 終了コードと stdout（JSON）を機械的に受け取れることを確認するスクリプト
-# （REQ-36・TASK-36.1-1・#149）。
-#
-# 呼び出し元: Claude Code / Codex の Bash ツール、および
-# crates/cli/tests/bash_noninteractive.rs（結合テスト）。
-#
+# Bash ツールなど非対話の呼び出し元から `fandhe-edge infer` を実行し、終了コードと stdout（JSON）を機械的に受け取れることを確認する
+# スクリプト（REQ-36・TASK-36.1-1）。呼び出し元: Claude Code / Codex の Bash ツール、crates/cli/tests/bash_noninteractive.rs。
 # 契約:
-#   - 引数はすべて `fandhe-edge infer` へそのまま渡す（${1+"$@"} のみ。eval しない）
-#   - stdin は /dev/null に閉じ、入力待ちを作らない（非対話の要点）
-#   - stdout は CLI の出力を中継する（1 呼び出し 1 JSON。REQ-33）
-#   - stderr は CLI の stderr に続けて診断 `exit_code=<N>` を 1 行だけ出す
-#     （引数値・入力テキストは出さない）。ラッパーが 70 へ置き換えた結果では CLI の stderr を
-#     中継せず、診断行だけを出す（置き換えは replace_with_error に集約）
-#   - 実行時間（既定 300 秒。FANDHE_EDGE_TIMEOUT_SECS）・stdout 容量（1 MiB）・
-#     stderr 容量（64 KiB）に上限を置き、超過時は子（子孫プロセスを含む）を終了して
-#     runtime_error(70) の JSON を返す（REQ-39）。子は独立したプロセスグループで起動し、
-#     直接の子が終了しても、グループの子孫が全員いなくなるまで同じ上限の下で監視する
-#     （setsid で自らグループを抜ける子孫は対象外。bash が無い環境は fail-closed で 70）。
-#     プロセス一覧（ps）の取得に失敗したら生存不明として fail-closed（グループを KILL して 70）。
-#     本スクリプトの突然死（SIGKILL）には独立した監視役が最大 1 秒後に子のグループを KILL する
-#     （監視役も同時に殺された場合と、グループが空になった後の pgid 再利用は防げない限界）
-#   - 許可された終了コードでも、stdout が JSON の構文（RFC 8259）として正しい
-#     オブジェクト 1 つ（1 行）でなければ runtime_error(70) の JSON へ置き換える
-#     （複数 JSON・途中切れ・末尾カンマ等を中継しない。REQ-33）。ただし引数に
-#     `--input-file` がある呼び出し（バッチ）は 1 行 1 JSON オブジェクトを認め、
-#     全行を検証して中継する（REQ-33 の唯一の例外）
-#   - JSON の `code` と終了コードの対応（0=ok・10=judged_fail・11=out_of_scope・
-#     12=pending・20=limit_exceeded・64=invalid_input・70=runtime_error。
-#     fixtures/exitcode/exit_codes.json と同一）を検証し、不一致は runtime_error(70)
-#     へ置き換える（REQ-21）。単一 JSON で `code` が無い出力（判定結果）は終了コード 0、
-#     または判定の `status` と対応する 11（`out_of_scope`）・12（`abstain`。REQ-34・#491）のときだけ認める。
-#     バッチでは各行の `code`（あれば）が既知の名前であることと、終了コード非 0 のとき
-#     最終行の `code` が終了コードと一致することを確認する
-#   - 終了コードは CLI のもの（7 種）をそのまま返す。契約外の値・バイナリ不在・出力なしは
-#     runtime_error(70) へ写し、JSON を置き換え / 補う（stdout は常に 1 JSON）
-#
-# バイナリ: 環境変数 FANDHE_EDGE_BIN、無ければ
-#   ${CARGO_TARGET_DIR:-<repo>/target}/debug/fandhe-edge
-#
-# 実行記録（REQ-36・TASK-36.1-2・#150。opt-in）:
-#   環境変数 FANDHE_EDGE_RECORD_DIR（存在する実ディレクトリ。symlink は不可）を設定したときだけ、
-#   その直下へ一時名 `.run-record.<pid>.<乱数>.tmp`（noclobber の O_EXCL 作成・0600）で作り、書き込みと検証が済んだときだけ
-#   `run-record.<pid>.<乱数>` へ確定する（ハードリンク `ln` で上書きせず原子的に。衝突したら別の乱数で最大 10 回再試行し、
-#   それでも確定できなければ 70）（失敗時は一時名・最終名とも残さない。作成・rename・削除は
-#   記録先を cd -P で開いたカレントディレクトリへの相対名で行い、記録先の移動・差し替えに影響されない）。
-#   JSON オブジェクト 1 つを 1 行（末尾 LF・UTF-8）で保存する。未設定なら出力も副作用も一切変えない。
-#   キーはこの順: schema（`fandhe-edge.run-record/1`）・command（`["fandhe-edge","infer",<引数…>]`。
-#   実行ファイルのパスは入れない）・started_at（CLI 起動前の UTC 秒精度）・exit_code（呼び出し元へ
-#   返す値）・stdout・stderr（それぞれ `{"bytes":<バイト数>,"sha256":"<hex>"}`。
-#   stdout は呼び出し元が受け取る正規化後の全体、stderr は中継する CLI の stderr で、診断行
-#   exit_code=<N> は含めない）。
-#   データ本文の混入防止（security.md）: 利用者由来の値（stdout に含まれる id・入力由来の文字列、
-#   CLI の stderr）は本文を保存せず、件数（バイト数）とハッシュだけを残す。command は許可リスト方式で、
-#   記録するのは既知オプション名（--package・--input-file・--out・--text・--id・--help）とパス値
-#   （UTF-8 として不正なら `<invalid utf-8>`）だけ、--text・--id の値・未知のトークン・位置引数は
-#   `<redacted>` に伏せる。入力ファイルの中身は読まず、環境変数は記録しない。
-#   command の記録には資源上限がある（引数 64 件・command 部 4096 バイト・1 値 512 文字）。1 値が長いときはその値を
-#   `<truncated>` に置き換え、件数か総量が超えたら以降を記録せず末尾に `<truncated>` を 1 つ付ける（推論の結果は変えない）。
-#   記録先は起動前に物理パス（`cd -P` + `pwd -P`。途中の symlink を解決）へ正規化し、作成と書き込みは 1 回の open でパスを再解決せず、保存後に
-#   記録先の物理パスが不変であること・記録が通常ファイルであることを確認する
-#   （不一致は fail-closed。検査から作成までの完全な排他はシェルでは保証できない限界で、
-#   差し替えに気づいたら記録を削除して 70 にする）。ハッシュは sha256sum / shasum -a 256 のいずれか
-#   （無ければ fail-closed）。記録を要求されたのに保存できなければ runtime_error(70)。
-#   CLI 起動前の拒否（--out・不正な記録ディレクトリ・バイナリ不在）は記録しない。
-#   証拠種別: テストハーネス（fake bin・help 経路・実パッケージの実推論経路。実クライアントでの記録ではない）。
-#
-# 現状: infer の実推論は TASK-33.1-2（#136）で接続済みで、exit 0 になるのは
-# 実推論（`--text`・`--input-file`）と `--help`。`--out` は未実装のためスクリプトが
-# CLI 起動前に拒否する（上記）。
+#   - 引数は `fandhe-edge infer` へそのまま渡す（${1+"$@"} のみ。eval しない）。stdin は /dev/null に閉じる。バイナリは FANDHE_EDGE_BIN、
+#     無ければ ${CARGO_TARGET_DIR:-<repo>/target}/debug/fandhe-edge（不在は 70）。`--out` は未実装のため CLI 起動前に拒否する。
+#   - stdout は CLI の出力を中継する（1 呼び出し 1 JSON。REQ-33）。stderr は CLI の stderr に診断 `exit_code=<N>` を 1 行足す（引数値・入力
+#     テキストは出さない）。70 へ置き換えた結果は診断行だけ。stdout が JSON オブジェクト 1 つ（1 行）でなければ 70（`--input-file` は 1 行 1 オブジェクトを全行検証）。
+#   - 上限（REQ-39）: 実行時間 既定 300 秒（FANDHE_EDGE_TIMEOUT_SECS。1〜999 秒で上書き、不正値は 300）・stdout 1 MiB・stderr 64 KiB。超過は子孫ごと終了して runtime_error(70)。
+#     子は独立プロセスグループで起動し子孫が全員いなくなるまで監視する（setsid で抜ける子孫は対象外。bash が無い・ps 取得失敗は fail-closed で 70）。
+#     本スクリプトの SIGKILL には監視役が最大 1 秒後に子のグループを KILL する（監視役も同時に殺された場合と、グループが空になった後の pgid 再利用は防げない限界）。
+#   - JSON の `code` と終了コード（0=ok・10=judged_fail・11=out_of_scope・12=pending・20=limit_exceeded・64=invalid_input・70=runtime_error。
+#     fixtures/exitcode/exit_codes.json と同一。REQ-21）の不一致は 70。`code` が無い判定結果は終了コード 0、または `status` と対応する
+#     11（`out_of_scope`）・12（`abstain`。REQ-34）だけ認める。契約外の終了コード・出力なしも 70。
+#   - 実行記録（REQ-36・TASK-36.1-2。opt-in）: FANDHE_EDGE_RECORD_DIR（実ディレクトリ。symlink 不可）を設定したときだけ、直下へ JSON 1 行を
+#     原子的に確定する（一時名は O_EXCL・0600。記録先は物理パスへ正規化して検証し、失敗時は一時名・最終名とも残さない。検査から作成までの完全な排他はシェルでは保証できない限界）。利用者由来の値
+#     （stdout の id・入力文字列・CLI の stderr）はバイト数と sha256（sha256sum / shasum -a 256 のどちらか。無ければ fail-closed）だけを残し、環境変数・入力ファイルの中身は記録しない。command は許可リスト
+#     方式で、既知オプション名とパス値以外は `<redacted>`。資源上限は引数 64 件・4096 バイト・1 値 512 文字。保存できなければ 70。
+#     CLI 起動前の拒否（--out・不正な記録ディレクトリ・バイナリ不在）は記録しない。
+# 証拠種別: テストハーネス（fake bin・help 経路・実パッケージの実推論経路。実クライアントでの記録ではない）。
+# 現状: infer の実推論は接続済み（TASK-33.1-2）で、exit 0 になるのは実推論と --help。
 set -eu
 
 # プロセスグループの隔離に bash のジョブ制御（set -m）を使う。dash 等は tty が無いと

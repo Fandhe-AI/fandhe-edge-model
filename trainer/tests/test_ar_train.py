@@ -297,10 +297,10 @@ def test_ar_train_rejects_attention_elements_over_limit(tmp_path: Path) -> None:
 def test_ar_train_rejects_attention_elements_over_limit_via_layers(tmp_path: Path) -> None:
     """`MAX_AR_ATTENTION_ELEMENTS`: `batch_size` を小さくしても、`layers`（＝
     逆伝播で同時に保持されうる decoder 層数）が大きければ見積もりの積が
-    上限を超え、拒否されること（REQ-39・Codex P0 指摘。修正前は `layers` を
-    見積もりに含めておらず、`layers=32`・`heads=dims=64`・`batch_size=1`・
-    `max_bytes≈1700` のような設定を素通りさせ、attention テンソルの保持
-    だけで `MAX_TRAIN_RSS_BYTES`〔8 GiB〕を超えていた）。
+    上限を超え、拒否されること（REQ-39。`layers` を見積もりに含めないと、
+    `layers=32`・`heads=dims=64`・`batch_size=1`・`max_bytes≈1700` のような
+    設定を素通りさせ、attention テンソルの保持だけで
+    `MAX_TRAIN_RSS_BYTES`〔8 GiB〕を超える）。
     """
     kind = AutoregressiveKind()
     req = make_request(
@@ -391,7 +391,7 @@ def test_ar_export_rejects_choice_logprob_elements_over_limit(tmp_path: Path) ->
 
 def test_ar_export_attention_elements_formula() -> None:
     """`_ar_export_attention_elements`: `N x K x heads x layers x (T+1+M)^2`
-    を具体値で計算すること（REQ-39・PR #222 レビュー指摘）。`N` を含む
+    を具体値で計算すること（REQ-39）。`N` を含む
     計算式であることを N=1・N=2 の 2 通りで確認する（推論ランタイム側が
     実測の `N`・`T` をそのまま渡せる形にするため。`limits.py::
     MAX_AR_EXPORT_ATTENTION_ELEMENTS` docstring 参照）。
@@ -415,8 +415,8 @@ def test_ar_export_rejects_attention_elements_over_limit(tmp_path: Path) -> None
     を含まない入力）における構造上の上限（学習時の `max_bytes`）まで
     広げたときの推論 1 件（N=1）あたりの decoder attention 要素数
     （`K x heads x layers x (T+1+M)^2`）が上限を超える場合、グラフ構築前に
-    拒否すること（REQ-39・PR #222 レビュー指摘。ONNX 推論時の動的入力 N・T
-    に資源上限が無いという P0 指摘への対応。詰め物を多く含む長い入力・
+    拒否すること（REQ-39。ONNX 推論時の動的入力 N・T
+    に資源上限が無いことへの対策。詰め物を多く含む長い入力・
     N>1 の上限は本検査では検査できない。`limits.py::
     MAX_AR_EXPORT_ATTENTION_ELEMENTS` docstring 参照）。
 

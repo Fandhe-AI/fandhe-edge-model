@@ -1,74 +1,29 @@
 """sandbox 下の実行中に採取した `log stream` の拒否ログを集計し、通信拒否が 0 件かを判定する。
 
-REQ-38・TASK-38.1-2・#163。手法の出典は PoC-16（`log stream` を実行前に開始し実行後に止める
-ライブ監視）。PoC-16 では拒否行を人が目視で分類したが、ここでは `eventMessage` の
-**操作トークン**（`network*` で始まる操作）で機械的に判定する。部分文字列 `network` で
-拾うと `networkserviceproxy`（操作は `system-info`）や `networkextension` を含むパスへの
-`file-read*` を誤検出するため。
+REQ-38・TASK-38.1-2。手法の出典は PoC-16（ライブ監視）。拒否行は `eventMessage` の操作トークン
+（`network*` で始まる操作）で判定する（部分文字列 `network` では `file-read*` を誤検出する）。
 
-呼び出し元: `scripts/sandbox-monitor.sh`（監視の終了後に起動する）。人が既存の生ログを
-再集計する場合にも単体で実行できる（その場合は陽性対照の記録が無いため 0 を返さない。下記）。
-製品（CLI・推論経路・配布物）には入らない検証用スクリプトで、標準ライブラリだけを使う（依存の追加なし）。
-`python3 -I` で起動する想定。
-
-入力（すべて引数で明示。環境変数は読まない）:
-  --stream            `log stream --style ndjson` の出力（先頭に非 JSON のヘッダ行が 1 行ある）
-  --run-meta          `sandbox-run.sh` が書く run.meta.json
-  --monitor-started-utc / --monitor-stopped-utc  監視の開始・停止時刻（UTC）
-  --warmup-secs / --tail-secs / --log-override / --stream-overflow / --stream-died  監視の条件の記録
-  --positive-control-meta  陽性対照（sandbox 下の curl）の記録 positive_control.meta.json（任意）
-
-出力: stdout に JSON 1 行（REQ-33。固定の文字列と件数だけ。利用者の値は出さない）、
-`--report-out` に詳細レポート。終了コードは 7 種（0・10・11・12・20・64・70。REQ-21）。
-
-帰属（本ツール起因か）の根拠: 第一の根拠は PID。拒否行
-`Sandbox: <プロセス名>(<pid>) deny(...)`（同じ構造の `System Policy:` 形式も同様に扱う。
-Issue #331）の
-PID が `run.meta.json` の `process_pids`（`sandbox-run.sh` が工程のプロセスグループから
-0.1 秒間隔で採取した PID。sandbox の内側で本ツールが起動したプロセスの集合）に含まれれば tool。
-プロセス名は根拠にしない（Python の版・実行ファイル名は環境で変わり、固定の許可リストでは
-取りこぼす）。名前は出力する固定語彙（`process` ラベル）への正規化にだけ使い、
-`TOOL_NAME_RE`（`python3` と任意の `.N`・sh 等）に合えばその名前、他は `other` とする。
-PID が採取できなかった短命プロセスの拒否は帰属不明（unattributed）で pending(12)
-（過大に本ツール起因と断定しない側）。既知の限界: 採取後に PID が再利用され同じ窓内で無関係な
-プロセスが同じ PID を得た場合は tool と誤帰属しうる（窓は 1 回の実行に限る）。
-出力へ出すのは判定結果（`attribution`）と固定語彙だけで、生のプロセス名は出さない。
-実ログの形式: 上の形式は PoC-16 で観測した macOS の `log stream` の出力に基づく。本リポの
-fixture は合成データで、実機の出力そのものではない（証拠種別: テストハーネス）。
-
-件数の意味: `network_deny_events` 等の通信拒否件数は**拒否の発生回数**。元の 1 行は 1 回、
-`N duplicate reports for` の要約行は、同一イベント（`event_key`）の元の行が先にあれば N 回、
-無ければ 1+N 回。`duplicate_reports` は重複分だけの合計（内訳）。
-`deny_events`・`parsed_events` はイベント行数。
-
-生文字列の非保存（P0）: 拒否ログの対象（通信先・パス）・許可リスト外のプロセス名・形式外の行の
-本文は、レポート・stdout・例外メッセージのどこにも書かない。レポートに載せるのは件数・固定語彙
-（許可リストで正規化したプロセス名 `other`・`network*` の操作トークン）・PID・実行ごとの salt
-付きダイジェスト（`target_digest`。salt は保存しない）に限る。
-
-資源: ログは 1 行ずつ読み（一括読み込みしない）、保持するレコードは MAX_RECORDS 件まで
-（超過分は件数だけ数え、レポートの `network_denials_truncated` を true にする。REQ-39）。
-
-判定（優先順は `decide()` が唯一の定義。判定不能 70 > run の 70 > 10 > 12 > run のその他 > 0）:
-  - 監視が無効・読めない行・時刻の不整合 -> undeterminable(70)（fail-closed）
-  - 本ツール起因（PID 照合済み）の通信拒否あり -> judged_fail(10)
-  - 帰属不明の通信拒否あり -> pending(12。人が確認する)
-  - 全プロセスで通信拒否 0 件 -> zero_network_denials。run の終了コードを伝搬する
-
-陽性対照（REQ-38・TASK-38.2・#164。検出手段が機能することの確認）: 監視窓の中で
-`sandbox-monitor.sh` が sandbox 下の curl に意図的な通信をさせる。その PID
-（`--positive-control-meta` の `pid`）の `network*` 拒否は
-`positive_control_network_deny_events` として数え、tool・unattributed の件数と判定からは外す
-（外さないと正常な実行がすべて pending になる）。
-`positive_control` の値: `detected`（1 件以上）・`not_detected`（0 件。検出手段が機能していない
-ため判定不能 70）・`not_evaluated`（記録はあるが判定前に打ち切られた）・`not_run`（記録なし）。
-次のいずれも判定不能 70: curl の終了コードが 0（遮断が効いていない）・陽性対照の PID が
-`process_pids` に含まれる（PID 再利用で帰属が曖昧）・時刻の順序違反
-（監視開始 <= 対照開始 <= 対照終了 <= run 開始 <= run 終了 <= 監視停止）。
-陽性対照とみなすのは PID が一致し、かつイベントの時刻が対照の実行区間（前 2 秒・後 5 秒の余裕
-つき）に入るものだけ。区間外の同じ PID（PID 再利用）は tool・unattributed として数える。
-陽性対照なし（`not_run`）の「0 件」は「監視が壊れていて何も拾えていない」場合と区別できず証拠に
-ならないため、終了コード 0 を返さず pending(12) にする。
+- 呼び出し元: `scripts/sandbox-monitor.sh`。標準ライブラリだけの検証用（`python3 -I` で起動）。
+- 入力（すべて引数。環境変数は読まない）: `--stream`（`log stream --style ndjson` の出力。先頭に非
+  JSON のヘッダ 1 行）・`--run-meta`・`--monitor-started-utc` / `--monitor-stopped-utc`・監視条件
+  （`--warmup-secs` `--tail-secs` `--log-override` 等）・`--positive-control-meta`（任意）。
+  形式は PoC-16 で観測した実ログに基づく。fixture は合成データで実機の出力ではない
+  （証拠種別: テストハーネス）。
+- 出力: stdout に JSON 1 行（REQ-33。固定の文字列と件数だけ）、`--report-out` に詳細レポート。
+  終了コードは 7 種（REQ-21）。
+- 非保存（P0）: 拒否ログの対象（通信先・パス）・許可リスト外のプロセス名・形式外の行の本文は、
+  レポート・stdout・例外メッセージのどこにも書かない。載せるのは件数・固定語彙・PID・実行ごとの
+  salt 付きダイジェスト（`target_digest`。salt は保存しない）だけ。
+- 資源（REQ-39）: ログは 1 行ずつ読み、レコードは MAX_RECORDS 件まで保持する（超過は
+  `network_denials_truncated`）。
+- 帰属: 拒否行の PID が run.meta.json の `process_pids` にあれば tool。採取できなかった
+  短命プロセスは unattributed。PID 再利用で誤帰属しうる。
+- 判定（優先順は `decide()` に集約）: 監視の無効・読めない行・時刻の不整合は undeterminable(70)、
+  tool 起因は judged_fail(10)、unattributed は pending(12)、0 件は zero_network_denials。
+- 陽性対照（REQ-38・TASK-38.2）: 監視窓の中で sandbox 下の curl に意図的な通信をさせ、その PID の
+  拒否は `positive_control_network_deny_events` に数えて tool・unattributed から外す。次は 70:
+  検出できない・curl の終了コード 0・時刻の順序違反・対照の PID が process_pids に含まれる
+  （PID 再利用で帰属が曖昧）。対照なしの「0 件」は証拠にならないため pending(12)。
 """
 
 from __future__ import annotations

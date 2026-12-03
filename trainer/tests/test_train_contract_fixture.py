@@ -380,8 +380,7 @@ def test_req41_build_artifact_rejects_unknown_extra_field() -> None:
 
 
 def test_req19_result_ok_config_matches_c3_default_merged_with_request_full() -> None:
-    """REQ-19・REQ-21・REQ-39（codex 指摘 PR #220 P1「成果物の追加 config 値を
-    検証せず成功扱いにしている」）: `result_ok.json` の `artifact.config`
+    """REQ-19・REQ-21・REQ-39: `result_ok.json` の `artifact.config`
     は `kinds/c3.py::train` が実際に返す実効 config
     （`{**DEFAULT_CONFIG, **request.config}`）と一致すること。
 
@@ -398,8 +397,7 @@ def test_req19_result_ok_config_matches_c3_default_merged_with_request_full() ->
 
 
 def test_req21_result_ok_candidate_label_matches_request_full_kind() -> None:
-    """REQ-21・REQ-39（codex 指摘 PR #220「成果物の candidate_label が依頼と
-    異なっても成功扱いになる」）: `cli.py::run_worker_train` は
+    """REQ-21・REQ-39: `cli.py::run_worker_train` は
     `candidate_label=request.kind` を記録するため、`result_ok.json` の
     `artifact.candidate_label` は `request_full.json` の `kind` と一致する
     こと（Rust 側 `TrainOutcome::from_worker_stdout` の一致検査が想定する
@@ -432,7 +430,7 @@ def test_req21_missing_request_file_matches_result_error_fixture(
 
 @pytest.mark.parametrize("case", _RESULT_CAP_CASES["cases"], ids=lambda c: c["name"])
 def test_req39_result_cap_cases_match_bound_function(case: dict[str, Any]) -> None:
-    """P1（issue #84 PR #238 レビュー）: リクエストごとの結果上限の計算が、独立に
+    """REQ-39: リクエストごとの結果上限の計算が、独立に
     計算した共有 fixture `result_cap_cases.json` と一致する（Rust 側
     `validation_result_bytes_bound` と同じ fixture で照合する）。
     """

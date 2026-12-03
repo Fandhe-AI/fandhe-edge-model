@@ -29,7 +29,6 @@ _MAX_FIXTURE_BYTES = 1024 * 1024
 # 本ファイル（trainer/tests/test_encoding.py）からリポジトリ直下までの階層:
 # parents[0]=trainer/tests, parents[1]=trainer, parents[2]=リポジトリ直下。
 # `parents[N]` は配置が変わると静かに壊れるため、由来を明記した名前へ切り出す
-# （PR #14 レビューで `_FIXTURE_PATH` の参照先が疑われた経緯があるため）。
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _FIXTURE_PATH = _REPO_ROOT / "fixtures" / "preprocess" / "byte_encoding_vectors.json"
 
@@ -72,8 +71,8 @@ def test_unicode_version_matches_rust_contract() -> None:
     """Rust 側（crates/data の unicode-normalization）と Unicode 版を揃える契約（REQ-16）。
 
     `crates/data/src/normalize.rs` の既定正規化規則は `unicode-normalization
-    =0.1.22`（`UNICODE_VERSION == (15, 0, 0)`）を使う（PR #188 Codex レビュー
-    P1 指摘を受け、Unicode 17.0 準拠の 0.1.25 から版を揃え直した）。本テストは
+    =0.1.22`（`UNICODE_VERSION == (15, 0, 0)`）を使う（Unicode 17.0 準拠の 0.1.25 ではなく、
+    Python の `unicodedata` に版を揃える）。本テストは
     学習ワーカー実行環境の `unicodedata` が同じ Unicode 15.0.0 であることを
     固定し、Rust 側（`crates/data/src/normalize.rs::
     req16_unicode_normalization_version_matches_python_ucd_15_0_0`・

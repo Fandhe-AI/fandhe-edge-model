@@ -65,7 +65,7 @@ def test_ar_dense_input_longer_than_max_bytes_matches_truncated_input(tmp_path: 
 def test_ar_padded_input_longer_than_max_bytes_matches_truncated_input(tmp_path: Path) -> None:
     """PAD（値 0）を含む T > max_bytes の入力（バッチ内の他の行が長いために
     詰め物される想定）でも、先頭 max_bytes 列へ切り詰めた入力と同じ出力を
-    返す（REQ-28・REQ-39・Codex 再レビュー指摘の PAD ケース）。
+    返す（REQ-28・REQ-39。PAD ケース）。
     """
     kind = AutoregressiveKind()
     req = make_request(tmp_path, kind="autoregressive", config=TINY_AR_CONFIG, max_bytes=8)

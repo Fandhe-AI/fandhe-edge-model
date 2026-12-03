@@ -1,32 +1,22 @@
 """Qwen2 系 `tokenizer.json`（byte-level BPE）の標準ライブラリのみの実装。
 
-REQ-41・TASK-41.1-5・#390。PoC-26（Playwright MCP のツール選択）の学習スクリプトが、
-ローカルに置いた Qwen2.5-0.5B-Instruct の `tokenizer.json` を読んで、文字列と token id を
-相互変換するために使う。通信・`transformers`・`tokenizers` に依存しない（REQ-38）。
-Phase 3 の Rust 実装の参照実装・ゴールデンベクタの生成元も兼ねる。
-
-処理: NFC 正規化（normalizer が NFC のときだけ。null・キー無しなら行わない）
--> 前処理の正規表現で Isolated 分割 -> 各 piece を UTF-8 バイト列の
-GPT-2 風文字表（`bytes_to_unicode`）へ写す -> merges の順位で BPE（`ignore_merges=false`）。
+REQ-41・TASK-41.1-5。PoC-26 の学習スクリプトが、ローカルの Qwen2.5-0.5B-Instruct の
+`tokenizer.json` で文字列と token id を相互変換するために使う。通信・`transformers`・`tokenizers` に
+依存しない（REQ-38）。Phase 3 の Rust 実装の参照実装・ゴールデンベクタの生成元も兼ねる。
 
 HF `tokenizers` との既知の差:
+- 特殊トークン文字列・非 special の added_tokens を本文で照合しない: `encode()` は `<|im_start|>`
+  等を通常の文字として分割し、特殊トークンは `build_chat_ids` が id で挿入する（入力本文による
+  プロンプト注入を塞ぐ。REQ-39）。
+- `\\p{L}`・`\\p{N}` は Python の `unicodedata`（3.12 は Unicode 15.0）に依存し、HF と Unicode 版が
+  異なる文字では分割が食い違いうる。空白は Unicode White_Space の明示集合を使う（Python の `\\s` は
+  U+001C〜001F を含む）。`(?i:...)` の畳み込みも Oniguruma と異なりうる。
+- `decode()` は special トークンを除去しない（HF 既定の skip_special_tokens=True と異なる）。merges
+  の重複は拒否する。
 
-- **特殊トークン文字列を本文で照合しない**: `encode()` は `<|im_start|>` 等を通常の文字
-  として分割する。特殊トークンは `build_chat_ids` が id で挿入する。入力本文による
-  プロンプト注入を塞ぐため（REQ-39）。
-- `\\p{L}`・`\\p{N}` は Python の `unicodedata`（Python 3.12 は Unicode 15.0）のカテゴリに
-  依存する。HF（Rust の Oniguruma 相当）の Unicode 版と異なる文字では分割が食い違いうる。
-- 空白は Unicode White_Space の明示集合を使う（Python の `\\s` は U+001C〜001F を含み、
-  HF と異なるため）。
-- 非 special の added_tokens も本文では照合しない（注入防止のための意図的な差）。
-- `decode()` は special トークンを除去しない（HF 既定の skip_special_tokens=True と異なる）。
-- 前処理の `(?i:...)` の大文字小文字畳み込みは Python と Oniguruma で異なりうる
-  （U+017F ſ・U+212A Kelvin 記号など）。
-- merges の重複は拒否する（HF は後勝ちの可能性があり、挙動を推測しないため。fail-closed）。
-
-読み込みはガード層を通らない。信頼できるローカルパスだけを渡す前提の PoC ツールである。
-それでも `tokenizer.json` は fstat で通常ファイルと確認し、サイズ（16 MiB 上限）を超えて
-読まず、構造を検証して不正なら `ValueError`（メッセージに入力値を載せない）にする（REQ-39）。
+信頼できるローカルパスだけを渡す前提（ガード層を通らない）。`tokenizer.json` は fstat で
+通常ファイルと確認し、16 MiB 上限を超えて読まず、不正な構造は `ValueError`（入力値は載せない）にする
+（REQ-39）。
 """
 
 from __future__ import annotations

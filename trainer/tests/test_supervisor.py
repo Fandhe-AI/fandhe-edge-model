@@ -95,12 +95,11 @@ def test_monitor_child_returns_none_on_normal_completion() -> None:
 def test_monitor_child_fails_closed_when_status_race_with_exit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """issue #178 PR #233 レビュー再々指摘 P0: `_current_child_status` が
-    `None` を返す場合（`wait` のタイムアウト直後に子が正常終了し `ps` が
-    PID を見つけられない競合を含む）は、正常終了かどうかを安全に区別する
+    """`_current_child_status` が `None` を返す場合（`wait` のタイムアウト直後に子が
+    正常終了し `ps` が PID を見つけられない競合を含む）は、正常終了かどうかを安全に区別する
     手段が無いため、常に `monitor_failed` として fail-closed に扱う
-    （以前は `proc.poll()` で確認して通常終了として扱っていたが、これは
-    `killpg` を経由しない回収経路になっていたため廃止した）。
+    （`proc.poll()` による正常終了扱いは `killpg` を経由しない回収経路に
+    なるため使わない）。
 
     `_current_child_status` が「子がゾンビになるまで（＝回収せずに）待って
     から None を返す」ように差し替え、競合を決定的に再現する。**回収
@@ -140,9 +139,8 @@ def test_monitor_child_fails_closed_when_status_race_with_exit(
 def test_monitor_child_treats_late_zombie_detection_as_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """issue #178 PR #233 レビュー再々々指摘 P1: `ps` でゾンビ（終了済み）と
-    分かっても、それだけで「締め切り内に終了した」ことにはならない。`ps`
-    のポーリング間隔・`_current_child_status` 自体の所要時間により、実際
+    """`ps` でゾンビ（終了済み）と分かっても、それだけで「締め切り内に終了した」ことには
+    ならない。`ps` のポーリング間隔・`_current_child_status` 自体の所要時間により、実際
     には壁時計の締め切りを過ぎてから初めてゾンビだと気づく場合がある。
     この場合、`_classify_self_exit`（正常終了・`RLIMIT_CPU` 自己終了の
     判定）を呼ばずに `"time"` として扱わなければならない（呼び出し元
@@ -190,8 +188,7 @@ def test_monitor_child_treats_late_zombie_detection_as_timeout(
 def test_run_supervised_train_does_not_finalize_artifact_on_late_zombie_detection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """issue #178 PR #233 レビュー再々々指摘 P1 への end-to-end 回帰:
-    実際の `_worker`（`c3`・`TINY_CONFIG`）を締め切り内に正常終了させつつ、
+    """end-to-end 回帰: 実際の `_worker`（`c3`・`TINY_CONFIG`）を締め切り内に正常終了させつつ、
     `monitor_child` がそのゾンビ状態に気づくタイミングだけを締め切り超過後
     にずらし、成果物（`out_dir`）が確定されず `limit_exceeded`（exit 20）に
     なることを確認する（`test_monitor_child_treats_late_zombie_detection_as_
@@ -335,12 +332,12 @@ def test_monitor_child_maps_rlimit_cpu_self_kill_to_limit_exceeded() -> None:
 
 # --------------------------------------------------------------------------
 # `_terminate_worker`: `_worker` のプロセスグループ全体を終了させること
-# （REQ-39。issue #178 PR #233 レビュー）
+# （REQ-39）
 # --------------------------------------------------------------------------
 
 
 def test_terminate_worker_kills_grandchild_too(tmp_path: Path) -> None:
-    """REQ-39・issue #178 PR #233 レビュー: 内部タイムアウト時に `_worker` 役
+    """REQ-39: 内部タイムアウト時に `_worker` 役
     （`monitor_child` に渡す `proc`）だけでなく、その子（孫プロセス）も
     一括して終了すること（`_worker` を `start_new_session=True` で別
     グループへ切り離し、`os.killpg` でグループごと終了させる）。
@@ -408,10 +405,9 @@ def _process_alive(pid: int) -> bool:
 
 
 def test_monitor_child_kills_grandchild_after_worker_exits_normally(tmp_path: Path) -> None:
-    """REQ-39・issue #178 PR #233 レビュー再指摘 P0「worker が先に終了すると、
-    子孫プロセスが残る」への回帰テスト: `_worker` 役が孫プロセスを起動した
-    直後に自分自身はすぐ正常終了しても（孫を明示的に `wait()` しない）、
-    `monitor_child` が戻った後には孫プロセスも消えていること。
+    """REQ-39: worker が先に終了しても子孫プロセスが残らないこと。
+    `_worker` 役が孫プロセスを起動した直後に自分自身はすぐ正常終了しても
+    （孫を明示的に `wait()` しない）、`monitor_child` が戻った後には孫プロセスも消えていること。
 
     孫は supervisor（本テストプロセス）の子ではなく `_worker` 役の子である
     ため、本テストプロセスからは回収されずゾンビ判定の問題は起きない
@@ -471,9 +467,8 @@ def test_monitor_child_kills_grandchild_after_worker_exits_normally(tmp_path: Pa
 def test_monitor_child_kills_grandchild_when_status_always_unknown(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """issue #178 PR #233 レビュー再々指摘 P0 への回帰テスト: `_current_child_status`
-    が常に `None`（`ps` の恒常的な失敗を模す）を返す場合でも、`monitor_child` は
-    `proc.poll()` で正常終了を装って回収するのではなく、必ず `killpg` してから
+    """`_current_child_status` が常に `None`（`ps` の恒常的な失敗を模す）を返す場合でも、
+    `monitor_child` は `proc.poll()` で正常終了を装って回収するのではなく、必ず `killpg` してから
     `monitor_failed` を返し、`_worker` 役が残した孫プロセスも終了させること。
     """
     heartbeat = tmp_path / "grandchild-heartbeat.txt"
@@ -514,8 +509,7 @@ def test_monitor_child_kills_grandchild_when_status_always_unknown(
             grace_seconds=0.0,
         )
         # `ps` が常に失敗する以上、正常終了として扱ってはならない
-        # （`proc.poll()` を代替の確認手段に使っていた旧実装は、これを
-        # 「正常終了」として誤って返していた）。
+        # （`proc.poll()` を代替の確認手段に使う実装は、これを「正常終了」と誤って返す）。
         assert reason == "monitor_failed"
 
         deadline = time_mod.monotonic() + 5.0
@@ -529,13 +523,12 @@ def test_monitor_child_kills_grandchild_when_status_always_unknown(
 
 
 # --------------------------------------------------------------------------
-# lifeline（issue #178 PR #233 レビュー: Rust 側でのプロセスグループ管理から
-# worker 自身が親の死を検知する方式への全面移行）
+# lifeline（worker 自身が lifeline パイプの EOF で親の死を検知する方式）
 # --------------------------------------------------------------------------
 
 
 def test_lifeline_write_end_not_passed_to_worker() -> None:
-    """REQ-39・issue #178 PR #233 レビュー: lifeline パイプの書き込み端は
+    """REQ-39: lifeline パイプの書き込み端は
     `_worker` へ渡さない（`_spawn_worker_and_finalize` の `pass_fds` には
     読み取り端だけを含める）こと。`_worker` 役の子プロセスが書き込み端の
     fd 番号へ書き込もうとすると `OSError`（対象の fd が存在しない）に
@@ -566,7 +559,7 @@ def test_lifeline_write_end_not_passed_to_worker() -> None:
 
 
 def test_lifeline_worker_and_grandchild_die_when_supervisor_is_killed(tmp_path: Path) -> None:
-    """REQ-39・issue #178 PR #233 レビュー: supervisor 役を `SIGKILL` すると、
+    """REQ-39: supervisor 役を `SIGKILL` すると、
     lifeline により worker 役・孫プロセスが有界時間内に消滅すること。
 
     supervisor がどのような形で終了しても（正常終了・内部タイムアウトに
@@ -737,7 +730,7 @@ def test_worker_argv_uses_isolated_mode_and_launch_script() -> None:
     """`supervisor.worker_argv`（Issue #12）が組み立てる argv が、`sys.executable`・
     `-I`（隔離モード）・実在する `trainer/launch.py` の絶対パス・
     `["_worker", "--out-fd", "<n>", "--lifeline-fd", "<n>"]` から成ることを
-    具体値で確認する（`--lifeline-fd`: issue #178 PR #233 レビュー）。
+    具体値で確認する。
     """
     argv = supervisor.worker_argv(7, 8)
     assert argv[0] == sys.executable
@@ -759,9 +752,8 @@ def test_run_supervised_train_rejects_invalid_request_without_spawning_worker(
 
 
 # --------------------------------------------------------------------------
-# P1: 検証済みリクエストを固定した内容として子プロセスへ渡す（Codex レビュー
-# 指摘）。予約後にリクエストファイルが書き換えられても、子プロセスは
-# 書き換え前の（検証済みの）内容で動くこと。
+# 検証済みリクエストを固定した内容として子プロセスへ渡す。予約後にリクエスト
+# ファイルが書き換えられても、子プロセスは書き換え前の（検証済みの）内容で動くこと。
 # --------------------------------------------------------------------------
 
 
@@ -816,11 +808,10 @@ def test_run_supervised_train_ignores_request_file_rewrite_after_reservation(
         reservation = real_prepare_out_dir(entry)
         # 予約成功の直後、検証済みリクエストの確定前に、ファイル側の内容だけを
         # 別の out_dir（out2）・存在しない train_path を指すよう書き換える
-        # （別プロセスによる改変を模す）。旧実装（`_worker` がファイルパスを
-        # 再読込していた実装）であれば、この書き換え後の内容（存在しない
-        # train_path）を読んでしまい invalid_path で exit 64 になっていた。
-        # 本実装（検証済みのバイト列を固定して渡す）であれば、書き換え前の
-        # 内容のまま学習が成功し exit 0 になる。この違いが本テストの識別力。
+        # （別プロセスによる改変を模す）。`_worker` がファイルパスを再読込する実装なら、
+        # この書き換え後の内容（存在しない train_path）を読んで invalid_path で exit 64 になる。
+        # 検証済みのバイト列を固定して渡す本実装なら、書き換え前の内容のまま学習が成功し
+        # exit 0 になる。この違いが本テストの識別力。
         rewritten = dict(request, out_dir="out2", train_path="nonexistent-train.jsonl")
         request_path.write_text(json.dumps(rewritten), encoding="utf-8")
         return reservation
@@ -885,8 +876,7 @@ def test_spawn_worker_and_finalize_cleans_up_reservation_when_tempfile_creation_
 def test_spawn_worker_and_finalize_cleans_up_reservation_when_pipe_creation_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """issue #178 PR #233 レビュー再々指摘 P1: lifeline パイプ作成
-    （`os.pipe()`）が（fd 数の上限超過等で）`OSError` を送出した場合でも、
+    """lifeline パイプ作成（`os.pipe()`）が（fd 数の上限超過等で）`OSError` を送出した場合でも、
     既に確保済みの予約（`out_dir`・作業用一時ディレクトリ）が残置されず
     解放されること。`os.pipe` を差し替えて決定的に再現する
     （証拠種別: テストハーネス）。
@@ -1248,7 +1238,7 @@ def test_req34_cancel_after_reservation_before_spawn_releases_reservation(
 def test_req34_cancel_arriving_during_finalize_is_serialized_with_commit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """REQ-34（#145 PR #286 レビュー P1）: キャンセル確認〜rename の間に届いた
+    """REQ-34: キャンセル確認〜rename の間に届いた
     要求は rename の完了まで待たされ、確定が先に成立して成功を報告する
     （公開されている ⇔ 成功報告。キャンセル済みなのに公開して成功、を作らない）。"""
     request_path, out_dir, _ = _coop_setup(tmp_path, monkeypatch, "ok")
@@ -1283,7 +1273,7 @@ def test_req34_cancel_arriving_during_finalize_is_serialized_with_commit(
 
 
 def test_req34_drain_stdout_closes_pipe_itself_and_cancel_does_not_hang() -> None:
-    """REQ-34（#145 PR #286 レビュー P1）: reader が自身でパイプを閉じる。
+    """REQ-34: reader が自身でパイプを閉じる。
     子孫が書き込み端を保持していても、他スレッドから `close()` を呼ばない
     ため協調キャンセル後の終了が停止しない。"""
     proc = subprocess.Popen(
@@ -1450,7 +1440,7 @@ def test_req39_status_timeout_is_bounded_by_remaining_deadline(
 def test_req34_run_ps_maps_kill_race_to_unknown_and_reaps(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """REQ-34 回帰（codex P1）: タイムアウト直後に `ps` が終了して
+    """REQ-34: タイムアウト直後に `ps` が終了して
     `kill()` が `ProcessLookupError` を出しても、例外を出さず `None`（不明）を
     返し、`ps` を回収してパイプを閉じる。"""
     made: list[subprocess.Popen] = []
@@ -1485,7 +1475,7 @@ def test_req34_run_ps_maps_kill_race_to_unknown_and_reaps(
 def test_req34_run_ps_maps_communicate_errors_to_unknown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """REQ-39 回帰（Bugbot）: `communicate` が `OSError`／`ValueError` を出しても
+    """REQ-39: `communicate` が `OSError`／`ValueError` を出しても
     例外を外へ出さず `None`（不明）にする。"""
     real_popen = subprocess.Popen
     for exc in (OSError("boom"), ValueError("closed pipe")):
@@ -1540,7 +1530,7 @@ def _wrap_popen_ps_fails():  # type: ignore[no-untyped-def]
 def test_req39_deadline_expiry_with_unknown_status_is_time_not_monitor_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """REQ-39 回帰（Bugbot）: 状態確認が締め切り切れで `None` になった場合は
+    """REQ-39: 状態確認が締め切り切れで `None` になった場合は
     `monitor_failed` ではなく `"time"`（`limit_exceeded`）。締め切りはキャンセル
     より優先する（`classify_cancel_outcome` と同じ）。"""
     proc = _spawn("import time; time.sleep(60)")

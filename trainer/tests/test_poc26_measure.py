@@ -300,7 +300,7 @@ def test_record_write_failure_is_runtime_error(
 
 
 def test_killpg_lookup_error_keeps_original_exception(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Bugbot: 子が既に終了して killpg が ProcessLookupError でも元の超過を MeasureError で返す。"""
+    """子が既に終了して killpg が ProcessLookupError でも元の超過を MeasureError で返す。"""
     real = os.killpg
 
     def gone(pid: int, sig: int) -> None:
@@ -315,7 +315,7 @@ def test_killpg_lookup_error_keeps_original_exception(monkeypatch: pytest.Monkey
 def test_keyboard_interrupt_stops_remaining_conditions_but_keeps_record(
     env: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Bugbot: 中断は残りの条件を実行せず、成功済みの記録を残して KeyboardInterrupt を再送出。"""
+    """中断は残りの条件を実行せず、成功済みの記録を残して KeyboardInterrupt を再送出。"""
     real = measure.run_child
     calls: list[int] = []
 
@@ -337,7 +337,7 @@ def test_keyboard_interrupt_stops_remaining_conditions_but_keeps_record(
 
 
 def test_sigterm_kills_child_group_and_restores_handlers() -> None:
-    """codex P1: SIGTERM で子グループを止めて _Terminated を出し、ハンドラを元に戻す。"""
+    """SIGTERM で子グループを止めて _Terminated を出し、ハンドラを元に戻す。"""
     before = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGHUP))
     pids: list[int] = []
     real = subprocess.Popen
@@ -367,7 +367,7 @@ def test_sigterm_kills_child_group_and_restores_handlers() -> None:
 def test_sigterm_stops_remaining_conditions_and_keeps_record(
     env: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """codex P1: 2 条件目の最中の SIGTERM は 143 で終え、成功済み（cpu_bf16）の記録を残す。"""
+    """2 条件目の最中の SIGTERM は 143 で終え、成功済み（cpu_bf16）の記録を残す。"""
     real = measure.run_child
     calls: list[int] = []
 
@@ -391,7 +391,7 @@ def test_sigterm_stops_remaining_conditions_and_keeps_record(
 def test_timeout_seconds_is_range_checked_before_anything_runs(
     env: dict, tmp_path: Path, value: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """codex P1: --timeout-seconds は 1..86400 のみ。範囲外は 64 で、out-dir も作らない。"""
+    """--timeout-seconds は 1..86400 のみ。範囲外は 64 で、out-dir も作らない。"""
     out = tmp_path / "rec"
     argv = _argv(env, out, "--timeout-seconds", value)
     assert measure.main(argv, time_cmd=["/nonexistent"]) == 64
@@ -403,7 +403,7 @@ def test_timeout_seconds_is_range_checked_before_anything_runs(
 
 
 def test_module_entry_works_like_the_procedure() -> None:
-    """codex P1: 手順書と同じ起動（-m・cwd=trainer・PYTHONPATH 無し）で --help が 0 終了する。"""
+    """手順書と同じ起動（-m・cwd=trainer・PYTHONPATH 無し）で --help が 0 終了する。"""
     env_ = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     r = subprocess.run(
         [sys.executable, "-m", "tools.poc26.measure", "--help"],
@@ -433,7 +433,7 @@ def test_forwarded_numbers_are_range_checked_before_anything_runs(
     value: str,
     message: str,
 ) -> None:
-    """codex P1: predict へ転送する数値は measure で 64（子の起動・out-dir 作成より前）。"""
+    """predict へ転送する数値は measure で 64（子の起動・out-dir 作成より前）。"""
     out = tmp_path / "rec"
     argv = _argv(env, out, flag, value)
     # `_argv` が既定の --warmup / --max-seq-length を先に入れるため、後勝ちで上書きされる
@@ -445,7 +445,7 @@ def test_forwarded_numbers_are_range_checked_before_anything_runs(
 
 
 def test_hashes_are_copied_with_allowlist_and_validated() -> None:
-    """codex P2: モデル・アダプタ・定義の sha256 を固定キーだけ転記し、不正な値は拒否する。"""
+    """モデル・アダプタ・定義の sha256 を固定キーだけ転記し、不正な値は拒否する。"""
     tl = {"max_rss_bytes": 1, "peak_memory_footprint_bytes": None}
     run = _run_json(0.1)
     run["unrelated_path"] = "/secret/path"
@@ -462,7 +462,7 @@ def test_hashes_are_copied_with_allowlist_and_validated() -> None:
 
 
 def test_hash_consistency_flags_mismatch() -> None:
-    """codex P2: 条件間でアダプタの sha256 が違えば不一致として明示（error 条件は比較しない）。"""
+    """条件間でアダプタの sha256 が違えば不一致として明示（error 条件は比較しない）。"""
     h = dict.fromkeys(measure.HASH_KEYS, "a" * 64)
     conds = {
         "gpu_bf16": {"status": "ok", "hashes": h},

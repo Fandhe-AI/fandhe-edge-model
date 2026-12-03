@@ -1,25 +1,21 @@
 """PoC-26 学習・採点 CLI の入口（argparse・サブコマンドの配線・終了コード写像）。
 
-REQ-41・TASK-41.1-5・#390。ローカルの Qwen2.5-0.5B-Instruct を LoRA で追加学習し、26 ラベルを
-「選択肢の採点」で選んで評価器が読める `pred.jsonl` を書く PoC 用の使い捨てスクリプト群の入口で、
-本番の学習ワーカー・推論ランタイム・CLI には入らない（REQ-32）。通信しない（REQ-38）。評価ロジック
-（正解率・有意性）は持たない（評価器は TASK-24.1 の 1 つだけ。REQ-24〜27）。事前登録
-`docs/design/poc26-preregistration.md` と追補 `docs/design/poc26-preregistration-addendum-1.md`
-に従う。`python -m tools.poc26.lora_poc` が呼ぶ（`lora_poc.py` は薄い入口）。
-
-サブコマンド: `train`（`train.py`）・`predict`（`predict.py`）・`probe`・`compare-probe`
-（`probe.py`）・`export-onnx`・`verify-onnx`（`export_onnx.py`。ONNX 書き出し可否。#392）。
-共通部品は `common.py`、入出力は `io_records.py`、資産は `assets.py`、採点は
-`score.py`、ファイルを安全に読む処理は `safe_io.py`。
+REQ-41・TASK-41.1-5。ローカルの Qwen2.5-0.5B-Instruct を LoRA で追加学習し、26 ラベルを「選択肢の
+採点」で選んで評価器が読める `pred.jsonl` を書く PoC 用の使い捨てスクリプト群の入口で、本番の
+学習ワーカー・推論ランタイム・CLI には入らない（REQ-32）。通信しない（REQ-38）。評価ロジックは
+持たない（評価器は TASK-24.1 の 1 つだけ。REQ-24〜27）。事前登録は
+`docs/design/poc26-preregistration.md` と追補 `...-addendum-1.md`。`python -m tools.poc26.lora_poc`
+が呼ぶ（`lora_poc.py` は薄い入口）。サブコマンド: `train`・`predict`・`probe`・`compare-probe`・
+`export-onnx`・`verify-onnx`（ONNX 書き出し可否）。
 
 契約:
 
-- 終了コード: 上限超過（専用の `LimitExceededError`）は 20、入力不正・引数エラーは 64、実行時
-  エラーは 70、`compare-probe` の不一致は 10（REQ-21）。エラーは stderr に JSON 1 行
-- `train`・`predict`・`probe` は #387 で記録した sha256（`--model-sha256`・`--config-sha256`・
+- 終了コード: 上限超過（`LimitExceededError`）は 20、入力不正・引数エラーは 64、実行時エラーは 70、
+  `compare-probe` の不一致は 10（REQ-21）。エラーは stderr に JSON 1 行
+- `train`・`predict`・`probe` は記録済みの sha256（`--model-sha256`・`--config-sha256`・
   `--tokenizer-sha256`・`--tokenizer-config-sha256`。64 桁の小文字 16 進）を必須で受け、不一致は 64
-- seed は必須で `random`・`numpy`（グローバルと Generator）・`mlx` へ設定する（REQ-26）。
-  決定的な再現が要る確認は `--device cpu`（evaluation-contract）
+- seed は必須で `random`・`numpy`（グローバルと Generator）・`mlx` へ設定する（REQ-26）。決定的な
+  再現が要る確認は `--device cpu`（evaluation-contract）
 - stderr・エラーメッセージにデータ本文・id を出さない（security.md）
 """
 
@@ -220,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     try:
         # MLX の buffer cache は CPU でほぼ再利用されず 1 ステップ約 3 GiB ずつ増え、
-        # RSS 上限（8 GiB。REQ-39）を数ステップで超える（2026-10-07 実機で計測）。
+        # RSS 上限（8 GiB。REQ-39）を数ステップで超える（実機で計測）。
         # cache を上限つきにして RSS が実際の使用量を表すようにする。計算内容は変わらない。
         prev_cache_limit = mx.set_cache_limit(CACHE_LIMIT_BYTES)
         a = _build_parser().parse_args(argv)

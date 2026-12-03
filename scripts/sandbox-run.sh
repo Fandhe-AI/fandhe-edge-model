@@ -1,84 +1,27 @@
 #!/bin/sh
-# sandbox（通信遮断）下で `fandhe-edge` の 7 工程
-# （register → inspect → train → select → evaluate（選定された候補のみ。REQ-27）→ package → infer）を順に実行し、
-# 学習・推論・評価が通信なしで完走することを確認するスクリプト
-# （REQ-38・TASK-38.1-1・#162。手法の出典は PoC-14・PoC-16 の run_vertical.sh /
-# monitored_vertical.sh）。
-#
-# 呼び出し元: 人が macOS 実機で直接実行する（REQ-38 の実機確認は人の担当）／
-# `scripts/sandbox-monitor.sh`（TASK-38.1-2・#163。このスクリプトを `log stream` で包む）／
-# crates/cli/tests/sandbox_run_script.rs（偽の launcher を使うテストハーネス）。
-# 本スクリプトは拒否ログの監視・0 件の集計をしない（sandbox-monitor.sh と sandbox_deny_report.py の担当）。
-#
-# 使い方:
-#   sandbox-run.sh --definition PATH --project-dir DIR --out-dir DIR
-#                  [--candidates N] [--infer-text TEXT] [--smoke] [--extended]
-#   値を取るオプションは `--key VALUE` と `--key=VALUE` の両方を受け付ける。
-#   --project-dir は存在しないこと、--out-dir は存在しないか空であること
-#   （既存の内容を削除・上書きしない。違反は invalid_input(64)）。
-#
+# sandbox（通信遮断）下で `fandhe-edge` の 7 工程（register → inspect → train → select → evaluate〔評価データがあるとき、選定された候補に凍結した評価データを
+# 1 回だけ適用。REQ-27〕→ package → infer）を順に実行し、通信なしで完走することを確認する（REQ-38・TASK-38.1-1。出典は PoC-14・PoC-16）。
+# 呼び出し元: 人が macOS 実機で直接実行する（REQ-38 の実機確認は人の担当）／`sandbox-monitor.sh`（TASK-38.1-2）／
+#   crates/cli/tests/sandbox_run_script.rs（偽の launcher を使うテストハーネス）。拒否ログの監視・陽性対照は担当外。
+# 使い方: sandbox-run.sh --definition PATH --project-dir DIR --out-dir DIR [--candidates N] [--infer-text TEXT] [--smoke] [--extended]
+#   `--key VALUE` と `--key=VALUE` の両方を受ける。--project-dir は存在しないこと、--out-dir は存在しないか空で、両者が同一・包含関係に
+#   ないこと（物理パスで比較。既存の内容は削除・上書きしない）。違反は invalid_input(64)。
 # 契約:
-#   - `--extended`（任意。#469 の CLI 結線で増えた工程・引数も通信 0 件で完走することの確認用）:
-#     上の 7 工程に続けて、別プロジェクト <project-dir>-extended（存在しないこと。--project-dir と同じ
-#     検証）で register・inspect・`train --all --smoke --budget-seconds 600`・`train --status`・
-#     `train --cancel` を実行し、最後に本プロジェクトの package へ
-#     `infer --version-ledger <project-dir>/version_ledger.json --version-id v1` を実行する。
-#     `train --all` は既存の候補ディレクトリを拒否するため別プロジェクトで行う（実機では実 trainer が要る）。
-#     校正・保留（calibration・abstention）は上の evaluate が出し、--extended のときは評価ありの
-#     evaluate の結果に calibration・abstention がオブジェクトで含まれることも構造検証する
-#     （評価データありかつ smoke なしで使う。`fixtures/sandbox_run_eval`）。版管理台帳は上の package が
-#     `<project-dir>/version_ledger.json` として作る。許容する終了コードは全工程 0（infer は従来どおり
-#     11・12 も可）。--extended なしの挙動・出力は変えない。--smoke との併用は 64、evaluate が
-#     skipped（評価データなし）なら 70 で止める（評価の省略を通さない）
-#   - 各工程を `<launcher> -p '(version 1)(allow default)(deny network*)' <bin> <工程> ...`
-#     で起動する。遮断プロファイルは定数で、弱める経路（オプション・環境変数）を設けない。
-#     train が起動する学習ワーカー（Python）の子プロセスも sandbox を継承する前提で、
-#     根拠は PoC-16 の実測（子プロセスを含めて拒否 0 件・陽性対照で検出を確認）。陽性対照は
-#     sandbox-monitor.sh が監視窓の中で実行する（TASK-38.2・#164。本スクリプトは実行しない）
-#   - launcher は絶対パス /usr/bin/sandbox-exec（PATH で探さない）。テスト専用の上書きは
-#     環境変数 FANDHE_EDGE_SANDBOX_EXEC で、上書き時は stdout と run.meta.json に
-#     sandbox_exec_override:true・evidence_hint:"test_harness" を記録する
-#   - launcher が実行可能な通常ファイルでなければ CLI を起動せず runtime_error(70)
-#     （遮断なしで実行して「sandbox 下で完走」と誤記録しない。fail-closed）
-#   - 工程が 0 以外で終了したらその工程で停止し、以降を起動しない。evaluate が
-#     status:"skipped"（exit 0）を返したら続行しつつ工程の status を skipped と記録する
-#     （評価済みを装わない。REQ-17）
-#   - stdout は集計 JSON を 1 行だけ出す（REQ-33）。JSON には固定値だけを埋め込み、
-#     利用者の値（パス・テキスト）を出さない。工程の記録は工程名・終了コード・時刻・
-#     出力バイト数だけで、argv の値は記録しない（データ本文を残さない。security.md）
-#   - 終了コード: 全工程 0 なら 0。停止時はその工程の終了コード（7 種の値のみ。
-#     契約外は 70）。検証エラーは 64、launcher・バイナリの不在・期限切れ・出力超過は 70（REQ-21）
-#   - 資源上限（REQ-39）: 工程ごとの期限（FANDHE_EDGE_SANDBOX_STEP_TIMEOUT_SECS。
-#     1〜86400 の整数秒、不正値は既定 3600）、stdout 1 MiB・stderr 8 MiB の容量。超過時は
-#     工程のプロセスグループごと KILL して 70。stdin は /dev/null。
-#     プロセス管理の構造は cli-infer-noninteractive.sh（#149）と同じ（共通化は別課題）
-#   - 出力先: <out-dir>/run.meta.json のみ（sandbox 下で実行した時間帯 started_utc/ended_utc
-#     と工程ごとのバイト数を sandbox-monitor.sh へ引き渡す）。工程の stdout・stderr の本文は永続化しない
-#     （推論結果・エラーに学習・評価データの本文が含まれうるため。security.md）。
-#     容量検査のために一時ディレクトリへ受けるが、終了時に必ず削除する
-#   - 終了コード 0 の工程は stdout を python3 の json で構造検証する。空でない単一の JSON オブジェクトで
-#     ないか、トップレベルに code があるのに "ok" でなければ、工程ごとの契約（step が工程名と一致し
-#     status が "ok"。evaluate のみ "skipped" も可。infer は step を持たず status:"ok"・id・predicted_label。
-#     infer の exit 11・12 は判定行の status が out_of_scope・abstain なら完了として扱い、元の終了コードを記録する）
-#     に合わなければ、空出力・不正 JSON・code 不整合を含めて runtime_error(70) で停止する（fail-closed。REQ-21・REQ-33）。exit 0 の工程結果 JSON
-#     （register・inspect・train・evaluate・select・package と infer の判定）は code を持たず
-#     step・status 等のフィールドを持つ契約のため、code の欠如は許容する（cli-infer-noninteractive.sh
-#     と同じ規則。TASK-33.1-2・#136）。evaluate はさらに
-#     トップレベルの status だけを見て skipped を判定する（REQ-17）
-#   - --out-dir は --project-dir と同一・包含関係にないこと（両パスを物理パスへ正規化して比較。
-#     違反は invalid_input(64)。mkdir が未作成の project-dir を先に作る契約違反を防ぐ）
-#
-# 前提条件（通信を伴う準備は sandbox の外で先に済ませる。REQ-38。本スクリプトは
-# cargo build・uv sync を実行しない）: ビルド済みバイナリ
-# （環境変数 FANDHE_EDGE_BIN、無ければ ${CARGO_TARGET_DIR:-<repo>/target}/debug/fandhe-edge）、
-# 同期済みの trainer/.venv、定義ファイルと学習・評価データ。
-#
-# 工程の接続（TASK-33.1-2・#136）: 実バイナリは 7 工程を下位層へ接続済み。データは定義ファイルと
-# 同じディレクトリの固定名 train.jsonl（必須）・evaluation.jsonl（任意）から register が取り込む。
-# 学習ワーカーは環境変数 FANDHE_EDGE_TRAINER_DIR（絶対パス）で指す（未設定なら開発ツリーの trainer/）。
-# 経路の閉じ込め（REQ-39）により、--definition・--project-dir は実行時のカレントディレクトリ配下に
-# 置くこと。package の出力先は <project-dir>/package で確定。評価データがあるときの evaluate は
-# 選定された候補に凍結データを 1 回だけ適用する（#314）。
+#   - 各工程を `<launcher> -p '(version 1)(allow default)(deny network*)' <bin> <工程> ...` で起動する。プロファイルは定数で弱める経路を設けない。
+#     train のワーカー（Python）の子も sandbox を継承する前提（PoC-16 の実測）。launcher は絶対パス /usr/bin/sandbox-exec 固定で、テスト専用の
+#     FANDHE_EDGE_SANDBOX_EXEC は stdout と run.meta.json に sandbox_exec_override:true・evidence_hint:"test_harness" を記録する。
+#     launcher が実行可能な通常ファイルでなければ CLI を起動せず runtime_error(70)（fail-closed）。陽性対照は monitor が行う（TASK-38.2）。
+#   - `--extended`: 7 工程の後、別プロジェクト <project-dir>-extended（存在しないこと）で register・inspect・`train --all --smoke`・
+#     `--status`・`--cancel` を実行し、本プロジェクトの package へ `infer --version-ledger <project-dir>/version_ledger.json --version-id v1`
+#     を実行する。--smoke との併用は 64、evaluate が skipped なら 70。評価ありの evaluate は calibration・abstention がオブジェクトであることも検証する。
+#   - 工程が 0 以外ならそこで停止する。evaluate の status:"skipped"（exit 0）は続行し skipped と記録する（REQ-17）。終了コード（REQ-21）:
+#     全工程 0 なら 0、停止時はその工程の終了コード（7 種のみ。契約外は 70）、検証エラー 64、launcher・バイナリの不在・期限切れ・出力超過 70。
+#   - exit 0 の工程の stdout は単一の JSON オブジェクトで、工程ごとの契約（TASK-33.1-2）に合うこと（step・status。code は欠如可でトップレベルにあれば "ok"。
+#     infer は step を持たず id・predicted_label が要り、11・12 は status が out_of_scope・abstain なら完了）。外れたら 70。stdout は集計 JSON 1 行（REQ-33）で、利用者の値・argv の値は出さず記録しない。
+#   - 資源上限（REQ-39）: 工程ごとの期限 FANDHE_EDGE_SANDBOX_STEP_TIMEOUT_SECS（1〜86400 秒、不正値は既定 3600）、stdout 1 MiB・stderr 8 MiB。
+#     超過はプロセスグループごと KILL して 70。stdin は /dev/null。プロセス管理は cli-infer-noninteractive.sh と同じ構造（共通化は別課題）。出力先は <out-dir>/run.meta.json のみで、工程の本文は永続化しない。
+# 前提: cargo build・uv sync は sandbox の外で先に済ませる（REQ-38）。バイナリは FANDHE_EDGE_BIN（無ければ ${CARGO_TARGET_DIR:-<repo>/target}/debug/
+#   fandhe-edge）、学習ワーカーは FANDHE_EDGE_TRAINER_DIR（絶対パス）。--definition・--project-dir はカレント配下（REQ-39）。package は <project-dir>/package。
 set -eu
 
 # 期限監視のプロセスグループ隔離（set -m）と process substitution のため通常モードの

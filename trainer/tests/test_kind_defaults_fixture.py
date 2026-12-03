@@ -1,6 +1,5 @@
 """`kind` ごとの config 既定値と共有 fixture の一致テスト（REQ-18・REQ-19・
-REQ-19b・REQ-21・REQ-39。codex 指摘 PR #220 P1「成果物の追加 config 値を
-検証せず成功扱いにしている」対応）。
+REQ-19b・REQ-21・REQ-39。成果物の追加 config 値を検証せず成功扱いにしない）。
 
 Rust 側（`crates/train/src/kind_defaults.rs`）は
 `fixtures/train_contract/kind_defaults.json` をビルド時に埋め込み、成果物の
