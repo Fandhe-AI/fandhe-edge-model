@@ -1,110 +1,23 @@
-//! `train` 工程: 候補 1 件を学習ワーカー（子プロセス）で学習する（REQ-18・REQ-19・REQ-27・
-//! REQ-33・REQ-34・REQ-39・TASK-33.1-2・#136）。
+//! `train` 工程: 候補 1 件を学習ワーカー（子プロセス）で学習する（REQ-18・REQ-19・REQ-27・REQ-33・REQ-34・REQ-39・TASK-33.1-2）。
 //!
-//! # 手順
-//!
-//! 1. `split.json`（`inspect` の記録）で分割を再現・検証する（不一致は停止。REQ-17）
-//! 2. `kind` を省略した既定候補（[`resolve_with_explicit_kinds`]。暫定・オーナー確認前。`--kind` で明示した
-//!    追加学習の種類は後ろへ足す。REQ-41・TASK-41.10-1）の
-//!    `--candidate` 番目を選ぶ（範囲外は `invalid_input`）
-//! 3. `candidates/<N>/` に train 分割の `train_input.jsonl`（trainer 形式）・学習リクエスト
-//!    `request.json` を置き、[`run_train`] で子プロセスを起動する（固定 argv・シェル非経由・
-//!    許可リストの環境のみ・壁時計タイムアウトつき。REQ-39）
-//! 4. 結果を `result.json` へ保存する（`select` が再検証つきで読み戻す）
-//!
-//! 開始時（副作用の前）に評価データの凍結ハッシュを確認し、不一致・凍結記録の欠落は `invalid_input` で停止する
-//! （[`super::inspect::ensure_evaluation_frozen`]。REQ-17）。
-//!
-//! 学習ワーカーへ渡す validation は `id` と `input` のみ（正解ラベルは渡さない。REQ-27）。
-//!
-//! # ジョブ記録とやり直し（REQ-34・TASK-34.2・TASK-34.3・#485）
-//!
-//! 学習ジョブは単発・`--all` とも [`TrainJob::run_recorded_in`] で実行し、`candidates/<N>/job/` に
-//! `job.json`（状態）と `job.lock`（生存確認の flock。PID は使わない）を残す。ジョブが失敗で終わった
-//! 単発の `train` は `candidates/<N>/` を片付けずに残し（[`status`] が報告できるように）、ジョブの
-//! 開始前・成功後の失敗では、その呼び出しで作った `candidates/<N>/` だけを保持 fd 起点で片付ける。
-//!
-//! 開始時に `candidates/<N>/` が既にあれば [`discard_failed_candidate`] の規則で扱う: `result.json` あり・
-//! `succeeded`・記録なしは `candidate directory already exists`、`running`・`cancelling` は `job is running`
-//! （いずれも 64）、`failed`・`cancelled`（記録が `running` のまま所有者が消えたものは、状態確認が `failed`＋
-//! `owner_lost` へ書き戻してから）は丸ごと消して新規に学習する（チェックポイントからの再開は提供しない）。
-//! 判定は保持した候補ディレクトリの fd 起点で行い、削除は名前が今も同じ実体を指すことを確かめてから
-//! 保持 fd 起点で行う（symlink は辿らない。差し替えられていれば何も消さず 70）。`train --all` の開始時も
-//! 同じ規則で既存の候補ディレクトリを扱う。
-//!
-//! # 中断時の報告（REQ-21・REQ-33・REQ-34・TASK-34.3・#486）
-//!
-//! ジョブの開始後に終わった失敗（ワーカー失敗・クラッシュ・壁時計超過・キャンセル）は、従来の
-//! `{"code","message"}` に `step`・`candidate`・`job`（ジョブ記録の状態）・`restart`（やり直し案内。
-//! `resumable` は常に `false`）を足した [`TrainInterruptedReport`] で返す（[`TrainError::Interrupted`]）。
-//! 終了コード・`code`・`message` は従来の写像のまま。ジョブ開始前の失敗は従来の 2 キー。`--all` では探索を
-//! 中断した候補の失敗（プロセス失敗・キャンセル）だけがこの形で、探索が続く候補のワーカー失敗は従来どおり。
-//! 再開の口（`--resume` 等）は作らない（チェックポイントからの再開は提供しない。REQ-34）。
-//!
-//! # `--status`（#485）
-//!
-//! [`status`] は記録のある候補のジョブ状態（[`read_job_status_in`] の結果をそのまま）とやり直し案内を
-//! 返す。学習の副作用が無いため凍結の検査はしない。書き込みは `running` の残骸を `failed`＋`owner_lost` へ
-//! 書き戻す `job.json` だけ（MCP では参照系だが、この書き戻しを伴う。REQ-36）。
-//!
-//! # `--cancel` とキャンセル（REQ-34・REQ-39・TASK-34.1・#484）
-//!
-//! [`cancel`] は実行中（`running`・`cancelling`）のジョブの `job/` に空のキャンセル要求
-//! `cancel.request` を保持 fd 起点・`O_EXCL` で作って即座に戻る（非同期。既にあれば `already_cancelling`、
-//! 終端なら `already_finished`）。シグナル・PID は使わない。学習の副作用が無いため凍結の検査はしない。
-//! MCP（REQ-36）では学習と同じく副作用の大きい群に置く（`--status` は参照系）。
-//!
-//! 実行中の `train`（単発・`--all` 共通の [`run_recorded_job`]）は監視スレッドで `cancel.request` の出現を
-//! [`CANCEL_POLL_INTERVAL`] ごとに確かめ、現れたら [`fandhe_edge_train::job::JobHandle::cancel`] でキャンセルを
-//! 立てる。以降は学習ワーカー層の協調キャンセル（stdin の EOF。猶予の後は `SIGKILL`、子孫は supervisor の
-//! `killpg` と lifeline。REQ-39）。キャンセルで終わった単発の `train` は `runtime_error`（70）・
-//! `message:"training cancelled"` の [`TrainInterruptedReport`]（`job.state:"cancelled"`）で、候補ディレクトリは
-//! 残す（次の `train` が「ジョブ記録とやり直し」の規則で消す）。`out_dir` が公開済みの可能性があれば
-//! `CancelOutcomeUnconfirmed`（`failed`・70）。`--all` のキャンセルは探索全体の中断で、全候補ディレクトリを
-//! 片付け、`search_record.json` は書かずに同じ形の 70 を返す。`--all` では実行中に要求を検出した候補が
-//! 壁時計超過・ワーカー失敗・成功のどれで終わっても中断として扱う（壁時計超過で探索が次の候補へ進まない）。
-//! 監視スレッドを起動できなければジョブを始めず 70（`cannot start cancel watcher`）。
-//!
-//! Ctrl-C（`SIGINT`）にはハンドラを置かない（既知の限界）。端末から止めた `train` の記録は `running` のまま
-//! 残り、次の `--status` が `failed`＋`owner_lost` として検出する（子孫は lifeline で止まる）。
-//!
-//! # 記録の読み書きの閉じ込め（REQ-39・#510）
-//!
-//! `candidates/<N>/` と `job/` は保持 fd 起点（`O_NOFOLLOW`）で開き、`job/` の中の `job.json`・`job.lock`・
-//! `job.check.lock`・一時ファイルの読み書きも、その保持 fd を起点にした [`ConfinedJobDir`]（ガード層の
-//! `openat` 系。学習ワーカー層の [`JobDirOps`] の実装）で行う。パスを再解決しないため、検証後に `job/` や
-//! その親が symlink へ差し替えられても、プロジェクトの外を読み書きしない（差し替え・移動を検出すると拒否）。
-//!
-//! # `--all`（探索予算内の全候補。REQ-18・TASK-18.1・TASK-18.2・#482・#483）
-//!
-//! [`run_all`] は既定候補の全件を、学習ワーカー層の [`run_search`]（1 プロセス・1 時計で探索予算全体を
-//! 追跡し、持ち時間は均等割り固定）と [`WorkerCandidateRunner`] で宣言順に学習する。探索・選定・予算到達の
-//! 判定は学習ワーカー層のものをそのまま使い、本モジュールは再実装しない。候補 N の学習ジョブの直前に
-//! `candidates/<N>/` を作って `train_input.jsonl`・`request.json`（配分した持ち時間入り）・`job/` を置き、
-//! 探索後に `evaluated` の候補だけ `result.json` を書く。それ以外（予算到達・失敗・未着手）の候補ディレクトリは
-//! 片付ける（選定対象にしない）。探索記録はプロジェクト直下の `search_record.json`（#483）。
-//!
-//! 終了コード: `evaluated` が 1 件以上なら 0。0 件で予算到達があれば `limit_exceeded`（20）、予算到達が
-//! 無ければ宣言順で最初の失敗候補のワーカー失敗コードの写像（単発の `train` と同じ）。探索自体の失敗は
-//! `runtime_error`（70。候補の準備・子プロセスの起動失敗は単発の `train` と同じ写像）。探索が完了していれば
-//! 失敗時も `search_record.json` は残す。
-//!
-//! # ベースモデルの所在（`--base-model-dir`。REQ-41・REQ-39・REQ-40・#628）
-//!
-//! `--kind qwen2_lora` の候補は、定義ファイルの `base_model`（同一性と来歴）と `--base-model-dir`（場所）を
-//! 要する（どちらか欠ければ 64。`--kind qwen2_lora` なしの `--base-model-dir` も 64）。場所は cwd 配下へ
-//! 閉じ込め（`../`・cwd 外の絶対パス・symlink は 64）、学習する候補が `qwen2_lora` なら定義の
-//! `base_model.sha256` の全ファイルを実ファイルと照合する（不一致・欠落は 64、上限超過は 20。
-//! [`verify_base_model_sha256`]）。照合は候補ディレクトリの作成・学習ワーカーの起動より前（`--all` は探索の
-//! 開始前に 1 回）。学習リクエストの `config` には、定義から `base_model_sha256`・`base_model_name`・任意の
-//! `base_model_license`・`base_model_origin` を、照合済みの場所（正準化した絶対パス）を `base_model_dir` として
-//! 入れる。`select`・`evaluate`・`package` は `base_model_dir` だけを保存値から写して照合する
-//! （[`request_matches_candidate`]）。stdout の形は変えない。
-//!
-//! # 学習ワーカーの発見（暫定）
-//!
-//! 環境変数 [`TRAINER_DIR_ENV`]（絶対パスのみ）。未設定なら開発ツリーの `trainer/`
-//! （ビルド時の `CARGO_MANIFEST_DIR` 起点）。配布形態は未確定のため暫定（オーナー確認事項）。
+//! - 手順: (1) `split.json`（`inspect` の記録）で分割を再現・検証する（不一致は停止。REQ-17）。(2) `kind` 省略の既定候補（[`resolve_with_explicit_kinds`]。暫定・オーナー確認前。`--kind` の追加学習の種類は後ろへ足す。
+//!   REQ-41・TASK-41.10-1）の `--candidate` 番目を選ぶ（範囲外は `invalid_input`）。(3) `candidates/<N>/` に `train_input.jsonl`・`request.json` を置き、[`run_train`] で子プロセスを起動する
+//!   （固定 argv・シェル非経由・許可リストの環境のみ・壁時計タイムアウトつき。REQ-39）。(4) 結果を `result.json` へ保存する（`select` が再検証つきで読み戻す）。開始時（副作用の前）に評価データの凍結ハッシュを
+//!   確認し、不一致・記録の欠落は `invalid_input`（[`super::inspect::ensure_evaluation_frozen`]。REQ-17）。学習ワーカーへ渡す validation は `id` と `input` のみ（正解ラベルは渡さない。REQ-27）。
+//! - ジョブ記録とやり直し（REQ-34・TASK-34.2・TASK-34.3）: 単発・`--all` とも [`TrainJob::run_recorded_in`] で実行し、`candidates/<N>/job/` に `job.json`（状態）と `job.lock`（生存確認の flock。PID は使わない）を残す。
+//!   失敗した単発の `train` は候補ディレクトリを残し（[`status`] が報告できるように）、ジョブ開始前・成功後の失敗では今回作ったものだけを保持 fd 起点で片付ける。既存の `candidates/<N>/` は [`discard_failed_candidate`] の規則で
+//!   扱う: `result.json` あり・`succeeded`・記録なしは `candidate directory already exists`、`running`・`cancelling` は `job is running`（いずれも 64）、`failed`・`cancelled` は消して新規に学習する（再開は提供しない）。
+//!   判定・削除は保持 fd 起点（symlink は辿らず、差し替えられていれば何も消さず 70）。ジョブの開始後の失敗は `step`・`candidate`・`job`・`restart`（`resumable` は常に `false`）を足した [`TrainInterruptedReport`] で返し（REQ-21・REQ-33。
+//!   終了コード・`code`・`message` は従来のまま）、再開の口（`--resume` 等）は作らない。`--status`（[`status`]）は `running` の残骸を `failed`＋`owner_lost` へ書き戻すだけで凍結の検査はしない（REQ-36）。
+//! - `--cancel`（REQ-34・REQ-39・TASK-34.1）: [`cancel`] は実行中のジョブの `job/` に空の `cancel.request` を保持 fd 起点・`O_EXCL` で作って即座に戻る（既にあれば `already_cancelling`、終端なら `already_finished`。シグナル・PID は使わない）。
+//!   [`run_recorded_job`] の監視スレッドが [`CANCEL_POLL_INTERVAL`] ごとに出現を確かめ、学習ワーカー層の協調キャンセル（stdin の EOF → 猶予後 `SIGKILL`・`killpg`・lifeline）へ進む。単発の `train` は `runtime_error`（70）・`training cancelled`
+//!   （`out_dir` が公開済みの可能性があれば `CancelOutcomeUnconfirmed`・70）、`--all` は探索全体を中断して全候補を片付ける。監視スレッドを起動できなければ 70。Ctrl-C（`SIGINT`）にはハンドラを置かない（次の `--status` が `owner_lost` として検出）。
+//! - 閉じ込め（REQ-39）: `candidates/<N>/` と `job/` は保持 fd 起点（`O_NOFOLLOW`）で開き、`job/` 内の読み書きも [`ConfinedJobDir`]（ガード層の `openat` 系。[`JobDirOps`] の実装）で行う。
+//! - `--all`（REQ-18・TASK-18.1・TASK-18.2）: [`run_all`] は既定候補を [`run_search`]（探索予算全体を 1 時計で追跡し、持ち時間は均等割り）と [`WorkerCandidateRunner`] で宣言順に学習し、`evaluated` の候補だけ `result.json` を書く
+//!   （他の候補ディレクトリは片付ける）。探索記録は `search_record.json`。終了コード: `evaluated` が 1 件以上なら 0、0 件で予算到達なら `limit_exceeded`（20）、無ければ最初の失敗候補の写像（単発と同じ）、探索自体の失敗は 70。
+//! - ベースモデル（`--base-model-dir`。REQ-41・REQ-39・REQ-40）: `--kind qwen2_lora` は定義の `base_model` と `--base-model-dir` を要し（欠ければ 64。`qwen2_lora` なしの指定も 64）、場所は cwd 配下へ閉じ込め、定義の
+//!   `base_model.sha256` の全ファイルを実ファイルと照合する（不一致・欠落は 64、上限超過は 20。[`verify_base_model_sha256`]。候補ディレクトリの作成・ワーカー起動より前）。`select`・`evaluate`・`package` は
+//!   `base_model_dir` だけを保存値から写して照合する（[`request_matches_candidate`]）。学習ワーカーの場所は [`TRAINER_DIR_ENV`]（暫定・オーナー確認事項）。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1711,31 +1624,22 @@ pub fn build_train_request(
         .map_err(|e| e.to_error_report())
 }
 
-/// 保存済みの学習リクエストが、期待する学習リクエストと（`epochs`・`time_limit_seconds` を除いて）完全に一致するかを返す
-/// （`select`・`package` が、別の構成・別の場所の学習結果を候補 N として扱わないための照合。
-/// REQ-27・REQ-39）。
+/// 保存済みの学習リクエストが、期待する学習リクエストと（`epochs` を除いて）完全に一致するかを返す
+/// （`select`・`package` が、別の構成・別の場所の学習結果を候補 N として扱わないための照合。REQ-27・REQ-39）。
 ///
-/// 期待値は、`train` と同じ [`build_train_request`] に、`train` と同じ [`resolve_candidates`] で作った
-/// 候補 N の `params` と、プロジェクトのデータ・`split.json`（`records`・`split`）を渡して丸ごと
-/// 組み立て、保存済みのリクエストと構造全体で比べる。項目を列挙しないので、`TrainRequest` に項目が
-/// 増えても自動で照合対象になる（`train_path`・`device`・時間と RSS の制限・validation 入力・
-/// `root`・`out_dir` を含む）。`root` は絶対パスで記録されるので、プロジェクトのディレクトリを
-/// 移動すると一致せず拒否される（fail-closed として許容する）。
+/// 期待値は、`train` と同じ [`build_train_request`] に、`train` と同じ [`resolve_candidates`] で作った候補 N の `params` と、
+/// プロジェクトのデータ・`split.json`（`records`・`split`）を渡して丸ごと組み立て、保存済みのリクエストと構造全体で比べる
+/// （項目を列挙しないので、`TrainRequest` の項目が増えても自動で照合対象になる）。`root` は絶対パスで記録されるので、
+/// プロジェクトのディレクトリを移動すると一致せず拒否される（fail-closed として許容する）。
 ///
-/// `device` は例外にせず厳密に比べる: 呼び出し元が `params` の device に [`recorded_device`]（`train` が
-/// request とは別に書く `train_device.txt`）を渡す。request.json か記録のどちらか片方だけの書き換えは
-/// 不一致で拒否される（両方を書き換えれば通る。他の記録の束縛と同水準。#665）。
+/// `device` は厳密に比べる: `params` の device に [`recorded_device`]（`train` が request とは別に書く `train_device.txt`）を渡す。
+/// 片方だけの書き換えは不一致で拒否される（両方を書き換えれば通る。他の記録の束縛と同水準）。
 ///
-/// **例外は `epochs` と `base_model_dir` の 2 か所だけ**: `epochs` は `train --smoke` が 1 へ上書きする項目のため、
-/// 期待値の `epochs` を保存済みリクエストの値に揃えてから比べる（smoke かどうかは別に
-/// [`request_is_smoke_trained`] で判定する）。`base_model_dir`（`qwen2_lora` の候補に限る。#628）は
-/// ベースモデルの場所で、同一性ではない（同一性の `base_model_sha256`・`base_model_name` 等は定義から
-/// 組んで厳密に比べる）。例外に加えてよいのは同一性に関わらない項目だけ。
-/// `time_limit_seconds` は除外しない: `allotted_time_limit` が `Some`（`train --all` の候補。
-/// [`allotted_time_limit`] で探索記録から読んだ配分値）ならその値、`None`（単発の `train`）なら既定値を
-/// 期待値にして厳密に比べる（保存後に時間制限だけを書き換えた request を通さない。REQ-18・REQ-27・#482）。
-/// 実行時の環境でしか決まらない値（学習ワーカーの実行ファイルのパス等）はリクエストに含まれないため、
-/// 除外した項目は他にない。
+/// **例外は `epochs` と `base_model_dir` の 2 か所だけ**: `epochs` は `train --smoke` が 1 へ上書きする項目のため期待値を保存済みの値に揃えて比べる
+/// （smoke かどうかは [`request_is_smoke_trained`] で判定する）。`base_model_dir`（`qwen2_lora` の候補に限る）はベースモデルの場所で同一性ではない
+/// （同一性の `base_model_sha256`・`base_model_name` 等は定義から組んで厳密に比べる）。例外に加えてよいのは同一性に関わらない項目だけ。
+/// `time_limit_seconds` は除外しない: `allotted_time_limit` が `Some`（`train --all` の候補。[`allotted_time_limit`] で探索記録から読んだ配分値）ならその値、
+/// `None`（単発の `train`）なら既定値を期待値にする（保存後に時間制限だけを書き換えた request を通さない。REQ-18・REQ-27）。
 #[must_use]
 pub fn request_matches_candidate(
     request: &TrainRequest,

@@ -1,104 +1,23 @@
 //! 外部の予測ファイルを凍結 test で採点する PoC 用の入口（バイナリ `fandhe-edge-score` の本体）。
 //!
-//! **PoC-26 用。7 工程（`fandhe-edge`）の入出力契約の外**にあり、7 工程の引数・JSON・終了コードは
-//! 変えない（REQ-41・TASK-41.1・#445）。
+//! **PoC-26 用。7 工程（`fandhe-edge`）の入出力契約の外**にあり、7 工程の引数・JSON・終了コードは変えない（REQ-41・TASK-41.1）。PoC-26 の追加学習候補 P（Python の PoC スクリプトが `pred.jsonl` を出す）を、
+//! 現行候補（`evaluate` が保存する `evaluation_predictions.jsonl`。[`fandhe_edge_core::stage_report::PredictionLine`]）と同じ評価器・同じ凍結 test で採点する。指標・検定は `fandhe-edge-eval` のものを使い、
+//! 本モジュールは入力の接続と JSON 出力だけを持つ（REQ-24）。結果は [`score`] が返し、確定前は `PendingScore` に閉じて `commit` を経ないと読めない。[`emit`] は全体に [`MAX_SCORE_DURATION`] の期限を持ち、予測・評価データの本文は出さない。
 //!
-//! # 役割
-//!
-//! PoC-26 の追加学習候補 P（Python の PoC スクリプトが `pred.jsonl` を出す）を、現行候補
-//! （`evaluate` が保存する `evaluation_predictions.jsonl`。[`fandhe_edge_core::stage_report::PredictionLine`]）と同じ評価器・
-//! 同じ凍結 test で採点する。指標・検定は評価器（`fandhe-edge-eval`）のものをそのまま使い、
-//! 本モジュールは入力の接続と JSON 出力だけを持つ（評価ロジックを再実装しない。REQ-24）。
-//!
-//! # 手順
-//!
-//! 1. 凍結 test のハッシュ照合（[`load_frozen_evaluation`]。不一致・凍結記録の欠落は `invalid_input`）。
-//!    評価データが無ければ `invalid_input`（`skipped` にはしない。採点対象が無いため）
-//! 2. 評価対象は `evaluate` と共有のデコード（`evaluation_records`。矛盾入力も除外しない）から作り、各予測を
-//!    `prepare_evaluation_input` へ通す（id 重複・欠落・不正 JSON は停止。不正な `scores` は
-//!    不正解。評価対象の id の欠け・余分・空ファイルは停止し、台帳を消費しない）。全予測で評価対象の id 列が一致することを確認
-//! 3. majority は train 分割のラベルだけから作る（[`majority_from_train`]。`evaluate` と同じ関数）
-//! 4. 各予測: 正解率・Macro-F1・ラベル別・混同行列・Wilson 95% 区間・対 majority の McNemar
-//! 5. Holm: 採点対象の [対 majority, 対 `--compare` 各相手] を族の大きさ 3 固定で補正（相手が欠けても
-//!    m は 3。事前登録。脱落は保守側）。`--reference` は族に入れず McNemar の生の値だけ出す
-//!    P 以外（C1・C3・AR。`evaluate` が保存した予測）は、予測ファイルが（cwd 配下の）
-//!    `…/candidates/<N>/evaluation_predictions.jsonl` にあり、同じディレクトリの `evaluation_record.json` が
-//!    次をすべて満たすことを必須にする（満たさなければ `invalid_input`。手編集した予測・別の凍結 test や
-//!    別候補の予測を比較相手にできない。#445・REQ-27）。比較対象は採点側（`--project-dir`）の凍結記録と
-//!    定義。予測ファイルは `--project-dir` の外（同じ凍結 test の複製プロジェクト）でもよい（下の運用）。P は評価記録を持たず対象外
-//!    （P の seed・来歴は自己申告のまま。PoC スクリプトの出力は評価記録で束縛できない）
-//!    - `predictions_sha256` が予測ファイルの sha256 と一致
-//!    - `evaluation_sha256`・`evaluation_bytes` が現在の凍結記録と一致
-//!    - `definition_sha256` が現在の定義の正準化ハッシュと一致（`evaluate` と同じ計算）
-//!    - `config_id`（`<candidate_id>:seed<N>`）の seed が `--seed` と一致（形式不正も拒否）
-//!    - `candidate_index` が `<N>` と一致し、`candidate_id`（kind）が NAME に対応（C1→c1・C3→c3・AR→autoregressive）
-//! 6. 台帳: `poc26_score_ledger/<evaluation_sha256>/seed-<seed>/<NAME>.sha256` に予測ファイルの sha256 を
-//!    記録し、採点結果を同じディレクトリの `<採点対象 NAME>.report.json` に保存する（いずれも一時名への
-//!    書き込み・fsync・上書きしない名前替えで原子的に作る。確定は呼び出し期限の内側ではなく [`emit`] が行う）
-//!
-//! # 運用（PoC-26。REQ-27・REQ-41・#445）
-//!
-//! `evaluate` は選定固定により 1 プロジェクト 1 候補しか評価できない。そこで、凍結済み（`register` →
-//! `inspect` 済み）のプロジェクトを学習前に候補×seed ごとに複製し（C1×3・C3×3）、各複製で 1 候補だけ
-//! `train --train-seed` → `select` → `evaluate` を行う。採点は原本プロジェクト 1 か所だけで行い、比較相手は
-//! 複製側の `candidates/<N>/evaluation_predictions.jsonl` を読むだけ（複製を開かず、書かない）。
-//! 追補 3（TASK-41.11-3）: `P15KV`・`P15Q4`・`P15Q4KV` は P 系。これらの採点では bf16 の基準 `P15` を
-//! `--reference P15=…` に取れる（Holm の族に入れず McNemar の生の値だけ。追補 3 の 7 節）。ただし同じ seed の台帳に
-//! P15 自身の採点記録があり、渡した予測の sha256 が一致するときだけ（未採点・不一致は拒否。REQ-27）。P15 reference は台帳へ記録しない。
-//! `--reference AR` の経路は残すが、AR は 7 工程から学習・評価できないため PoC-26 では欠測になる。
-//!
-//! # 1 回限りの担保（REQ-27）
-//!
-//! `--candidate` の NAME が台帳に既にあれば、同じ sha256 でも拒否する（採点対象としての適用は 1 回限り。
-//! 結果を見て予測ファイルを作り直して再採点できない）。`--compare`・`--reference` は同じ sha256 の
-//! 再読込だけ許可し、別の sha256 は拒否する（比較相手の差し替えを許さない）。台帳の確定は全検証が
-//! 通り、期限内に採点が返り、出力のウォッチドッグ起動が済んだ後（直列化は台帳確定の直前）に [`emit`] のメイン
-//! スレッドだけが行う（比較相手の台帳 → 採点対象の台帳 → 結果 `<NAME>.report.json` の順）。適用済みの判定は台帳の
-//! `.sha256` だけが正で、結果ファイルは検査に使わない。拒否 message には結果があればその project
-//! 相対パスを含め、無ければ `result was not saved` と明示する（stdout が失敗しても結果を取り戻せる）。
-//!
-//! # 適用回数の機械的な制限（事前登録 4〜5 節）
-//!
-//! NAME は許可リスト {P, P15, P7, P15KV, P15Q4, P15Q4KV, C1, C3, AR}（P15・P7 は追補 2、P15KV・P15Q4・P15Q4KV は追補 3）、`--seed` は {0, 1, 2} に限り、台帳は凍結 test の
-//! sha256 単位に分ける。採点対象としての適用は 9 候補 × 3 seed = 最大 27 回に機械的に制限される。予測ファイルを作り直して
-//! 同名・別 sha256 で出すと拒否し、別名は許可リストで塞ぐ。
-//! 別 NAME の予測が同じバイト列でも拒否しない（異なる候補が同じ予測を返す正当な比較がある。同じバイト列を
-//! 別 NAME で再採点しても新しい情報は得られず、C1・C3・AR は評価記録の来歴照合で束縛される）。
-//! `--reference` は最大 1 個、`--compare` は最大 2 個。役割も固定: `--compare` は C1・C3 のみ、
-//! `--reference` は AR（採点対象が P15KV・P15Q4・P15Q4KV のときは P15 も）のみで、どちらも `--candidate` が P 系のときだけ許す（`--candidate` は 9 つの
-//! いずれでもよい）。P 系同士の比較は `--compare` の役割制約で拒否し、Holm の族は P 系の候補ごとに m=3 のまま。
-//! 台帳の確認から書き込みまでは `<evaluation_sha256>/seed-<n>/.lock` の排他ロック（`flock`。プロセス終了で
-//! 解放される）の中で行い、同時実行による二重適用を防ぐ。許可リスト外の候補を足すには、事前登録の追補と
-//! コード変更が要る。
-//!
-//! ponytail: PoC-26 専用の固定値。汎用化（候補名・seed を定義から取る）は TASK-33.x の配線時。
-//!
-//! # 必要件数の仮定（事前登録 4〜5 節）
-//!
-//! b 側 0.15・c 側 0.05・検出力 0.8・α = 0.05 / 3（Holm の族 m = 3）。名前付き定数は
-//! `ASSUMED_B_RATE` 等（出典は事前登録）。
-//!
-//! # 入出力
-//!
-//! 引数は [`parse_args`]、結果は [`score`] が構造化型（core の `ScoreReport`）で返す。確定前の結果は
-//! crate 内部の `PendingScore` に閉じ、`commit`（台帳確定）を経ないと読めない。
-//! 出力は [`emit`] が 7 工程と同じ出口（`write_stage_line`・`emit_error_report`）で JSON 1 行にし、
-//! 呼び出し全体に時間上限（[`MAX_SCORE_DURATION`]）を持つ。エラーは既存 CLI と同じ
-//! [`ErrorReport`]（`code`・`message`。終了コード 7 種）。予測・評価データの本文は出さない。
-//! JSON の直列化は core の型に閉じる（cli は `serde_json` に依存しない）。
-//!
-//! # 既知の限界
-//!
-//! - 採点対象の台帳確定から結果の公開までの間（ごく小さい窓）でプロセスが終了すると、結果は失われ再採点も
-//!   できない（1 回限りを優先する fail-closed）。比較相手の台帳だけ確定した状態の再実行は成功し、
-//!   比較相手は同じ sha256 のみ許可される。電源断に対するディレクトリエントリの永続化までは保証しない
-//! - 出力は選択肢数 L の 2 乗に比例する（混同行列）。L は定義の検査で `MAX_OPTIONS`（1024。core の
-//!   `judgment`）以下に限られるため、1 候補あたり約 100 万セル、最大 4 候補で有界
-//! - 台帳は採点を行うプロジェクト（`--project-dir`）単位。採点は原本 1 か所で行う運用で 1 回限りを守る。
-//!   プロジェクトを複製して台帳を空にする操作、再 `register` による別台帳は塞げない
-//!   （`final_test_ledger` と同じ既知の限界。オーナー了承の残余リスク）
-//! - RSS 上限はプロセス内で強制しない（7 工程と同じ）。入力は予測ファイル 1 つ 64 MiB
-//!   （`MAX_PROJECT_FILE_BYTES`）× 最大 4 ファイルと評価データで有界
+//! - 手順: (1) 凍結 test のハッシュ照合（[`load_frozen_evaluation`]。不一致・記録の欠落・評価データ無しは `invalid_input`）。(2) 評価対象は `evaluate` と共有のデコード（`evaluation_records`）から作り、各予測を
+//!   `prepare_evaluation_input` へ通す（id 重複・欠落・不正 JSON・id の欠け・余分・空ファイルは停止し台帳を消費しない。不正な `scores` は不正解）。(3) majority は train 分割のラベルだけから作り（[`majority_from_train`]）、各予測に
+//!   正解率・Macro-F1・ラベル別・混同行列・Wilson 95% 区間・対 majority の McNemar を求める。(4) Holm は [対 majority, 対 `--compare` 各相手] を族の大きさ 3 固定で補正する（事前登録。`--reference` は族に入れず McNemar の生の値だけ）。
+//! - P 以外（C1・C3・AR）の予測は、cwd 配下の `…/candidates/<N>/evaluation_predictions.jsonl` にあり、同じディレクトリの `evaluation_record.json` が次をすべて満たすことを必須にする（満たさなければ `invalid_input`。REQ-27）:
+//!   `predictions_sha256`・`evaluation_sha256`・`evaluation_bytes`・`definition_sha256`（現在の定義の正準化ハッシュ）の一致、`config_id` の seed が `--seed` と一致、`candidate_index` が `<N>` と一致し
+//!   `candidate_id`（kind）が NAME に対応（C1→c1・C3→c3・AR→autoregressive）。P は評価記録を持たず対象外（seed・来歴は自己申告）。
+//! - 運用（PoC-26。REQ-27・REQ-41）: `evaluate` は 1 プロジェクト 1 候補しか評価できないため、凍結済みプロジェクトを学習前に候補×seed ごとに複製（C1×3・C3×3）し、採点は原本 1 か所で行って比較相手は複製側の予測を読むだけ。
+//!   追補 3（TASK-41.11-3）: `P15KV`・`P15Q4`・`P15Q4KV` は `--reference P15=…`（McNemar の生の値だけ）を取れるが、同じ seed の台帳に P15 自身の採点記録があり sha256 が一致するときだけ（台帳へ記録しない）。`--reference AR` は AR が欠測になる。
+//! - 1 回限りの担保（REQ-27）: 台帳は `poc26_score_ledger/<evaluation_sha256>/seed-<seed>/<NAME>.sha256`。`--candidate` の NAME が既にあれば同じ sha256 でも拒否し、`--compare`・`--reference` は同じ sha256 の再読込だけ許可する。
+//!   確定は全検証が通り期限内に採点が返り出力のウォッチドッグ起動が済んだ後に [`emit`] のメインスレッドだけが行い（比較相手 → 採点対象 → `<NAME>.report.json`）、同じ `seed-<n>/.lock` の `flock` の中で行って二重適用を防ぐ。
+//! - 適用回数の制限（事前登録 4〜5 節）: NAME は許可リスト {P, P15, P7, P15KV, P15Q4, P15Q4KV, C1, C3, AR}、`--seed` は {0, 1, 2} に限り最大 27 回。`--compare` は最大 2 個（C1・C3 のみ）、`--reference` は最大 1 個（AR。P15KV 等では P15 も）で、
+//!   どちらも `--candidate` が P 系のときだけ許す。許可リスト外の候補を足すには事前登録の追補とコード変更が要る。ponytail: PoC-26 専用の固定値。汎用化は TASK-33.x の配線時。必要件数の仮定は `ASSUMED_B_RATE` 等の定数（事前登録 4〜5 節）。
+//! - 限界: 台帳確定から結果公開までの間にプロセスが終了すると結果は失われ再採点もできない（1 回限りを優先する fail-closed）。台帳は `--project-dir` 単位で、プロジェクトの複製や再 `register` による別台帳は塞げない（オーナー了承の残余リスク）。
+//!   出力は選択肢数 L の 2 乗（`MAX_OPTIONS`=1024 以下）で有界。入力は予測ファイル 1 つ 64 MiB（`MAX_PROJECT_FILE_BYTES`）× 最大 4 ファイルと評価データで有界。RSS 上限はプロセス内で強制しない。
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;

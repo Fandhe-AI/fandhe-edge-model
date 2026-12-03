@@ -1,36 +1,16 @@
-//! 7 工程（`register → inspect → train → evaluate → select → package → infer`）から下位層
-//! （core・data・train・eval・runtime・guard）への接続（REQ-33・TASK-33.1-2・#136）。
+//! 7 工程（`register → inspect → train → evaluate → select → package → infer`）から下位層（core・data・train・eval・runtime・guard）への接続（REQ-33・TASK-33.1-2）。
 //!
-//! # 呼び出し文脈
-//!
-//! `main.rs` が引数解析（[`crate::args::parse`]）に成功した後、[`run`] を 1 回呼ぶ。各工程は
-//! 業務ロジックを持たず、下位層の関数を呼んで結果を JSON 1 つ（`infer --input-file` のみ
-//! 1 行 1 JSON。REQ-33）へ写す薄い配線に留める。工程間の受け渡しは `--project-dir` 配下の
-//! ファイルで行う（規約は [`crate::project`]）。
-//!
-//! # 完走の範囲（実装済みを装わない）
-//!
-//! - `register`・`inspect`・`train`・`select`・`package`・`infer` は下位層へ接続済み。`train --all` は
-//!   探索予算内で既定候補の全件を学習し、`search_record.json` を残す（#482・#483。[`train`] 参照）。
-//!   学習ジョブは `candidates/<N>/job/` に記録し、`train --status` がクラッシュを検出して報告する（#485）。
-//!   ジョブの開始後に終わった `train` の失敗は、ジョブ状態とやり直し案内つきの JSON で返す（#486）。
-//!   `train --cancel` は実行中のジョブへキャンセル要求を置いて即座に戻る（#484）
-//! - `evaluate` は評価データ未定義なら `skipped`（exit 0）。評価データありなら評価器へ接続し、
-//!   凍結データへ 1 回だけ適用して正解率・Macro-F1 を返し、評価完了の記録を残す（#314）。
-//!   `package` はその記録を確認する。定義に `baseline_comparison` があれば majority との McNemar 比較を記録へ残す（#339）。診断（REQ-29）は `evaluate` の `diagnostics` で接続済み（#492）
-//!   （[`evaluate`] 参照。Wilson 区間は `package` の合否照合で使う）
-//! - `package` は容量（REQ-30）を計測して `limits.max_package_bytes` が設定されているときだけ照合し（無ければ照合しない。目安 40MB の超過は警告のみ。#406）、
-//!   `limits.max_infer_p95_us` があれば `train` 分割の入力で推論待ち時間 p95 を計測して照合する
-//!   （REQ-31。超過は公開せず exit 20。#338）。定義ファイルの省略可能な合否基準
-//!   `acceptance.min_accuracy_bp` を評価記録の正解率と Wilson 95% 区間で照合して
-//!   pass（exit 0）・fail（exit 10）・undeterminable（exit 12）を返す（#328）。基準が無ければ
-//!   `judgment:null`・`acceptance_defined:false`（`pass` を出さない）。容量内訳・p95 値は stdout の JSON 末尾へ載せる（#340）
-//! - `infer --out` は結果行をファイルへ書き、stdout に要約 JSON を出す（#459。契約は [`infer`] 参照）
-//!
-//! # 未検証の項目（「検証済み」ではない）
-//!
-//! 外部台帳による sha256 完全性（#168・TASK-39.3-2）、版管理台帳による前版への復帰（#174・
-//! TASK-39.6-1。`infer` の `kind_version` 許可リスト自体は接続済み）、読み込み上限の正式値（#172・TASK-39.5-3）は未検証・暫定値のまま。
+//! - `main.rs` が引数解析（[`crate::args::parse`]）に成功した後、[`run`] を 1 回呼ぶ。各工程は業務ロジックを持たず、下位層の関数を呼んで結果を JSON 1 つ
+//!   （`infer --input-file` のみ 1 行 1 JSON。REQ-33）へ写す薄い配線に留める。工程間の受け渡しは `--project-dir` 配下のファイルで行う（規約は [`crate::project`]）。
+//! - `train --all` は探索予算内で既定候補の全件を学習し `search_record.json` を残す（[`train`] 参照）。学習ジョブは `candidates/<N>/job/` に記録し、`train --status` がクラッシュを
+//!   検出して報告する。ジョブの開始後に終わった `train` の失敗は、ジョブ状態とやり直し案内つきの JSON で返す。`train --cancel` は実行中のジョブへキャンセル要求を置いて即座に戻る。
+//! - `evaluate` は評価データ未定義なら `skipped`（exit 0）。ありなら評価器へ接続し、凍結データへ 1 回だけ適用して正解率・Macro-F1 を返し、評価完了の記録を残す（`package` が確認する）。
+//!   定義に `baseline_comparison` があれば majority との McNemar 比較を記録へ残す。診断（REQ-29）は `diagnostics` で接続済み（[`evaluate`] 参照。Wilson 区間は `package` の合否照合で使う）。
+//! - `package` は容量（REQ-30）を計測して `limits.max_package_bytes` が設定されているときだけ照合し（目安 40MB の超過は警告のみ）、`limits.max_infer_p95_us` があれば `train` 分割の入力で
+//!   推論待ち時間 p95 を計測して照合する（REQ-31。超過は公開せず exit 20）。省略可能な合否基準 `acceptance.min_accuracy_bp` を評価記録の正解率と Wilson 95% 区間で照合して
+//!   pass（exit 0）・fail（exit 10）・undeterminable（exit 12）を返す。基準が無ければ `judgment:null`・`acceptance_defined:false`（`pass` を出さない）。容量内訳・p95 値は stdout の JSON 末尾へ載せる。
+//! - `infer --out` は結果行をファイルへ書き、stdout に要約 JSON を出す（契約は [`infer`] 参照）。
+//! - 未検証・暫定: 外部台帳による sha256 完全性（TASK-39.3-2）と読み込み上限の正式値（#172・TASK-39.5-3）は暫定値のまま。版管理台帳による前版への復帰（TASK-39.6-1）は `infer` の `--version-ledger` 指定時だけ照合する。
 
 use std::io::{self, Write};
 use std::path::Path;

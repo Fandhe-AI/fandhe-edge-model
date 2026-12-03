@@ -81,7 +81,7 @@ fn req30_duplicate_file_maps_to_invalid_input_without_path() {
     assert!(!report.message.contains(&dir), "{}", report.message);
 }
 
-/// 一時ディレクトリは既存パスを消さずに一意に作る（レビュー指摘 P0・REQ-39 の完全性）。
+/// 一時ディレクトリは既存パスを消さずに一意に作る（REQ-39 の完全性）。
 #[test]
 fn temp_dir_is_unique_and_never_removes_existing_content() {
     let a = TempDir::new("uniq");

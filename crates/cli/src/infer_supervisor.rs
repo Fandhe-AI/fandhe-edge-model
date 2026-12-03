@@ -1,45 +1,23 @@
-//! `infer`・`evaluate`・`package` の時間・RSS の安全上限を子プロセス境界で強制する監督層（REQ-39・TASK-39.5-3・#577。
-//! 親 issue #576 の二層化のうち「安全上限」側。`evaluate`・`package` は追加学習の GiB 級 shard を読むため、#662 で対象に加えた）。
+//! `infer`・`evaluate`・`package` の時間・RSS の安全上限を子プロセス境界で強制する監督層（REQ-39・TASK-39.5-3。`evaluate`・`package` は GiB 級 shard を読む）。
 //!
-//! # 役割と呼び出し文脈
-//!
-//! `main.rs` が `infer` を受けると、本モジュールの [`run`] が `fandhe-edge` 自身を worker
-//! （環境変数 [`WORKER_ENV`] 付き）として子プロセスで起動し、ガード層の
-//! [`fandhe_edge_guard::resource::run_with_limits`] で時間と RSS を監視する。worker は従来どおりの
-//! in-process 経路（`stages::run` → `stages::infer`）を実行するので、経路の閉じ込め・形式・sha256・
-//! `kind_version` のガードと、runtime の協調的な期限・出力の見張りは worker の中で今までどおり効く。
+//! `main.rs` が `infer` を受けると [`run`] が `fandhe-edge` 自身を worker（環境変数 [`WORKER_ENV`] 付き）として子プロセスで起動し、
+//! [`fandhe_edge_guard::resource::run_with_limits`] で時間と RSS を監視する。worker は in-process 経路（`stages::run` → `stages::infer`）を
+//! 実行するので、経路の閉じ込め・形式・sha256・`kind_version` のガードと runtime の協調的な期限・出力の見張りは worker の中で効く。
 //! 親は worker の stdout を中継するだけで、上限内の出力（バイト列・終了コード）は変えない。
 //!
-//! # 3 層の区別（REQ-30・REQ-31・REQ-39 の 2026-10-16 注記、TASK-41.9・#579）
+//! 強制するのは**安全上限**（暴走止め。超えたら停止して終了コード 20）だけ（REQ-30・REQ-31・REQ-39 の 3 層の区別、TASK-41.9）。目標（p95 250ms・
+//! RSS 2 GiB）は警告のみで、p95 は `package` の `infer_p95.over_guideline` に出る。RSS の目標超過の警告は未出力（目標と安全上限が同じ値で
+//! 警告区間が無く、`infer` の出力は 1 呼び出し 1 JSON のまま中継する契約のため）。
 //!
-//! ここで強制するのは**安全上限**（暴走止め。超えたら停止して終了コード 20）だけ。目標（p95 250ms・RSS 2 GiB）は
-//! 警告のみで、p95 は `package` の `infer_p95.over_guideline` に出る。RSS の目標超過の警告は未出力
-//! （現状は目標と安全上限が同じ値で警告区間が無く、`infer` の出力は 1 呼び出し 1 JSON のまま中継する契約のため）。
+//! 結果の写像:
+//! - 7 種の終了コードで stdout が空でなく切り詰めもない: stdout を中継し同じコードで終える。stdout が空なら [`ErrorReport`] を 1 行補う。
+//! - 切り詰め・シグナル終了・未知の終了コード: 子の出力を捨てて `runtime_error`（70。fail-closed）。
+//! - 時間・RSS 超過: `limit_exceeded`（20。message で区別）。監督自体の失敗: `runtime_error`（70）。message は固定語彙でパス・pid・入力本文・観測 RSS を含めない。
 //!
-//! # 結果の写像
-//!
-//! - 7 種の終了コードで終了し stdout が空でなく切り詰めもない: stdout をそのまま中継し同じコードで終える
-//! - 7 種の終了コードだが stdout が空: [`ErrorReport`] を 1 行補う（1 呼び出し 1 JSON）
-//! - 切り詰め・シグナル終了・未知の終了コード: 子の出力を捨てて `runtime_error`（70。fail-closed）
-//! - 時間・RSS 超過: `limit_exceeded`（20）。message で 2 つを区別する
-//! - 監督自体の失敗（起動・待機・計測）: `runtime_error`（70）。message は固定語彙でパス・pid・入力本文・
-//!   観測 RSS を含めない
-//!
-//! # 限界（証拠種別: テストハーネス・模擬）
-//!
-//! - RSS は約 50 ms 間隔のポーリングで、間隔の間は上限を超えうる（オーバーシュート）
-//! - 監視するのは直接の子だけで、子孫プロセスは見ない。macOS の `pti_resident_size` は圧縮メモリを含まない。
-//!   終了処理中は観測できない（`fandhe_edge_guard::resource` の「制限」）
-//! - [`WORKER_ENV`] を外から付けると監視を外せる。安全上限は暴走止めで、呼び出し元を信頼しない境界ではない
-//!   （worker 内の協調的な期限と見張りはその場合も効く）
-//! - 親の stdout 中継は最大 `MAX_OUTPUT_CAP` のバッファを持つ。親の書き込み停止は `OutputWatchdog` で回収する
-//! - 親が kill したとき、`--out` の OUT が途中まで書かれて残りうる（worker 内の見張りの exit 20 と同じ）
-//!
-//! 上限値は [`supervisor_config`] に集約する。種類ごとの安全上限（`safety_limits_for_kind`。#578・#435）は
-//! `kind` を [`peek_checked_kind`] で先読みして渡す。
-//! - 先読みと worker の読み取りの間にパッケージが差し替わると、変わるのは上限の選択だけ（緩い側へ誘導されうる）。
-//!   worker のガード検査と協調的な期限は実際の `kind` で効く
-//! - `kind` を読めない・許可外のときは厳しい上限（10 秒・2 GiB）に落とす（本来のエラーは worker が出す）
+//! 限界（証拠種別: テストハーネス・模擬）: RSS は約 50 ms のポーリングで間の超過がありうる。監視するのは直接の子だけ（macOS の `pti_resident_size` は圧縮メモリを含まない）。
+//! [`WORKER_ENV`] を外から付けると監視を外せる（暴走止めで、呼び出し元を信頼しない境界ではない）。親が kill すると `--out` の OUT が途中まで残りうる。
+//! 上限値は [`supervisor_config`] に集約し、種類ごとの安全上限（`safety_limits_for_kind`）は `kind` を [`peek_checked_kind`] で先読みして選ぶ。先読みと worker の
+//! 読み取りの間に差し替わると変わるのは上限の選択だけで、`kind` を読めない・許可外なら厳しい上限（10 秒・2 GiB）に落とす。
 
 use crate::args::{EvaluateArgs, InferArgs, InferSource, PackageArgs};
 use crate::error_report::default_message;

@@ -1,116 +1,23 @@
-//! 常駐プロセス `fandhe-edge serve`（#708・#709。親 #707 の (A)。REQ-21・REQ-28・REQ-33・REQ-38・REQ-39）。
+//! 常駐プロセス `fandhe-edge serve`（REQ-21・REQ-28・REQ-33・REQ-38・REQ-39）。
 //!
-//! # 役割と呼び出し文脈
-//!
-//! `main.rs` が `serve --package <dir>` を受けると [`run`] が前景で動き続ける。プロセスは 2 つに分かれる（#709）。
-//!
-//! - **親**: 置き場所・ロック・Unix ソケットの受け付け・待ち行列・見張りを持つ。モデルは持たない
-//! - **worker 子**: 親が自分自身を [`SERVE_WORKER_ENV`]`=1` つきで起動する（stdin・stdout はパイプ、stderr は継承）。
-//!   `infer` と同じ `prepare`（経路の閉じ込め・形式・sha256 の全量検証・モデルの読み込み）を 1 回だけ通し、
-//!   読み込んだ内容の同一性を `ready` の 1 行で親へ名乗ってから、要求 1 行ごとに判定して応答 1 行を返す
-//!
-//! `infer --text` の委ねる要求（[`crate::serve_client`]）は親がソケットで受け、版とパッケージを照合してから
-//! worker へ渡す。判定は worker のメモリ上の検証済みの内容で行い、読み込み後にファイルが書き換わった・消えた
-//! 場合は、委ねる側が配置の指紋（[`crate::serve_layout`]）の不一致で検出して単独へ戻る。
-//!
-//! # 受け付けと判定
-//!
-//! - 要求・応答は 1 行 JSON（`fandhe_edge_core::serve_protocol`）。応答の `stdout` は単独の `infer` と
-//!   同じバイト列（同じ組み立てを `Vec<u8>` へ書く）で、終了コードも単独と同じ
-//! - 要求の `protocol`・`cli_version` が自分と違えば、判定せず `version_mismatch` を返す（委ねる側は単独へ戻る。
-//!   古い常駐が新しい CLI の要求を古い規則で判定しないため。#709）
-//! - 接続ごとにスレッドを立て（同時 [`MAX_CONNECTIONS`] 本まで。超えたら読まずに `limit_exceeded` を返して
-//!   閉じる）、読み書きに期限を付ける。要求 1 行は `MAX_REQUEST_LINE_BYTES` まで。判定は上限 [`QUEUE_DEPTH`] の
-//!   `sync_channel` を介して 1 本の判定スレッドが順に worker へ渡す。満杯なら即座に単独と同じ形の
-//!   `limit_exceeded`（exit 20）を返す
-//! - 待っている間に 1 件の期限（`limits.time() + SINGLE_HARD_LIMIT_GRACE`。委ねる側の期限と同じ式）を過ぎた
-//!   要求は、判定せず `limit_exceeded` を返す
-//! - ログ（stderr）に入力本文・判定結果は出さない（worker の受け付け時刻・id・終了コードと、親の起動・停止・
-//!   作り直しの固定の文だけ）。書くのは専用スレッドで、有界の待ち行列に `try_send` する（満杯なら捨てる）ため、
-//!   stderr の詰まりで判定・応答が止まらない
-//!
-//! # アイドル終了（`--idle-exit-secs SECS`。REQ-39・#727）
-//!
-//! 指定したときだけ、最後の要求（接続の受け付けと終了）から SECS 秒、処理中の接続が無ければ、worker を先に
-//! 止め、自分が bind したソケット（dev・ino が一致するもののみ）を消して exit 0 で終わる。待ち受けを始めた
-//! 時刻が最終活動の初期値。`serve.lock` のファイルは消さない（flock はプロセス終了で解放される）。終了の確定と
-//! 接続の受け付けは同じロックの下にあり、確定後の接続は返事をせず閉じる（委ねる側は単独へ戻る）。
-//! 未指定なら終わらない。確認は約 0.2 秒ごと。
-//!
-//! # 見張りと作り直し（REQ-39・#709）
-//!
-//! 上限は単独の監督と同じ種類別の値（`safety_limits_for_kind`）。1 件の時間の上限の値は変えていない
-//! （kind の値のまま。常駐向けに短くするかは実機の計測 #710 の後に決める）。
-//!
-//! - **1 件の時間**: worker の中の協調的な期限とハード期限（`StallPolicy::Resident`）は `limit_exceeded` の応答に
-//!   なり、worker は続く。ハード期限で計算スレッドを切り離した worker は、応答の後に自分で終わる。応答が
-//!   「1 件の期限 + 1 秒」までに来なければ、親が worker を止めて `limit_exceeded` を返す（協調的に打ち切れない
-//!   停止の回収）
-//! - **worker の RSS**（約 50 ms ごと）: 上限を超えたら worker を止める。`ready` の直後に 1 回計測して上限内と
-//!   確かめた後の超過は止めるだけで、判定中の要求には `limit_exceeded` を返す。確かめる前（起動中）の超過は、
-//!   作り直しても同じなので親ごと exit 20（[`worker_rss_action`]）
-//! - **worker の回収**: 止めた worker の回収は有界（kill の後 [`WORKER_REAP_TIMEOUT`] まで）。回収できなければ
-//!   親ごと exit 70（止められない worker を抱えたまま判定スレッドを止めない）
-//! - **親自身の RSS**: 上限を超えたら exit 20。RSS を読めなければ（親・worker とも）fail-closed で exit 70
-//! - **作り直し**: worker が止まったら（親が止めた・自分で終わった・外から kill された）、判定スレッドが次の
-//!   要求を待つ前に起動し直す。常駐は続き、次の要求は読み込み時間を払わない。ハード期限で計算スレッドを
-//!   切り離した worker は最後の応答を `ok_retiring` で返し、親は次の要求を渡さずに作り直す。worker が要求を
-//!   読む前に止まっていた場合（書き込みの失敗・渡す前の見張りによる停止）は、作り直して 1 回だけ渡し直す
-//!   （応答待ちの間の切断は渡し直さない）
-//! - **親ごと終える場合**（理由をログに出す。次の要求は単独へ戻る）: 作り直しの起動の失敗（検証の失敗・
-//!   時間切れ）、worker の版が親と違う（稼働中のバイナリの差し替え。exit 70）、作り直した worker の同一性が
-//!   起動時と違う（置き場所の中身の変化。exit 70）、1 件も判定しないまま worker が終わる作り直しが
-//!   [`MAX_BARREN_RESTARTS`] 回続いた（exit 70）
-//! - **起動**: worker の読み込みの失敗は、単独の `infer` と同じ stdout・終了コードで終わる。`ready` が
-//!   `limits.time()` 以内に来なければ `limit_exceeded`（exit 20）。どちらもソケットは作らない
-//! - **起動の全体**: 親の見張りは、置き場所・ロックに触る前から待ち受けの開始までの時間も見る。`limits.time()` を
-//!   過ぎても待ち受けに至らなければ `limit_exceeded`（exit 20）の JSON を 1 つ出して終わる（ロックファイルの
-//!   open が止まる場合なども覆う）
-//! - **worker 自身の見張り**（約 50 ms ごと。親の見張りと二重）: 親がいなくなったらすぐ終わる（exit 70）。
-//!   読み込みが `limits.time()` を過ぎた・自分の RSS が `limits.memory()` を超えたら exit 20（RSS を読めなければ
-//!   exit 70）。親は worker の終了コード 20 を回収時に見て、判定中の要求を `limit_exceeded` にする
-//! - 親が終わる経路では worker を止めてから終わる。親が SIGTERM・SIGKILL された場合は、worker が自分の見張りで
-//!   親の不在に気づいて終わる（待機中なら stdin の EOF でも終わる）。終了処理に入った後は、親の見張りは
-//!   何もしない（終了コードを上書きしない）
-//!
-//! # 置き場所と権限（REQ-39）
-//!
-//! 既定は `$HOME/Library/Application Support/fandhe-edge/`、`FANDHE_EDGE_SERVE_DIR` で変えられる。
-//! ディレクトリは 0700、ソケット `serve.v1.sock` は作成後 0600、二重起動防止は `serve.lock` の
-//! `File::try_lock`。`unsafe` を使わないため umask の設定はせず、0700 のディレクトリの中に作る。
-//! SIGTERM は既定の動き（即終了）で、残ったソケットは次の起動が `serve.lock` を取れたら消して作り直す。
-//! 止めるには `serve --stop`（[`crate::serve_stop`]。#728）を使う。pid を使った kill はしない。
-//! 待ち受けは Unix ソケットのみで、ネットワークには公開しない（REQ-38）。
-//!
-//! ソケットのファイル名は 1 行 JSON の形の版（`PROTOCOL_VERSION`）ごとに分ける（[`SOCKET_FILE`]。プロトコルを
-//! 上げるときはファイル名も上げる）。版の違う常駐と CLI は互いのソケットを見ないので、古い常駐が新しい要求を
-//! 「不正な要求」（exit 64）と答えたものを CLI が判定結果として採用することがない（CLI からは常駐が無い扱いで、
-//! 何も言わず単独で判定する）。ロックのファイル名は版で分けないので、常駐は版をまたいで同時に 1 つだけで、
-//! 起動時にロックを取れたら、残っている古い名前のソケット（[`LEGACY_SOCKET_FILES`]）も消す。
-//!
-//! # 停止要求（#728）
-//!
-//! ソケットで [`is_stop_request`] を満たす 1 行を受けたら、通常の終了経路（`exit_with` → worker を止めてから終了。
-//! 終了コード 0）で終わる。停止処理の流れは次のとおり。
-//!
-//! - 先に [`STOPPING`] を立てる。判定中だった要求は、worker が止まった時点の `runtime_error` を書かず、接続を
-//!   閉じるだけにする（委ねた `infer` は EOF を見て単独の判定へ戻る。判定結果を二重に出さない）
-//! - 自分が作ったソケット（`bind` 直後に記録した dev・ino と一致するもの）だけを消す。一致しなければ消さない。
-//!   `serve.lock` は消さない（ロックファイルの削除は並行起動の排他を壊す。プロセスの終了で解放される）
-//! - 停止要求への `stopped` は、終了の直前に同じ接続へ書く。接続はプロセスの終了まで閉じない
-//!   （`serve --stop` が終了を待てるように）
-//!
-//! # 限界（証拠種別: テストハーネス）
-//!
-//! - 接続してきた相手の uid の照合（`getpeereid`）はしない（std で書けない）。0700 のディレクトリと 0600 の
-//!   ソケットで、他の uid は接続できない
-//! - RSS は約 50 ms 間隔のポーリングで、間隔の間は上限を超えうる。見るのは親と worker だけ
-//! - worker が親の不在に気づくのは約 50 ms ごとの確認で、その間は動き続ける。worker の子孫プロセスは見ない
-//! - `accept` から close-on-exec の設定までの間に作り直しが走ると、その接続の fd を worker が継承しうる
-//!   （worker は使わない。接続が worker の終了まで閉じ切らないことがある）
-//! - worker の応答と要求の id は照合しない（要求は 1 件ずつ渡し、頼んでいない行が来た worker は作り直す）
-//! - [`SERVE_WORKER_ENV`] を外から付けると、見張りの無い worker として動く（ソケットは作らない）。安全上限は
-//!   暴走止めで、呼び出し元を信頼しない境界ではない
+//! - 構成: `main.rs` が `serve --package <dir>` を受けると [`run`] が前景で動く。**親**は置き場所・ロック・Unix ソケットの受け付け・待ち行列・見張りを持ち、モデルは持たない。**worker 子**は親が
+//!   自分自身を [`SERVE_WORKER_ENV`]`=1` つきで起動し、`infer` と同じ `prepare`（経路の閉じ込め・形式・sha256 の全量検証・モデルの読み込み）を 1 回だけ通して `ready` を返してから、要求 1 行ごとに応答 1 行を返す（委ねる側は [`crate::serve_client`]）。
+//! - 受け付け: 要求・応答は 1 行 JSON（`fandhe_edge_core::serve_protocol`）で、`stdout` と終了コードは単独の `infer` と同じ。`protocol`・`cli_version` が違えば判定せず `version_mismatch`。接続ごとにスレッドを立て
+//!   （同時 [`MAX_CONNECTIONS`] 本まで。超えたら `limit_exceeded`）、読み書きに期限を付ける。判定は上限 [`QUEUE_DEPTH`] の `sync_channel` を介して 1 本の判定スレッドが順に worker へ渡し、満杯・待ち中に
+//!   1 件の期限（`limits.time() + SINGLE_HARD_LIMIT_GRACE`）を過ぎた要求は判定せず単独と同じ形の `limit_exceeded`（exit 20）。ログ（stderr）に入力本文・判定結果は出さず、有界の待ち行列で書く
+//!   （stderr の詰まりで判定が止まらない）。`--idle-exit-secs SECS`（REQ-39）は最後の要求から SECS 秒かつ処理中の接続が無ければ worker を止め、自分のソケットを消して exit 0。
+//! - 見張りと作り直し（REQ-39）: 上限は単独の監督と同じ種類別の値（`safety_limits_for_kind`。常駐向けに短くするかは実機の計測 #710 の後に決める）。worker 内の協調的な期限・ハード期限
+//!   （`StallPolicy::Resident`）は `limit_exceeded` の応答になり、ハード期限で計算スレッドを切り離した worker は `ok_retiring` を返して作り直す。応答が「1 件の期限 + 1 秒」までに来なければ親が worker を止める。
+//!   worker の RSS は約 50 ms ごとに見て、超過は止めて判定中の要求に `limit_exceeded`（`ready` 前の超過は作り直しても同じなので親ごと exit 20。[`worker_rss_action`]）。回収は有界
+//!   （[`WORKER_REAP_TIMEOUT`]。できなければ親ごと exit 70）。親自身の RSS 超過は exit 20、RSS を読めなければ fail-closed で exit 70。worker が止まったら次の要求の前に作り直す。親ごと終えるのは、
+//!   作り直しの起動失敗・worker の版が親と違う・同一性が起動時と違う・[`MAX_BARREN_RESTARTS`] 回続けて 1 件も判定せず終わった場合（exit 70。次の要求は単独へ戻る）。起動は `limits.time()` 以内に待ち受けへ
+//!   至らなければ exit 20。worker 自身も約 50 ms ごとに親の不在（exit 70）・時間・RSS（exit 20）を見張る。
+//! - 置き場所と権限（REQ-39）: 既定は `$HOME/Library/Application Support/fandhe-edge/`（`FANDHE_EDGE_SERVE_DIR` で変更可）。ディレクトリ 0700・ソケット `serve.v1.sock` は 0600・二重起動防止は
+//!   `serve.lock` の `File::try_lock`。待ち受けは Unix ソケットのみでネットワークには公開しない（REQ-38）。ソケット名は 1 行 JSON の版（`PROTOCOL_VERSION`）ごとに分け（[`SOCKET_FILE`]。古い名前は
+//!   [`LEGACY_SOCKET_FILES`]）、版の違う常駐の応答を CLI が採用しない。止めるには `serve --stop`（[`crate::serve_stop`]）を使い、pid を使った kill はしない。
+//! - 停止要求: [`is_stop_request`] を受けたら先に [`STOPPING`] を立て（判定中の要求は接続を閉じるだけ）、worker を止めて exit 0。消すのは自分が bind したソケット（dev・ino 一致）だけで `serve.lock` は消さず、`stopped` は終了の直前に書く。
+//! - 限界（証拠種別: テストハーネス）: 接続してきた相手の uid の照合（`getpeereid`）はしない（0700 のディレクトリと 0600 のソケットで他の uid は接続できない）。RSS は約 50 ms のポーリングで間の超過がありうる。worker の子孫は見ない。
+//!   [`SERVE_WORKER_ENV`] を外から付けると見張りの無い worker として動く（暴走止めで、呼び出し元を信頼しない境界ではない）。
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};

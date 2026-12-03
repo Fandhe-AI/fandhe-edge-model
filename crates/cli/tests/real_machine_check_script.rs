@@ -3064,7 +3064,7 @@ fn req34_h_cancel_status_and_crash_detection() {
 }
 
 /// REQ-34: 監視が running とワーカーを見る前に train が終わったら、キャンセルを送っていないことを
-/// `job_finished_before_cancel` として記録する（速い Mac で学習が先に終わる場合。2026-10-13 の実機）。
+/// `job_finished_before_cancel` として記録する（速い Mac で学習が先に終わる場合）。
 #[test]
 fn req34_h_reports_train_finishing_before_cancel() {
     let e = Env::new();

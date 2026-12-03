@@ -1,48 +1,23 @@
-//! `infer` 工程: 配布パッケージから推論する（REQ-28・REQ-32・REQ-33・REQ-39・
-//! TASK-33.1-2・#136）。
+//! `infer` 工程: 配布パッケージから推論する（REQ-28・REQ-32・REQ-33・REQ-39・TASK-33.1-2）。
 //!
-//! # 呼び出し文脈と検査の順序（fail-closed）
-//!
-//! 1. ガード層（[`check_infer_path_and_format`]）が `--package` を cwd 配下へ閉じ込め、
-//!    `artifact.json` の `onnx_file` の ONNX を開いて形式を検査する（バイト列は保持済みで、
-//!    以降パスから開き直さない。TOCTOU 対策）
-//! 2. 同じ閉じ込め済みパッケージから `artifact.json`（拡張メタ）と `definition.json` を上限付きで
-//!    読み、`onnx_sha256` と保持した ONNX のバイト列の sha256 の一致（パッケージの自己整合性）・
-//!    `label_order` と定義の選択肢の宣言順の一致・`max_bytes` の範囲を確認する。`artifact.json` に
-//!    `definition_sha256`（`package` が配布用にだけ書く）があれば、読んだ `definition.json` のバイト列の sha256 と
-//!    照合し、不一致は `package definition does not match its recorded hash`（64）。欄の無い旧パッケージは照合しない
-//!    （REQ-39・#491）
-//! 3. `calibration.json`（`package` が評価記録に校正があるときだけ書き、`artifact.json` に
-//!    `calibration_sha256` を記す）を同じ閉じ込めと上限（`MAX_DEFINITION_FILE_BYTES`）で読み、記録の sha256
-//!    との一致（欠落・記録なしの同梱も拒否）、`onnx_sha256`・`label_order` が保持した ONNX・定義と一致し、
-//!    T・τ が範囲内であることを確認する（[`load_calibration`]。REQ-22・REQ-39・#497）
-//! 4. 保持したバイト列から ONNX バックエンドを組み立て、前処理と束ねて推論する
-//!    （推論経路は学習側〔`fandhe-edge-train`・Python〕に依存しない。REQ-32。保留の判定は評価器
-//!    〔`fandhe-edge-eval`。core にのみ依存〕の 1 行判定関数を通す）
-//!
-//! 推論関数へ渡すのは `input` のみ（REQ-27）。`--text` は 1 件・`--input-file` は 1 行 1 JSON
-//! （[`crate::infer_batch`]。REQ-33 の唯一の例外）。`--text` も上限つき（`INFER_TIME_LIMIT`。runtime の
-//! 協調的な期限＋バッチと共通の見張りで `limit_exceeded`・exit 20。REQ-39）。
-//! `--out` は結果行をファイルへ書き stdout に要約 JSON（[`InferBatchReport`]）を出す（#459。
-//! 契約は 2026-10-09 オーナー承認）。OUT は推論の計算前に cwd 配下の既存の親・非存在の名前で
-//! あることを確認し（違反は `invalid_input`）、計算成功が確定してから `O_EXCL` で作る。上書きはしない。
-//!
-//! バイナリ（`fandhe-edge infer`）経由では、親が本経路を worker 子プロセスで実行し、時間・RSS の安全上限を
-//! 子プロセス境界で強制する（[`crate::infer_supervisor`]。REQ-39・TASK-39.5-3・#577）。
-//!
-//! # 未検証の項目（「検証済み」ではない）
-//!
-//! `--version-ledger L [--version-id V]` を指定したときだけ、`artifact.json` を版管理台帳の model 版と照合する
-//! （前版復帰。ガードの [`check_infer_path_and_format`] が `kind_version` の後・ONNX を開く前に行う。REQ-39・
-//! TASK-39.6・#491）。`package/` は変えない（物理コピー・現在版ポインタなし）。指定しなければ、ここで
-//! 行う sha256 照合はパッケージ自身が記す値との一致だけを確認する。台帳ファイル自体の改変は検出しない。`kind_version` は
-//! 許可リスト（[`ALLOWED_KIND_VERSIONS`]）で検証し、未許可の版は `invalid_input` で拒否する（REQ-39）。
-//! したがって台帳なしでは、`artifact.json` ごと差し替えた自己整合な偽パッケージ（記録ハッシュも偽造済み）は検出できない。
-//! 配布物の真正性が要る場面は `--version-ledger` を指定する（REQ-39・#626 の監査 P2-2）。
-//!
-//! `qwen2_lora` の読み込み（トークナイザー・shard の読み込み・sha256 照合・重みの展開）も worker プロセスの内側で
-//! 走るため、推論呼び出しの期限だけでなく監督層の kind 別の時間・RSS 上限（超過は exit 20）の下に入る
-//! （`tests/infer_qwen2_load_limits.rs`。REQ-39・#626）。
+//! - 検査の順序（fail-closed）:
+//!   1. ガード層（[`check_infer_path_and_format`]）が `--package` を cwd 配下へ閉じ込め、`artifact.json` の `onnx_file` の ONNX を開いて形式を検査する
+//!      （バイト列は保持済みで、以降パスから開き直さない。TOCTOU 対策）。
+//!   2. 同じ閉じ込め済みパッケージから `artifact.json`（拡張メタ）と `definition.json` を上限付きで読み、`onnx_sha256` と保持した ONNX の sha256 の一致・
+//!      `label_order` と定義の選択肢の宣言順の一致・`max_bytes` の範囲を確認する。`artifact.json` に `definition_sha256`（`package` が配布用にだけ書く）があれば
+//!      `definition.json` の sha256 と照合し、不一致は `package definition does not match its recorded hash`（64。REQ-39）。欄の無い旧パッケージは照合しない。
+//!   3. `calibration.json`（`package` が評価記録に校正があるときだけ書き、`artifact.json` に `calibration_sha256` を記す）を同じ閉じ込めと上限（`MAX_DEFINITION_FILE_BYTES`）で読み、
+//!      記録の sha256 との一致（欠落・記録なしの同梱も拒否）、`onnx_sha256`・`label_order` の一致、T・τ が範囲内であることを確認する（[`load_calibration`]。REQ-22・REQ-39）。
+//!   4. 保持したバイト列から ONNX バックエンドを組み立て、前処理と束ねて推論する（推論経路は学習側〔`fandhe-edge-train`・Python〕に依存しない。REQ-32。保留の判定は評価器〔`fandhe-edge-eval`〕の 1 行判定関数）。
+//! - 推論関数へ渡すのは `input` のみ（REQ-27）。`--text` は 1 件・`--input-file` は 1 行 1 JSON（[`crate::infer_batch`]。REQ-33 の唯一の例外）。`--text` も上限つき
+//!   （`INFER_TIME_LIMIT`。runtime の協調的な期限＋バッチと共通の見張りで `limit_exceeded`・exit 20。REQ-39）。`--out` は結果行をファイルへ書き stdout に要約 JSON
+//!   （[`InferBatchReport`]）を出す（契約は 2026-10-09 オーナー承認）。OUT は推論の計算前に cwd 配下の既存の親・非存在の名前であることを確認し（違反は `invalid_input`）、
+//!   計算成功が確定してから `O_EXCL` で作る。上書きはしない。バイナリ経由では、親が本経路を worker 子プロセスで実行し、時間・RSS の安全上限を子プロセス境界で強制する（[`crate::infer_supervisor`]。REQ-39・TASK-39.5-3）。`qwen2_lora` の読み込みも
+//!   worker の内側で走り、時間・RSS 上限（超過は exit 20）の下に入る（`tests/infer_qwen2_load_limits.rs`。REQ-39）。
+//! - 未検証: `--version-ledger L [--version-id V]` を指定したときだけ、`artifact.json` を版管理台帳の model 版と照合する（前版復帰。ガードの [`check_infer_path_and_format`] が
+//!   `kind_version` の後・ONNX を開く前に行う。REQ-39・TASK-39.6）。`package/` は変えない。指定しなければ sha256 照合はパッケージ自身が記す値との一致だけで、台帳ファイル自体の改変は検出しない。
+//!   `kind_version` は許可リスト（[`ALLOWED_KIND_VERSIONS`]）で検証し、未許可の版は `invalid_input`（REQ-39）。したがって台帳なしでは、`artifact.json` ごと差し替えた
+//!   自己整合な偽パッケージは検出できない。配布物の真正性が要る場面は `--version-ledger` を指定する。
 
 use std::ffi::OsString;
 use std::fs::File;

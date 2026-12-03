@@ -1,39 +1,21 @@
-//! `infer --text` の判定履歴を手元の `history.jsonl` へ追記する（issue #711。REQ-33・REQ-38・REQ-39）。
+//! `infer --text` の判定履歴を手元の `history.jsonl` へ追記する（REQ-33・REQ-38・REQ-39）。
 //!
-//! # 役割と呼び出し文脈
+//! `infer_supervisor::run`（利用者が起動した一番外側の `infer` プロセス）が呼ぶ。書くのはここ 1 か所だけで、監督下の worker・常駐
+//! プロセス（`serve`）では書かない（worker には有効化の環境変数を渡さない）。結果を stdout へ出し終えた後に書くので 1 件 1 行になる。
 //!
-//! `infer_supervisor::run`（利用者が起動した一番外側の `infer` プロセス）が薄く包んで呼ぶ。書く場所はここ 1 か所
-//! だけで、監督下の worker・常駐プロセス（`serve`）側では書かない（worker には有効化の環境変数を渡さない）。
-//! 結果を stdout へ出し終えた後に書くので、結果の出どころ（常駐へ委ねた・単独・監督が worker を止めた）に
-//! 関わらず 1 件 1 行になる。
-//!
-//! - 保存は監督の時間・RSS の上限の外で行い、独立した上限 [`SAVE_LIMIT`] を持つ。別スレッドで書き、間に合わなければ
-//!   待たずに戻る（プロセスの終了でスレッドは捨てる）。保存が停滞しても、出し終えた判定と終了コードは変わらない
-//!
-//! - 既定は無効。環境変数 `FANDHE_EDGE_HISTORY` が `"1"` と完全一致するときだけ有効で、それ以外は
-//!   ファイルもディレクトリも作らない。**有効にすると入力の全文が手元のファイルに残る**
-//! - 対象は `infer --text` のみ（`--id` 付きを含む）。`--input-file` は件数が多いため対象外
-//! - 置き場所は `serve::serve_dir()`（既定 `$HOME/Library/Application Support/fandhe-edge/`、
-//!   `FANDHE_EDGE_SERVE_DIR` で変わる）。無ければ 0700 で作り（作った後にパス指定で権限を直さない）、
-//!   symlink でない 0700 の実ディレクトリで所有者が自分のときだけ使う。ファイルは 0600。`history.jsonl` が
-//!   通常ファイルでない（symlink 等）・group / other の権限がある・所有者が自分でないなら書かない
-//! - 1 行は [`fandhe_edge_core::infer_history`] の形。`output` は stdout へ出した JSON の先頭 64 KiB までの控え
-//! - 追記は `history.lock` の排他（空くまで待つ。待ち続けにはならない。下の [`SAVE_LIMIT`]）の下で、`history.jsonl` を開いて検査し、その fd の
-//!   長さが上限 [`MAX_HISTORY_BYTES`] を超えていたら `history.jsonl.1` へ回して開き直してから `O_APPEND` で
-//!   1 回の `write_all`。検査に落ちたファイル（symlink・権限が緩い等）は回さず、触らない
-//! - 書き込みが途中で失敗したら、欠けた行が残らないよう元の長さへ戻す。回し（rename）に失敗したら書かない
-//! - 開く・回す処理は guard の `private_file`（置き場所の fd 起点の `openat`・`renameat`。`O_NOFOLLOW | O_NONBLOCK`・
-//!   fd の `fstat` で通常ファイルかつ `mode & 0o077 == 0` かつ所有者が自分）。検査と open の間に symlink・FIFO へ
-//!   差し替えても追わず、止まらない。検査の後はパスを引き直さない
-//! - `output` は読み直した JSON なので、キーの順・数値の表記は stdout のバイト列と一致しないことがある
-//! - 所有者が他人の置き場所（`FANDHE_EDGE_SERVE_DIR` を他人の 0700 のディレクトリへ向けて root で実行した場合）
-//!   には書かない。自分の uid は、置き場所に新規作成してすぐ消す空ファイルの所有者から得る（guard 側の doc）
-//! - 監督が worker を止めた場合（時間・RSS の超過）も、外側が出した `limit_exceeded` の行が残る
-//! - 限界: 保存を上限で打ち切った場合、その 1 行は残らないことがある。追記は 1 行 1 回の `write` なので通常は
-//!   行が欠けて残らないが、`write` が一部だけ書いて戻った（ディスクの空きが尽きた等）直後に打ち切ると、
-//!   長さを戻す前に終わって欠けた行が残りうる
-//! - 履歴に関する失敗は全部黙って捨てる。stdout・stderr・終了コードは有効でも無効でも変えない（REQ-33）
-//! - 通信はしない（REQ-38）。消すには `history.jsonl*` を消すだけ
+//! - 既定は無効。環境変数 `FANDHE_EDGE_HISTORY` が `"1"` と完全一致するときだけ有効で、それ以外はファイルもディレクトリも作らない。
+//!   **有効にすると入力の全文が手元のファイルに残る**。対象は `infer --text` のみ（`--input-file` は件数が多いため対象外）。
+//! - 置き場所は `serve::serve_dir()`。無ければ 0700 で作り、symlink でない 0700 の実ディレクトリで所有者が自分のときだけ使う（root で
+//!   他人の置き場所を指した場合は書かない）。ファイルは 0600。`history.jsonl` が通常ファイルでない・group / other の権限がある・
+//!   所有者が自分でないなら書かない。開く・回す処理は guard の `private_file`（fd 起点の `openat`・`renameat`。`O_NOFOLLOW | O_NONBLOCK`）。
+//! - 1 行は [`fandhe_edge_core::infer_history`] の形で、`output` は stdout へ出した JSON の先頭 64 KiB までを読み直した控え
+//!   （キーの順・数値の表記は stdout のバイト列と一致しないことがある）。
+//! - 追記は `history.lock` の排他の下で、`history.jsonl` を開いて検査し、長さが [`MAX_HISTORY_BYTES`] を超えていたら `history.jsonl.1` へ
+//!   回して開き直し、`O_APPEND` の 1 回の `write_all` で書く。検査に落ちたファイルは回さず触らない。書き込みが途中で失敗したら元の長さへ戻し、
+//!   回し（rename）に失敗したら書かない。
+//! - 保存は監督の時間・RSS の上限の外で独立した上限 [`SAVE_LIMIT`] を持ち、別スレッドで書いて間に合わなければ待たずに戻る。保存が停滞しても
+//!   判定と終了コードは変わらない。打ち切った場合その 1 行は残らないことがあり、`write` が一部だけ書いた直後だと欠けた行が残りうる。
+//! - 履歴に関する失敗は黙って捨て、stdout・stderr・終了コードは有効でも無効でも変えない（REQ-33）。通信はしない（REQ-38）。消すには `history.jsonl*` を消す。
 
 use std::fs::{self, File};
 use std::io::{self, Write};

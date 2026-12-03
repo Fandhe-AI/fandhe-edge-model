@@ -1,31 +1,17 @@
-//! `evaluate --previous-project-dir` の旧モデルとの比較（REQ-26・TASK-26.1・26.2・#488・#489。
-//! REQ-17・REQ-24・REQ-27・REQ-39）。
+//! `evaluate --previous-project-dir` の旧モデルとの比較（REQ-26・TASK-26.1・26.2・REQ-17・REQ-24・REQ-27・REQ-39）。
 //!
-//! # 役割
-//!
-//! 旧モデルは**再推論しない**。旧プロジェクトが 1 回限りの適用で保存した
-//! `candidates/<i>/evaluation_predictions.jsonl`（#445）を、旧の評価記録の `predictions_sha256`・
-//! `evaluation_sha256`・`definition_sha256` で束縛して読むだけ（照合と読み込みは `fandhe-edge-score` と
-//! 共有する [`check_record_binding`]・[`classify_predictions`]。再実装しない）。旧モデルの重み・ONNX は
-//! 読まない。旧プロジェクトは `Project::open`（cwd 配下・保持 fd 起点）で開き、書き込まない。新旧どちらの
-//! 台帳（`final_test_ledger/`）にも触れない（REQ-27 の 1 回限りと衝突しない）。
-//!
-//! # 手順（`evaluate` の `apply_once` の前に [`prepare_previous`]、`finish` の中で [`PreparedPrevious::compare`]）
-//!
-//! 1. 旧の `selection_record.json` → 選定候補 `i` → `candidates/i/evaluation_record.json`
-//!    （上限 `MAX_EVALUATION_RECORD_BYTES`。無ければ評価未完了として拒否）
-//! 2. 記録の束縛: `predictions_sha256` 必須、`definition_sha256` が旧の定義の正準化と一致、旧の凍結記録と
-//!    評価データが一致（`load_frozen_evaluation`）し記録とも一致、予測ファイル（上限 `MAX_PROJECT_FILE_BYTES`）の
-//!    sha256 が一致、行数 = `total`
-//! 3. 比較対象: 旧の `evaluation_sha256` が新の凍結 sha256 と同じなら `same`、異なれば `common_subset`。
-//!    どちらも id・input・正解ラベルがすべて一致するレコードを共通レコードとする（同じバイト列なら全件）
-//! 4. 正誤は評価器の `significance::correctness`（`is_correct` の公開入口）で各側のラベル空間で求め、
-//!    `regression::regression_report` で 2×2 と前提を得る（`n_common == 0` は件数 `null`、前提は
-//!    `compare_label_sets`）。`merges` の写像は実装しない
-//!
-//! 違反は `invalid_input`、上限超過は `limit_exceeded`（いずれも適用権を取る前）。比較は記録・報告のみで、
-//! 終了コード・合否・`package` の照合に使わない。p 値・有意性判定は出さない。推論関数へ渡す情報は増やさない
-//! （新側の正誤は適用済みの `Outcome` から求める。REQ-27）。
+//! - 旧モデルは**再推論しない**。旧プロジェクトが 1 回限りの適用で保存した `candidates/<i>/evaluation_predictions.jsonl` を、旧の評価記録の `predictions_sha256`・
+//!   `evaluation_sha256`・`definition_sha256` で束縛して読むだけ（照合と読み込みは `fandhe-edge-score` と共有する [`check_record_binding`]・[`classify_predictions`]）。
+//!   旧モデルの重み・ONNX は読まない。旧プロジェクトは `Project::open`（cwd 配下・保持 fd 起点）で開き、書き込まない。新旧どちらの台帳（`final_test_ledger/`）にも触れない（REQ-27 の 1 回限りと衝突しない）。
+//! - 手順（`evaluate` の `apply_once` の前に [`prepare_previous`]、`finish` の中で [`PreparedPrevious::compare`]）:
+//!   1. 旧の `selection_record.json` → 選定候補 `i` → `candidates/i/evaluation_record.json`（上限 `MAX_EVALUATION_RECORD_BYTES`。無ければ評価未完了として拒否）。
+//!   2. 記録の束縛: `predictions_sha256` 必須、`definition_sha256` が旧の定義の正準化と一致、旧の凍結記録と評価データが一致（`load_frozen_evaluation`）し記録とも一致、
+//!      予測ファイル（上限 `MAX_PROJECT_FILE_BYTES`）の sha256 が一致、行数 = `total`。
+//!   3. 比較対象: 旧の `evaluation_sha256` が新の凍結 sha256 と同じなら `same`、異なれば `common_subset`。どちらも id・input・正解ラベルがすべて一致するレコードを共通レコードとする。
+//!   4. 正誤は評価器の `significance::correctness` で各側のラベル空間で求め、`regression::regression_report` で 2×2 と前提を得る（`n_common == 0` は件数 `null`、前提は `compare_label_sets`）。
+//!      `merges` の写像は実装しない。
+//! - 違反は `invalid_input`、上限超過は `limit_exceeded`（いずれも適用権を取る前）。比較は記録・報告のみで、終了コード・合否・`package` の照合に使わず、p 値・有意性判定は出さない。
+//!   推論関数へ渡す情報は増やさない（新側の正誤は適用済みの `Outcome` から求める。REQ-27）。
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;

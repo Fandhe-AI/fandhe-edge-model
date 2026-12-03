@@ -1,86 +1,23 @@
-//! `infer --input-file` の一括推論と、その出力形（1 行 1 JSON）の例外を担う CLI 層の
-//! モジュール（REQ-33・REQ-21・REQ-39・TASK-33.4・#141）。
+//! `infer --input-file` の一括推論と、その出力形（1 行 1 JSON）の例外を担う CLI 層のモジュール（REQ-33・REQ-21・REQ-39・TASK-33.4）。
 //!
-//! # 呼び出し文脈
+//! `stages::infer` が開いた入力を [`emit_infer_batch`] へ `Read` として渡す（経路の閉じ込めは guard 層）。推論は `InferencePipeline::infer_batch`
+//! に委ね単体推論と同じ経路を通す（REQ-28）。推論関数へ渡すのは `input` だけで、`id` は出力用（評価契約）。
 //!
-//! CLI の `infer` 工程が `--input-file` の入力を開き、[`emit_infer_batch`] へ `Read` として
-//! 渡す（`stages::infer` から配線済み。#136・#141。入力ファイルを開く際の経路の閉じ込めも
-//! guard 層の責務で、ここではパスを扱わない）。推論は `fandhe-edge-runtime` の
-//! `InferencePipeline::infer_batch` に委ね、単体推論と同じ 1 系列の経路を通す（REQ-28）。
-//! 推論関数へ渡すのは各レコードの `input` だけで、`id` は出力の組み立てにのみ使う
-//! （評価契約「推論関数には input だけを渡す」）。
-//!
-//! # 出力契約
-//!
-//! REQ-33 は「1 呼び出しにつき JSON 1 つ」を原則とし、唯一の例外が `infer --input-file` の
-//! 1 行 1 JSON である（[`OutputMode::JsonLines`]。PoC-16 事前登録規約）。JSON 以外を stdout へ
-//! 混ぜない制約は例外でも維持する。新しいスキーマは作らない。
-//!
-//! - 成功（exit 0）: レコードごとに `JudgmentResult` の 1 行を入力順に出す（形は `--text` と同一）
-//! - 失敗: 全件の解析・検証・推論・`JudgmentResult` 構築の検証を書き込み前に終えるため、結果行は
-//!   1 行も出さず、`ErrorReport`（`{"code","message"}`）を 1 行だけ出す。失敗が複数あれば
-//!   入力順で最初のものを採る（決定的。優先規則は `compute_batch` の 1 つのループに集約。
-//!   1 レコードずつ読み・推論し、最初の失敗が出た時点で打ち切って即座に受け手へ送る）
-//! - `JudgmentResult` は検証の段階では作って即捨て、書き込みの段階で 1 件ずつ作り直して
-//!   書く。結果行を全件保持しないため、選択肢 ID が結果ごとに複製されて大きくなるメモリ消費
-//!   （選択肢 ID の合計長 × 件数）が入力に比例して膨らまない。保持するのは
-//!   `Prediction`（スコア総数に runtime 側の上限あり）と検証済みレコードのみ
-//! - 空行・空白のみの行は読み飛ばす。有効レコードが 0 件なら `invalid_input`（成功を装わない）
-//! - `--out`（#459。オーナー承認 2026-10-09）: 成功時だけ結果行（上と同一バイト列）を OUT へ書き、
-//!   stdout は要約 JSON 1 つ。失敗は `ErrorReport` を stdout へ出し OUT を作らない。結果行と
-//!   `ErrorReport` の書き分けは [`emit_infer_batch_split`]、OUT の閉じ込め・遅延作成は
-//!   `stages::infer` が担う
-//!
-//! # 実装しないもの（入出力契約の変更・後続作業。REQ-21・REQ-33）
-//!
-//! - PoC-16 の行単位エラー行（`status:"error"`）: バッチは all-or-nothing で部分成功を返さない。
-//!   spec（REQ-28・REQ-33）は行単位のエラーを求めておらず、`JudgmentStatus` の variant 追加は
-//!   契約変更になるため実装しない（2026-10-12 オーナー判断）
-//!
-//! # 資源上限（REQ-39・暫定）
-//!
-//! 入力は 1 行ずつ上限付きで読む（`read_until` を 1 行 `MAX_INFER_INPUT_BYTES + 2` バイトで
-//! 打ち切る）ため、バッファは高々 1 行分で、入力全体をメモリへ載せない。入力全体のバイト数は
-//! `MAX_INFER_BATCH_TOTAL_BYTES + 1` で読み取りを打ち切る。各レコードの `input` の復号後バイト長は
-//! その JSON 行以下なので、ファイルが上限内なら総入力バイトも上限内（JSON のオーバーヘッド分だけ
-//! 保守側）。件数は `MAX_INFER_BATCH_LEN`、1 行は `MAX_INFER_INPUT_BYTES` を、レコードを保持する
-//! 前に検査する。
-//!
-//! 処理時間は、入力の読み取り開始から出力開始までを 1 つの期限（`MAX_INFER_BATCH_DURATION`）で
-//! 数える。読み取り・推論・出力量の検証は専用スレッドで行い、呼び出し側が期限で待つため、
-//! 改行が来ない低速な `Read` や 1 件の推論の内部でブロックしても、超過は `limit_exceeded`
-//! で返る（スレッドは強制終了できず切り離して残る。CLI は 1 呼び出し 1 プロセスで、結果を
-//! 書いたら終了する前提）。協調的な確認（1 行ごと・1 件ごと）も併用する。CLI 経路は
-//! 公開経路は常にプロセス終了で回収する（下の「公開経路は回収を保証するモードだけ」）。
-//!
-//! 総出力量は書き込み前に全行の長さを合計して `MAX_INFER_BATCH_OUTPUT_BYTES` で拒否する。
-//!
-//! 時間上限の確定点は計算段階（読み取り・推論・出力量の検証）の 1 つだけで、期限内に全件の
-//! 計算が済んだ時点で結果は成功として確定する。計算中の超過は結果行なしの `ErrorReport`
-//! （`limit_exceeded`・exit 20）。書き出しと flush の完了後に期限を理由に失敗へ変えない。
-//! 書き出しの段階は、CLI 経路のウォッチドッグだけが扱う: 出力先が停止して
-//! `MAX_INFER_BATCH_OUTPUT_DURATION` を超えたらプロセスを exit 20（`limit_exceeded`）で終える。
-//! 既知の制限: 出力先が停止しているため `ErrorReport` は書けず、途中までの行が残りうる。この
-//! 場合は終了コードが唯一の判定根拠になる（書き込みをブロックしたまま待たないため）。
-//! ウォッチドッグの起動に失敗したら、上限なしで書かず `io::Error`（exit 70）で終える。
-//!
-//! # 公開経路は回収を保証するモードだけ（REQ-39）
-//!
-//! Rust のスレッドは外から止められない。期限超過後は計算スレッドを join せず結果を捨てて戻り
-//! （計算スレッドは 1 呼び出しにつき 1 本で、期限超過後に次の計算を起動しない）、停止した
-//! スレッドの回収は「エラー JSON を書いて flush した直後の `process::exit`」に頼る。この回収を
-//! 保証するため、crate の外から呼べる [`emit_infer_batch`]・[`emit_infer_batch_with_limits`] は
-//! 常にプロセス終了で回収するモード（CLI の 1 呼び出し 1 プロセス専用）で動き、回収しない
-//! モード（`StallPolicy::Leak`）は crate 内部（`pub(crate)`）とそのユニットテストに閉じ込める。
-//! 同様に、止まりうる同期処理（`Read::read` の読み取り・推論）を直接実行する関数
-//! （逐次読み取り・`compute_batch`）は crate 内部に限り、公開するのは停止を回収する `emit_*`
-//! だけとする（公開関数から直接呼ばれると、`Read::read` が返らない場合に時間上限を守れないため）。
-//!
-//! 長く動き続けるプロセス（将来の MCP サーバ。REQ-36・REQ-37）から推論する場合は、スレッドを
-//! 強制終了できないため、本関数を直接呼ばず CLI を子プロセスとして起動して隔離する前提とする
-//! （CLI では `infer_supervisor` が自己再実行の子プロセスとして配線済み。#577）。
-//!
-//! 証拠種別: テストハーネス（バイナリでの完走は `tests/pipeline_e2e.rs`、実バックエンドは #112/#113）。
+//! - 出力: REQ-33 の「1 呼び出しにつき JSON 1 つ」の唯一の例外が 1 行 1 JSON（[`OutputMode::JsonLines`]。PoC-16 事前登録規約）。
+//!   成功（exit 0）は `JudgmentResult` を入力順に 1 行ずつ（形は `--text` と同一）。JSON 以外を混ぜない。
+//! - 失敗: 全件の検証・推論を書き込み前に終えるため結果行は出さず `ErrorReport` を 1 行だけ出す。失敗が複数なら入力順で最初のものを採る
+//!   （`compute_batch`）。空行は読み飛ばし、有効レコード 0 件は `invalid_input`。
+//! - `--out`（オーナー承認 2026-10-09）: 成功時だけ結果行を OUT へ書き stdout は要約 JSON 1 つ。失敗は OUT を作らない
+//!   （[`emit_infer_batch_split`]。OUT の閉じ込め・遅延作成は `stages::infer`）。
+//! - 実装しない: PoC-16 の行単位エラー行（バッチは all-or-nothing。`JudgmentStatus` の追加は契約変更。2026-10-12 オーナー判断）。証拠種別: テストハーネス（完走は `tests/pipeline_e2e.rs`）。
+//! - 資源上限（REQ-39・暫定）: 1 行は `MAX_INFER_INPUT_BYTES + 2` で `read_until` を切り、入力全体は `MAX_INFER_BATCH_TOTAL_BYTES + 1`、
+//!   件数は `MAX_INFER_BATCH_LEN`、総出力は `MAX_INFER_BATCH_OUTPUT_BYTES` で拒否する。
+//! - 時間: 読み取り開始から出力開始までを `MAX_INFER_BATCH_DURATION` の 1 期限で数え、計算は専用スレッドで行う。超過は `limit_exceeded`
+//!   （exit 20）。書き出しの停止は CLI 経路のウォッチドッグ（`MAX_INFER_BATCH_OUTPUT_DURATION`）が exit 20 で終える（`ErrorReport` は
+//!   書けず終了コードだけが根拠）。ウォッチドッグの起動失敗は exit 70。
+//! - 回収（REQ-39）: 停止した計算スレッドは止められず、`ErrorReport` を flush した直後の `process::exit` で回収する。公開の
+//!   [`emit_infer_batch`]・[`emit_infer_batch_with_limits`] は常にこのモード（1 呼び出し 1 プロセス専用）で動き、`StallPolicy::Leak` と
+//!   止まりうる同期処理の直接実行は crate 内部に限る。長く動くプロセス（REQ-36・REQ-37）は CLI を子プロセスで起動して隔離する。
 
 use crate::args::{Command, InferSource};
 use crate::error_report::{ToErrorReport, default_message, emit_error_report};

@@ -1,28 +1,13 @@
-//! 下限基準（majority）との McNemar 比較の準備・実行・照合（REQ-25・REQ-27・#339）。
+//! 下限基準（majority）との McNemar 比較の準備・実行・照合（REQ-25・REQ-27）。
 //!
-//! # 呼び出し文脈
-//!
-//! - `evaluate` 工程が、最終 test の適用権を取る**前**に [`prepare_baseline`] で majority と必要件数を
-//!   確定し、適用後の `finish` 内で [`compare`] を呼んで評価記録へ残す
-//! - `package` 工程が、同じ [`prepare_baseline`] で計算し直した値で、評価記録の比較欄を
-//!   [`record_matches`] で照合する（記録の改変の検出）
-//! - `select` 工程が、同じ [`prepare_baseline`] の結果を [`selection_significance`] へ渡し、選定候補の
-//!   validation での有意性判定（Holm 補正後）を選定記録へ残す（#481。`package` は選定の再計算との
-//!   完全一致で照合する）
-//!
-//! 比較の部品（majority の作成・必要件数・McNemar・判定）は評価器 `fandhe-edge-eval` にあり、
-//! 本ファイルは定義・分割・記録との接続だけを持つ（評価ロジックを再実装しない。REQ-24）。
-//!
-//! # 評価の独立性（REQ-27）
-//!
-//! [`prepare_baseline`] が受け取るのは定義・全レコード・分割だけで、評価データ（凍結した最終 test の
-//! バイト列・凍結記録）は引数に無い。majority は分割の `train` に割り当てた行のラベルだけから作る
-//! （validation・test のラベルは含めない）。この「評価データを渡せない」シグネチャが独立性の型上の保証。
-//! 必要件数も定義（正準化ハッシュに含まれる事前登録）の仮定だけから求める。
-//!
-//! # エラー
-//!
-//! 準備の失敗はすべて `invalid_input`（64）で、message は固定語彙（データの本文・ラベルを含めない）。
+//! - `evaluate` 工程が、最終 test の適用権を取る**前**に [`prepare_baseline`] で majority と必要件数を確定し、適用後の `finish` 内で [`compare`] を呼んで評価記録へ残す。
+//! - `package` 工程が、同じ [`prepare_baseline`] で計算し直した値で、評価記録の比較欄を [`record_matches`] で照合する（記録の改変の検出）。
+//! - `select` 工程が、同じ [`prepare_baseline`] の結果を [`selection_significance`] へ渡し、選定候補の validation での有意性判定（Holm 補正後）を選定記録へ残す
+//!   （`package` は選定の再計算との完全一致で照合する）。
+//! - 比較の部品（majority の作成・必要件数・McNemar・判定）は評価器 `fandhe-edge-eval` にあり、本ファイルは定義・分割・記録との接続だけを持つ（評価ロジックを再実装しない。REQ-24）。
+//! - 評価の独立性（REQ-27）: [`prepare_baseline`] が受け取るのは定義・全レコード・分割だけで、評価データ（凍結した最終 test のバイト列・凍結記録）は引数に無い。majority は分割の `train` に
+//!   割り当てた行のラベルだけから作り（validation・test のラベルは含めない）、必要件数も定義（正準化ハッシュに含まれる事前登録）の仮定だけから求める。この「評価データを渡せない」シグネチャが独立性の型上の保証。
+//! - 準備の失敗はすべて `invalid_input`（64）で、message は固定語彙（データの本文・ラベルを含めない）。
 
 use fandhe_edge_core::definition::{BaselineComparisonAssumption, Definition};
 use fandhe_edge_core::evaluation_record::{

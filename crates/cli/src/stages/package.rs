@@ -1,98 +1,23 @@
-//! `package` 工程: 選定した候補から配布パッケージを組み立て、容量を計測する
-//! （REQ-30・REQ-32・REQ-33・REQ-39・TASK-33.1-2・#136）。
+//! `package` 工程: 選定した候補から配布パッケージを組み立て、容量を計測する（REQ-30・REQ-32・REQ-33・REQ-39・TASK-33.1-2）。
 //!
-//! # 手順
-//!
-//! 0. 開始時（ステージングを作る前）に評価データの凍結ハッシュを確認する（不一致・凍結記録の欠落は
-//!    `invalid_input` で停止。REQ-17）。評価データがあるプロジェクトは、選定候補の評価完了記録
-//!    （`candidates/<N>/evaluation_record.json`。`evaluate` が書く。#314）が無い限り
-//!    `invalid_input`（`evaluation has not been completed`）で拒否し、記録の ONNX・`artifact.json`・
-//!    評価データ・定義のハッシュが今の実体と一致しなければ
-//!    `evaluation record does not match the package` で拒否し、最終 test の台帳に適用完了が
-//!    記録されていなければ `evaluation has not been completed` で拒否する（成果物を読んだ後・ステージングを
-//!    作る前に確認する。[`verify_evaluation_record`]。REQ-27）
-//! 1. `selection_record.json`（`select` の記録）から選定候補を読み、`request.json`・`result.json`
-//!    を再検証つきで読み戻す（[`super::train::load_trained`]）。記録の `candidate_id`・添字の既定候補・
-//!    学習リクエストの `kind` の一致も確認する
-//! 2. 選定候補の学習ワーカー出力（`artifact.json`・ONNX ファイル）と登録済みの `definition.json`
-//!    （選択肢表）をステージングへ新規コピーする（既存の `package/` は拒否。上書きしない）。
-//!    tokenizer 表現（`qwen2_lora`）は `artifact.json` の参照欄どおりに `tokenizer.json`（語彙・特徴量変換の区分）と
-//!    外部データの shard（重みの区分）も複写し、複写後に記録の sha256 を再照合する（shard は流し読み。
-//!    計測の 1 ファイル上限は shard の上限。REQ-41・REQ-39・#662）
-//! 3. `artifact.json` の `onnx_sha256` とコピーした ONNX の sha256 の一致、および `kind`・
-//!    `label_order`・`max_bytes` の定義・選定候補との一致を確認する
-//!    （パッケージの自己整合性。**外部台帳による完全性検証〔#168〕の代替ではない**）
-//!    あわせて、公開前に `infer` と同じ検証（ガード層の形式許可リスト・ONNX の読み込み。
-//!    [`super::infer::load_backend`]）を通す
-//!    `train --smoke` の結果は `--allow-smoke`（検証専用）が無ければ拒否する（REQ-27）。
-//!    `--allow-smoke` の検証専用パッケージは最終 test を適用できないため、評価完了の確認を行わない
-//! 4. 定義の `limits.max_infer_p95_us` があるときだけ、`train` 分割の入力（[`latency_inputs`]）で
-//!    推論待ち時間 p95 を計測し（warmup 20・iters 1000 固定）、上限と照合する（REQ-31。#338）。
-//!    ステージングを作る前に行う。計測の失敗（推論失敗・時計の逆行・タイムアウト）は `runtime_error`（70）
-//! 5. 容量を計測し（[`measure_opened_files_with_limit`]。REQ-30）、利用者が設定した上限
-//!    （`limits.max_package_bytes`）を超えたら `limit_exceeded`。上限が無ければ照合しない
-//!    （既定の強制上限は無い。2026-10-06 オーナー判断）
-//!
-//! 校正（#497・REQ-22・REQ-30）: 選定候補の評価記録に `calibration` があるときだけ、`calibration.json`
-//! （[`PackageCalibration`]。T・τ と、配布する ONNX の sha256・定義の宣言順）を同梱し、容量内訳の
-//! `calibration` 枠に計上する。評価データが無い・`calibration:null` では書かない（`infer` は保留しない）。
-//! 校正を同梱するときは、配布用の `package/artifact.json` の末尾に `calibration_sha256`（`calibration.json`
-//! 全体の sha256）を追記し、`infer` が τ の改変・ファイルの削除を検出できるようにする
-//! （[`with_package_hashes`]。REQ-39）。続けて常に `definition_sha256`（`package/definition.json` のバイト列の
-//! sha256）を追記し、`infer` が定義の改変を検出できるようにする（版管理台帳の model ハッシュ〔配布用
-//! `artifact.json`〕が定義にも束縛される。#491）。候補側の `candidates/<N>/artifact.json` と、評価記録の
-//! `artifact_meta_sha256` の照合対象（候補側のバイト列）は変えない。校正なしでは学習ワーカーの出力のまま。
-//!
-//! 2・3・5 は `package.staging/` で行い、容量と p95 がともに上限内のときだけ `package/` へ原子的に名前替えして
-//! 公開する。途中の失敗・容量または p95 の上限超過ではステージングを片付け、`package/` を作らない
-//! （推論可能な場所に半端・超過のパッケージを残さない。既存の `package/` は事前に拒否し、
-//! 置き換えも削除もしない）。容量は計測して上限照合（`limit_exceeded` の判定）に使う。
-//!
-//! # 合否基準（#328・REQ-24・REQ-33）
-//!
-//! 定義ファイルの省略可能な `acceptance.min_accuracy_bp`（1 万分率）を、評価記録の
-//! `correct`/`total` と評価器の [`judge_min_accuracy`]（Wilson 95% 区間。pass / fail / undeterminable）
-//! で照合する（[`quality_from_acceptance`]）。基準が無ければ従来どおり `judgment:null`・
-//! `acceptance_defined:false`・exit 0。基準があり評価データが無ければ判定不能（exit 12）。
-//! 下限基準との比較（`baseline_comparison`。#339）の `verdict` は合否に使わず、評価記録の照合
-//! （改変検出）にだけ使う。`baseline_comparison` だけの定義は基準なしと同じ出力になる（#344）。
-//! `fail`（exit 10）・判定不能でも公開の関門は容量だけで、`package/` は公開する（合否は終了コードと
-//! JSON で伝える）。基準は定義の正準化ハッシュに含まれるため、`evaluate` の後に書き換えると
-//! 評価記録の `definition_sha256` 照合で `invalid_input` になる（REQ-27）。
-//!
-//! # 上限（#338・REQ-30・REQ-31・REQ-21）
-//!
-//! 定義ファイルの省略可能な `limits`（`max_infer_p95_us`・`max_package_bytes`）を、設定されたものだけ照合する。合否
-//! （`acceptance`）とは別で、超過は exit 20 とし合否より優先する（`resolve_package_outcome`）。
-//! p95 の計測入力は `train` 分割の `input` だけで（validation・test と凍結した評価データは使わない。
-//! REQ-27）、件数・総バイト数の上限で先頭から切り詰める。計測回数は利用者設定にしない。
-//! 証拠種別はテストハーネス（偽の時計・固定 fixture の ONNX）で、実機での p95 計測は人の担当である。
-//!
-//! # 計測値の出力（#340・REQ-30・REQ-31・REQ-33）
-//!
-//! exit 0・10・12・20 の stdout JSON の末尾に `capacity`（常に。5 構成要素の内訳・合計・上限〔未設定は
-//! `null`〕・`exceeded`・目安 `guideline_bytes`〔40MB〕・`over_guideline`）と
-//! `infer_p95`（`limits.max_infer_p95_us` があるときだけ。µs へ切り上げ。無ければ `null`。目標 `guideline_us`〔250ms〕・`over_guideline` つき）を載せる。
-//! 値は [`PackageRunResult::metrics`] で返し、`exceeded` は runtime の照合結果から写す（[`capacity_report`]・
-//! [`infer_p95_report`]。写像の不整合は公開前に `runtime_error`）。p95 は上限が無いとき計測しない。
-//! 目安・目標の超過（`over_guideline`。容量・p95 とも）は警告で、終了コード・`package/` の公開に影響しない（REQ-30）。
-//!
-//! 評価記録の `correct` は
-//! 外部台帳に記録されておらず、範囲内の書き換えは検出できない（#168 の完全性検証が対象）。
-//!
-//! # 版管理台帳（#491・REQ-39・TASK-39.3・TASK-39.6）
-//!
-//! `package` だけが `<project>/version_ledger.json`（形式は core の `version_ledger_record`）を書く。1 回の公開で
-//! 同じ `id`（`v<n>`。n は台帳の model 件数＋1）の 3 件を記録する: model ＝ 配布用 `package/artifact.json` の
-//! バイト列、data ＝ `data/train.jsonl`、experiment ＝ `selection_record.json`（[`next_version_ledger`]）。
-//! 既存の台帳があれば `package/` の有無によらず `version ledger already exists`（64）で止める（上書きしない）。
-//! `--previous-project-dir OLD` は OLD の台帳を読み（無い・不正は 64）、OLD の最新 model 版を、OLD の保持 fd
-//! 起点で読んだ `package/artifact.json` のバイト列の sha256 と照合し（不一致・欠落は 64
-//! `previous package does not match its version ledger`）、OLD の全件に今回の 3 件を足す。台帳は合否・容量の
-//! 確定後、`package/` の公開の直前に原子的に新規作成（一時名＋fsync＋NOREPLACE）して読み取り専用にし、
-//! 公開に失敗したら消す（[`finalize_staging`]）。data のハッシュは検査に使った `train.jsonl` のバイト列から計算する。
-//! 上限超過（exit 20）では公開しないので台帳も作らず、stdout にも `version` を載せない。台帳ファイル自体の
-//! 改変（読み取り専用を外して全体を書き直すこと）は検出しない（#491 の契約で範囲外）。
+//! - 手順: (0) 開始時（ステージングを作る前）に評価データの凍結ハッシュを確認する（不一致・記録の欠落は `invalid_input`。REQ-17）。評価データがあるプロジェクトは選定候補の評価完了記録
+//!   （`candidates/<N>/evaluation_record.json`）と最終 test の台帳の適用完了が無い限り `evaluation has not been completed`、記録のハッシュが実体と違えば `evaluation record does not match the package` で
+//!   拒否する（[`verify_evaluation_record`]。REQ-27）。(1) `selection_record.json` から選定候補を読み、`request.json`・`result.json` を再検証つきで読み戻す（[`super::train::load_trained`]）。
+//!   (2) 学習ワーカー出力（`artifact.json`・ONNX）と `definition.json` をステージングへ新規コピーする（既存の `package/` は拒否）。`qwen2_lora` は `tokenizer.json` と外部データの shard も複写して
+//!   記録の sha256 を再照合する（shard は流し読み。REQ-41・REQ-39）。(3) `artifact.json` の `onnx_sha256` と実体、`kind`・`label_order`・`max_bytes` の一致を確認し（外部台帳による完全性検証
+//!   〔TASK-39.3-2〕の代替ではない）、公開前に `infer` と同じ検証を通す（[`super::infer::load_backend`]）。`train --smoke` の結果は `--allow-smoke`（検証専用。評価完了の確認なし）が無ければ拒否する（REQ-27）。
+//!   (4) `limits.max_infer_p95_us` があるときだけ `train` 分割の入力（[`latency_inputs`]）で p95 を計測して照合する（REQ-31。失敗は `runtime_error`）。(5) 容量を計測し（REQ-30）、`limits.max_package_bytes`
+//!   を超えたら `limit_exceeded`（既定の強制上限は無い。2026-10-06 オーナー判断）。2・3・5 は `package.staging/` で行い、容量と p95 が上限内のときだけ `package/` へ原子的に名前替えして公開する。
+//! - 校正（REQ-22・REQ-30）: 評価記録に `calibration` があるときだけ `calibration.json`（[`PackageCalibration`]）を同梱し、配布用 `artifact.json` の末尾へ `calibration_sha256` と `definition_sha256` を追記して
+//!   `infer` が改変・削除を検出できるようにする（[`with_package_hashes`]。REQ-39）。候補側の `artifact.json` と評価記録の `artifact_meta_sha256` の照合対象は変えない。
+//! - 合否基準（REQ-24・REQ-33）: `acceptance.min_accuracy_bp` を評価記録の `correct`/`total` と [`judge_min_accuracy`]（Wilson 95% 区間）で照合する（[`quality_from_acceptance`]）。基準が無ければ `judgment:null`・exit 0、
+//!   基準があり評価データが無ければ exit 12。`fail`（exit 10）・判定不能でも `package/` は公開する（関門は容量だけ）。基準は正準化ハッシュに含まれ、`evaluate` の後の書き換えは `invalid_input`（REQ-27）。
+//!   評価記録の `correct` の範囲内の書き換えは外部台帳なしでは検出できない。
+//! - 上限と計測値（REQ-30・REQ-31・REQ-21・REQ-33）: `limits` は設定されたものだけ照合し、超過は exit 20 で合否より優先する。p95 の入力は `train` 分割の `input` だけ（REQ-27）。stdout の末尾に `capacity`・`infer_p95`
+//!   （目安・目標の `over_guideline` は警告のみで終了コード・公開に影響しない）を載せる（[`PackageRunResult::metrics`]）。証拠種別: テストハーネス（偽の時計・固定 fixture の ONNX）で、実機の p95 計測は人の担当。
+//! - 版管理台帳（REQ-39・TASK-39.3・TASK-39.6）: `package` だけが `<project>/version_ledger.json` を書く。1 回の公開で `v<n>` の 3 件（model・data・experiment。[`next_version_ledger`]）を記録し、既存の台帳があれば
+//!   `version ledger already exists`（64）。`--previous-project-dir OLD` は OLD の最新 model 版を `package/artifact.json` の sha256 と照合してから OLD の全件に足す（不一致は 64）。台帳は公開の直前に原子的に新規作成して
+//!   読み取り専用にし、公開に失敗したら消す（[`finalize_staging`]）。上限超過（exit 20）では台帳も作らず `version` も載せない。台帳ファイル自体の改変は検出しない（#491 の契約で範囲外）。
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -721,27 +646,21 @@ fn baseline_matches(
     }
 }
 
-/// 選定候補の評価完了記録を読み、公開する成果物・評価データ・定義と一致することを確認する
-/// （REQ-27・#314）。
+/// 選定候補の評価完了記録を読み、公開する成果物・評価データ・定義と一致することを確認する（REQ-27）。
 ///
-/// 記録が無ければ `evaluation has not been completed`、解析できなければ
-/// `evaluation record is invalid`、いずれかの値が一致しなければ
-/// `evaluation record does not match the package`（いずれも `invalid_input`）。
+/// 記録が無ければ `evaluation has not been completed`、解析できなければ `evaluation record is invalid`、
+/// いずれかの値が一致しなければ `evaluation record does not match the package`（いずれも `invalid_input`）。
+/// 記録の `config_id`（期待する代表構成 ID）・`total`（凍結した評価データの件数）・`correct <= total` も照合する。
 ///
-/// 記録の `config_id`（期待する代表構成 ID）・`total`（凍結した評価データの件数）・`correct <= total`
-/// も照合する（他の構成の記録・件数や正解数の改変を公開に使わせない）。
+/// 記録ファイルに加えて、最終 test の台帳（`final_test_ledger/`。適用ロックと封印つき事前登録）がその代表構成・重みの
+/// 適用完了を記録していることを照合する（台帳に完了が無ければ `evaluation has not been completed`。記録の偽造だけでは公開できない）。
 ///
-/// 記録ファイルに加えて、最終 test の台帳（`final_test_ledger/`。適用ロックと封印つき事前登録）が
-/// その代表構成・重みの適用完了を記録していることを照合する（台帳に完了が無ければ
-/// `evaluation has not been completed`。記録の偽造だけでは公開できない）。
+/// 下限基準との比較欄は、定義と記録で欄の有無が一致することと、majority・必要件数・判定を train 分割と定義から、`baseline_correct` を
+/// 凍結した評価データから計算し直した値との一致を確認する。`b`・`c` の同量ずらしは検出できない（[`record_matches`] の doc）。
+/// 判定（`verdict`）は照合するだけで合否には使わない。
 ///
-/// 下限基準との比較欄（#339）は、定義と記録で欄の有無が一致することと、majority・必要件数・判定を
-/// train 分割と定義から、`baseline_correct` を凍結した評価データから計算し直した値との一致を確認する。
-/// `b`・`c` の同量ずらしは検出できない（[`record_matches`] の doc。#168）。判定（`verdict`）は
-/// 照合するだけで合否には使わない（#339・#344）。
-///
-/// **台帳ファイル自体もプロジェクトへ書き込める主体なら丸ごと作り直せる**ため、本確認は外部台帳による
-/// 完全性の検証（#168・TASK-39.3-2）の代替ではない。
+/// **台帳ファイル自体もプロジェクトへ書き込める主体なら丸ごと作り直せる**ため、本確認は外部台帳による完全性の検証
+/// （TASK-39.3-2）の代替ではない。
 fn verify_evaluation_record(
     project: &Project,
     (selection, selection_sha256): (&SelectionRecord, &Sha256Digest),
@@ -943,7 +862,7 @@ fn assemble_and_measure(
         tokenizer.map(|(refs, _)| refs),
     )?;
     // 1 ファイルの計測上限は、shard を持つ tokenizer 表現だけ重み専用の上限（2 GiB）にする（fstat のみで
-    // アロケーションしない。`select` と同じ。オーナー判断 2026-10-29・REQ-39・#662）。
+    // アロケーションしない。`select` と同じ。オーナー判断 2026-10-29・REQ-39）。
     let file_limit = if tokenizer.is_some() {
         MAX_SHARD_FILE_BYTES
     } else {
@@ -979,7 +898,7 @@ fn staged<'a>(files: &'a [StagedFile], name: &str) -> Result<(&'a File, &'a Path
 }
 
 /// 複写後の語彙ファイル・tokenizer.json・shard を、記録の sha256 と照合する（保持 fd を先頭へ戻して読む。
-/// shard は GiB 級のため固定長バッファで流し読みする。オーナー判断 2026-10-29・REQ-39・#662）。
+/// shard は GiB 級のため固定長バッファで流し読みする。オーナー判断 2026-10-29・REQ-39）。
 ///
 /// 検出できるのは保持 fd の実体（同じ inode）への書き換えだけ。ステージング内で名前を別の実体へ rename で
 /// 差し替える攻撃は、照合から公開までの競合として検出外（ステージングは 0700 の所有者専用で、旧方式のパス

@@ -1,27 +1,14 @@
-//! 7 工程（`register → inspect → train → evaluate → select → package → infer`）の完走確認
-//! （REQ-33 正常系・TASK-33.1-2・#136）。実バイナリ `fandhe-edge` を非対話で順に実行する。
+//! 7 工程（`register → inspect → train → evaluate → select → package → infer`）の完走確認（REQ-33 正常系・TASK-33.1-2）。実バイナリ `fandhe-edge` を非対話で順に実行する。
 //!
-//! # 証拠の種別
+//! 証拠の種別: テストハーネス。学習ワーカーは MLX 不要の**偽ワーカー**（本ファイル自身）で、ONNX は共有 fixture（`fixtures/onnx_parity/{c1,c3}.onnx`。生成元は同 `PROVENANCE.md`）を
+//! そのまま配置する。学習・validation 予測の中身は実 trainer のものではない（実 trainer での完走は `sandbox_pipeline_real_trainer.rs`〔`#[ignore]`・`make test-trainer-integration`〕。
+//! 同テストも launcher・`log` が偽物で、評価データなしの `evaluate`〔`skipped`〕経路のみを通す）。学習データは本ファイルが生成する合成データのみで、個人情報・機密を含まない。
 //!
-//! テストハーネス。学習ワーカーは MLX 不要の**偽ワーカー**（本ファイル自身。下記）で、ONNX は
-//! 共有 fixture（`fixtures/onnx_parity/{c1,c3}.onnx`。生成元は同 `PROVENANCE.md`）をそのまま
-//! 配置する。学習・validation 予測の中身は実 trainer のものではない（実 trainer での完走は
-//! `sandbox_pipeline_real_trainer.rs`〔`#[ignore]`・`make test-trainer-integration`〕。同テストも
-//! launcher・`log` が偽物のテストハーネスで、評価データなしの `evaluate`〔`skipped`〕経路のみを
-//! 通す）。学習データは本ファイルが生成する合成データのみで、個人情報・機密を含まない。
+//! `harness = false` の単一バイナリにする理由: `crates/train/tests/worker_process.rs` と同じ方式で、本ファイル自身を学習ワーカーの `python`（`<trainer>/.venv/bin/python3` を本バイナリへの
+//! symlink にする）として渡し、`main()` が argv で「偽ワーカー」か「テストランナー」かを分岐する。`run_train` は子の環境を `env_clear()` するため、環境変数では挙動を渡せない。
 //!
-//! # なぜ `harness = false` の単一バイナリか
-//!
-//! `crates/train/tests/worker_process.rs` と同じ方式。本ファイル自身を学習ワーカーの `python`
-//! として渡し（`<trainer>/.venv/bin/python3` を本バイナリへの symlink にする）、`main()` が
-//! argv で「偽ワーカー」か「テストランナー」かを分岐する。`run_train` は子の環境を
-//! `env_clear()` するため、環境変数では挙動を渡せない。
-//!
-//! # 偽ワーカーの挙動
-//!
-//! 学習リクエストを検証つきで読み、`<root>/<out_dir>` に kind ごとの fixture ONNX と `artifact.json`
-//! を置き、結果 JSON を 1 行出す。validation 予測は c1 が常に `alpha`、c3 が入力の先頭の語
-//! （合成データの正解ラベルと一致）とする（正解率に差を付けて選定を確認するため）。
+//! 偽ワーカーの挙動: 学習リクエストを検証つきで読み、`<root>/<out_dir>` に kind ごとの fixture ONNX と `artifact.json` を置き、結果 JSON を 1 行出す。validation 予測は c1 が常に `alpha`、
+//! c3 が入力の先頭の語（合成データの正解ラベルと一致）とする（正解率に差を付けて選定を確認するため）。
 
 #[path = "support/cli_env.rs"]
 mod cli_env;
