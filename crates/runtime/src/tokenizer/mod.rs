@@ -1,42 +1,21 @@
-//! Qwen2 系 `tokenizer.json`（HF 形式の byte-level BPE）の読み込みと検証
-//! （REQ-41・REQ-39・REQ-32・TASK-41.4-2・#410。親 #408）。
+//! Qwen2 系 `tokenizer.json`（HF 形式の byte-level BPE）の読み込みと検証（REQ-41・REQ-39・REQ-32・TASK-41.4-2）。
 //!
-//! # 役割と境界
+//! 配布パッケージへ同梱するトークナイザー定義を、Python なしで推論ランタイムが使える形（[`TokenizerSpec`]）に検証つきで読み込む。
+//! 正規化と事前分割（`pretokenize`）、BPE（`bpe`）による [`TokenizerSpec::encode`] と chat template の id 列組み立て
+//! [`TokenizerSpec::build_chat_ids`] も持つ。学習側と共有するゴールデンベクタとの全件一致は `tests/tokenizer_golden.rs`（合成は CI、
+//! 実物は実機前提の `#[ignore]`）と `tests/env_isolation.rs`（`env -i`）が確かめる。
 //!
-//! 配布パッケージへ同梱するトークナイザー定義を、Python なしで推論ランタイムが使える形
-//! （[`TokenizerSpec`]）に検証つきで読み込む。前段の正規化と事前分割
-//! （NFC・Split 状態機械。`pretokenize`。#411）、BPE（`bpe`）による [`TokenizerSpec::encode`] と
-//! chat template の id 列組み立て [`TokenizerSpec::build_chat_ids`]（#412）も持つ。
-//! 学習側と共有するゴールデンベクタとの全件一致は `tests/tokenizer_golden.rs`（合成は CI、
-//! 実物は実機前提の `#[ignore]`）と `tests/env_isolation.rs`（`env -i`）が確かめる（#413）。
-//!
-//! # 特殊トークンと長さの上限（REQ-39）
-//!
-//! - `encode` は本文中の `<|im_start|>` 等を照合せず、ふつうの文字として扱う。特殊 id は
-//!   `build_chat_ids` だけが id で挿入する（本文によるプロンプト注入を塞ぐ）
-//! - 本文の上限は [`MAX_ENCODE_BYTES`]（NFC の前後）。超過は切り詰めず
-//!   [`TokenizeError::InputTooLong`]。`build_chat_ids` は区間ごとに encode するため、各区間が
-//!   この上限以下で、出力は区間のバイト数の合計で頭打ちになる
-//! - token 列長の上限（`max_seq_length`）は本モジュールでは持たない。学習側と同じく、採点・推論
-//!   工程が定義値と照合して拒否する
-//!
-//! 検証条件の参照実装は `trainer/tools/poc26/qwen2_tokenizer.py` の `Qwen2Tokenizer.__init__`・
-//! `_check_pipeline`（同じ条件・同じ順序）。対応範囲外の項目は黙って誤変換せず、対応範囲を示す
-//! [`TokenizerLoadError::Unsupported`] で拒否する（fail-closed）。項目は許可リストで照合し、
-//! 未知のキーも拒否する（参照実装より厳しい）。
-//!
-//! # 資源上限（REQ-39）
-//!
-//! - ファイルは [`fandhe_edge_core::fs::read_bounded`] で [`MAX_TOKENIZER_JSON_BYTES`] まで
-//!   読み込む前に確認する。経路の閉じ込め（`safe_join` 相当）は呼び出し側（ガード層）の責務
-//!   （`OnnxBackend::load_path` と同じ分担）
-//! - JSON の深さ・コンテナ要素数は [`json`] が確保前に判定する。vocab・merges・added_tokens の
-//!   件数と文字列長も、変換先のコンテナを確保する前に判定する。一時的な値の木は検証後に捨てる
-//!   （入力 16 MiB 由来の定数倍で頭打ち）
-//! - `load_path` は sha256 を照合してから解析する。不一致は [`TokenizerLoadError::IntegrityMismatch`]
-//!
-//! エラーメッセージは英語で、入力中の token 文字列・キー名・値は載せない（security.md）。
-//! 依存は追加していない（JSON は [`json`] の自作。#409 のオーナー判断）。
+//! - 特殊トークン（REQ-39）: `encode` は本文中の `<|im_start|>` 等を照合せずふつうの文字として扱う。特殊 id は `build_chat_ids` だけが
+//!   id で挿入する（本文によるプロンプト注入を塞ぐ）
+//! - 本文の上限は [`MAX_ENCODE_BYTES`]（NFC の前後）で、超過は切り詰めず [`TokenizeError::InputTooLong`]。`build_chat_ids` は区間ごとに
+//!   encode するため出力は区間のバイト数の合計で頭打ちになる。token 列長の上限（`max_seq_length`）は持たず、採点・推論工程が定義値と照合して拒否する
+//! - 検証条件の参照実装は `trainer/tools/poc26/qwen2_tokenizer.py` の `Qwen2Tokenizer.__init__`・`_check_pipeline`（同じ条件・同じ順序）。
+//!   対応範囲外の項目は黙って誤変換せず [`TokenizerLoadError::Unsupported`] で拒否し（fail-closed）、未知のキーも拒否する（参照実装より厳しい）
+//! - 資源上限（REQ-39）: ファイルは [`fandhe_edge_core::fs::read_bounded`] で [`MAX_TOKENIZER_JSON_BYTES`] まで読み込む前に確認する
+//!   （経路の閉じ込め〔`safe_join` 相当〕は呼び出し側〔ガード層〕の責務。`OnnxBackend::load_path` と同じ分担）。JSON の深さ・コンテナ要素数は
+//!   [`json`] が確保前に判定し、vocab・merges・added_tokens の件数と文字列長も変換先を確保する前に判定する（入力 16 MiB 由来の定数倍で頭打ち）。
+//!   `load_path` は sha256 を照合してから解析し、不一致は [`TokenizerLoadError::IntegrityMismatch`]
+//! - エラーメッセージは英語で、入力中の token 文字列・キー名・値は載せない（security.md）。JSON は [`json`] の自作で依存は追加しない（オーナー判断 #409）
 
 mod bpe;
 mod json;

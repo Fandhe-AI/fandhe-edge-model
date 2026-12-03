@@ -1,23 +1,21 @@
-//! 正規化と活性化の演算カーネル（REQ-41・REQ-32・TASK-41.7-4・#418）。
+//! 正規化と活性化の演算カーネル（REQ-41・REQ-32・TASK-41.7-4）。
 //!
-//! # 役割
-//!
-//! `docs/design/qwen2-scoring-onnx-ops.md` 3 節で担当 #418 とされた 5 演算
-//! （ReduceMean・ReduceSum・Sigmoid・Softmax・LogSoftmax）だけを実装する。
-//! RMSNorm の残り（Mul・Add・Sqrt・Reciprocal）と SiLU の Mul は #416 の担当。
-//! Relu・Erf は autoregressive（REQ-19b）の位置 id の下限と GELU 用に追加した（#420。Qwen2 の一覧外）。
+//! `docs/design/qwen2-scoring-onnx-ops.md` 3 節で本モジュールの担当とされた 5 演算
+//! （ReduceMean・ReduceSum・Sigmoid・Softmax・LogSoftmax）に、autoregressive（REQ-19b）の位置 id の下限と
+//! GELU 用の Relu・Erf を加えて実装する（Qwen2 の一覧外）。RMSNorm の残り（Mul・Add・Sqrt・Reciprocal）と
+//! SiLU の Mul は [`super::arith`] の担当。
 //!
 //! # 契約
 //!
-//! - 実行器へは未接続。許可リスト照合（演算×属性×dtype×rank）は別の担当（#581・#420）。
-//!   opset 13 より意図して狭めた: ReduceMean・Softmax・LogSoftmax は axis=-1 固定、
-//!   ReduceMean は keepdims=1 固定、ReduceSum は keepdims=0 固定で空 axes は全縮約
+//! - 許可リスト照合（演算×属性）は実行器（`onnx::scoring`）の責務。本カーネルは opset 13 より意図して狭めた:
+//!   ReduceMean・Softmax・LogSoftmax は axis=-1 固定、ReduceMean は keepdims=1 固定、
+//!   ReduceSum は keepdims=0 固定で空 axes は全縮約
 //! - 計算は f32。グラフ出力を作る Softmax だけ f64（[`softmax_last_axis_f64`]。C1・C3 と同じ実装を再利用）
 //! - 数値安定化: Softmax 系は行ごとに max を引いてから exp する（`exp` のあふれ防止）。
-//!   Sigmoid は符号で式を分け `exp` の引数を常に非正にする。
-//!   Softmax 系の行に NaN・±inf があれば [`OpError::NonFinite`]（因果マスクは有限の -1e30 を使うため当たらない）
+//!   Sigmoid は符号で式を分け `exp` の引数を常に非正にする。Softmax 系の行に NaN・±inf があれば
+//!   [`OpError::NonFinite`]（因果マスクは有限の -1e30 を使うため当たらない）
 //! - 縮約・合計は添字の昇順に加算し、スレッド数に依存させない（REQ-28）。Softmax 系は行を 1 ワーカーが
-//!   全体処理し（行内の順序は不変）、行を単位に並列化する（#648）。ReduceMean・ReduceSum は単一スレッド
+//!   全体処理し（行内の順序は不変）、行を単位に並列化する。ReduceMean・ReduceSum は単一スレッド
 //! - 形状は [`element_count`]・[`Tensor::new`] で上限照合してから確保する（REQ-39）。panic しない
 
 use super::arith::{map1, par_collect};

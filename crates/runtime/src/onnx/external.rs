@@ -1,26 +1,22 @@
-//! ONNX の外部データ（分割した重み）の解決（REQ-32・REQ-39・REQ-41・TASK-41.7-8・#581）。
+//! ONNX の外部データ（分割した重み）の解決（REQ-32・REQ-39・REQ-41・TASK-41.7-8）。
 //!
-//! # 役割と呼び出し文脈
-//!
-//! 追加学習の種類（Qwen2.5-1.5B 級。bf16 で約 3.1 GB〔推定〕）は重みを 2 GiB 以下の shard に
-//! 分け、ONNX の `external_data` で参照する。本モジュールは [`super::proto`] が保留した参照を、
-//! 呼び出し側が渡す閉じ込め済みの `File` から読んで実体に置き換える。呼び出し元は
-//! [`super::OnnxBackend::from_bytes_with_shards`]（`qwen2_lora`。#434）。C1・C3 は
+//! 追加学習の種類（Qwen2.5-1.5B 級。bf16 で約 3.1 GB〔推定〕）は重みを 2 GiB 以下の shard に分け、
+//! ONNX の `external_data` で参照する。本モジュールは [`super::proto`] が保留した参照を、呼び出し側が
+//! 渡す閉じ込め済みの `File` から読んで実体に置き換える。呼び出し元は
+//! [`super::OnnxBackend::from_bytes_with_shards`]（`qwen2_lora`）。C1・C3 は
 //! [`super::STRICT_MODEL_LIMITS`] で外部データを拒否したまま。
-//!
-//! # 契約
 //!
 //! - 経路の閉じ込め: runtime はパスを開かない。呼び出し側が `ConfinedPackage::open_member`
 //!   （ガード層。TOCTOU を避ける fd 起点の open）で開いた `File` だけを受け取る。字句の検査として
 //!   location は単一のファイル名（`[A-Za-z0-9._-]`、先頭は `.` 以外）に限る
 //! - 完全性: shard ごとに呼び出し側が渡す期待 sha256 と、読みながら計算した値を照合する。
 //!   不一致なら復号済みの値をすべて捨てる（fail-closed）。ONNX 内の `checksum` は信用しない
-//! - 資源: 件数・shard ごとの fstat サイズ・合計を、1 バイトも読む前に上限と照合する。
-//!   参照範囲の重なりを拒否し（同じ領域を何度も参照させて確保量を増幅させない）、確保は
-//!   `try_reserve_exact`。shard は固定長バッファで 1 回だけ流し読みし、生バイトの全量を保持しない。
-//!   shard 単位で並列に読む（#675）。確保は読む前に済んでおり、並列で増えるのはスレッドごとのバッファだけ
-//! - 保持形式: bf16 は `u16` のまま保持する（f32 へ全量展開すると1.5B で約 6.2 GB〔推定〕となり、
-//!   当時の RSS 安全上限 8 GiB に近かった。#581。現行の上限は 24 GiB〔#654〕）。f32 への展開は Gemm・Gather のカーネル内（#416・#417）。RSS の実測は #421・#435
+//! - 資源: 件数・shard ごとの fstat サイズ・合計を、1 バイトも読む前に上限と照合する。参照範囲の重なりを
+//!   拒否し（同じ領域を何度も参照させて確保量を増幅させない）、確保は `try_reserve_exact`。shard は固定長
+//!   バッファで 1 回だけ流し読みし、生バイトの全量を保持しない。shard 単位で並列に読むが、確保は読む前に
+//!   済んでおり、並列で増えるのはスレッドごとのバッファだけ
+//! - 保持形式: bf16 は `u16` のまま保持する（f32 へ全量展開すると 1.5B で約 6.2 GB〔推定〕と保持量が約 2 倍に
+//!   なる）。f32 への展開は Gemm・Gather のカーネル内で行う
 
 use super::proto::{DT_BFLOAT16, DT_FLOAT, DT_INT64, ExternalRef, GraphProto, TensorData};
 use super::{ExternalDataLimits, OnnxLoadError};

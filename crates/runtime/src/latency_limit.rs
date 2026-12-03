@@ -1,27 +1,21 @@
-//! 利用者設定の待ち時間上限と p95 の照合（REQ-31 異常系・REQ-21・TASK-31.2・#129）。
+//! 利用者設定の待ち時間上限と p95 の照合（REQ-31 異常系・REQ-21・TASK-31.2）。
 //!
-//! 計測（`latency`。#127）と p95 算出（`latency_report`。#128）の結果を、利用者が設定した上限と
-//! 突き合わせて [`LimitBreach::Latency`] を作る「上限超過ハンドラ」。CLI の `package`／bench 工程
-//! （`stages::package`。#338）が、ここで得た [`LatencyLimitCheck::breach`] を
-//! [`crate::package_outcome::resolve_package_outcome`] へ渡して終了コード 20（`limit_exceeded`）を得る。
+//! 計測（`latency`）と p95 算出（`latency_report`）の結果を、利用者が設定した上限と突き合わせて
+//! [`LimitBreach::Latency`] を作る「上限超過ハンドラ」。CLI の `package`／bench 工程（`stages::package`）が、
+//! ここで得た [`LatencyLimitCheck::breach`] を [`crate::package_outcome::resolve_package_outcome`] へ渡して
+//! 終了コード 20（`limit_exceeded`）を得る。
 //!
-//! # 設計上の不変条件
-//!
-//! - 判定は利用者の設定値に対して行う。250ms（`REFERENCE_P95_NS`）は初期値の参考であり、
-//!   `Default` もコンストラクタからの参照も持たない（事実上の閾値にしない）
-//! - 境界規則（`>` で超過・`==` は合格）は [`LimitBreach::latency_if_exceeded`] の 1 箇所に集約されており、
-//!   本モジュールは再実装せず 1 回だけ呼ぶ
+//! - 判定は利用者の設定値に対して行う。250ms（`REFERENCE_P95_NS`）は初期値の参考であり、`Default` も
+//!   コンストラクタからの参照も持たない（事実上の閾値にしない）
+//! - 境界規則（`>` で超過・`==` は合格）は [`LimitBreach::latency_if_exceeded`] の 1 箇所に集約し、本モジュールは
+//!   再実装せず 1 回だけ呼ぶ
 //! - 終了コードの決定は `resolve_package_outcome` に一本化する。本モジュールは終了コードを持たず、
 //!   優先順（上限超過 > 不合格 > 判定不能 > ok）を迂回する経路を作らない
 //! - 上限値は外部入力として 0・[`MAX_LATENCY_TIMEOUT_NS`] 超・ms 換算のオーバーフローを拒否する（REQ-39）
-//!
-//! # 範囲外（実装済みを装わない）
-//!
-//! - 上限値の取り込み: 定義ファイルの `limits.max_infer_p95_us`（µs）から CLI の `package` 工程が
-//!   取り込み・照合する（#338）。CLI 引数からの取り込みは未実装。p95 値の JSON 出力は cli の `package`（#340）
-//! - 上限ちょうどの境界判定は確認済み（`tests/latency_limit_boundary.rs`。TASK-31.3・#130）
-//! - [`crate::latency::LatencyError`]（推論 1 回・計測全体の時間上限。REQ-39）は REQ-31 の p95 照合とは別物
-//! - 実機（静かな Mac）での実計測は人間の作業。テストの証拠種別はテストハーネス（偽の時計・模擬バックエンド）
+//! - 範囲外: 上限値の取り込みは CLI の `package` 工程が定義ファイルの `limits.max_infer_p95_us`（µs）から行う
+//!   （CLI 引数からの取り込みは未実装。p95 値の JSON 出力も cli の `package`）。[`crate::latency::LatencyError`]
+//!   （推論 1 回・計測全体の時間上限。REQ-39）は REQ-31 の p95 照合とは別物。実機（静かな Mac）での実計測は人間の作業で、
+//!   テストの証拠種別はテストハーネス（偽の時計・模擬バックエンド。上限ちょうどの境界は `tests/latency_limit_boundary.rs`。TASK-31.3）
 
 use crate::latency::MAX_LATENCY_TIMEOUT_NS;
 use crate::latency_report::LatencyReport;

@@ -1,28 +1,21 @@
-//! `qwen2_lora`・`autoregressive` の採点グラフの実行器（REQ-41・REQ-19b・REQ-32・REQ-28・REQ-39・
-//! TASK-41.6-5・#434・#420）。
-//!
-//! # 役割と呼び出し文脈
+//! `qwen2_lora`・`autoregressive` の採点グラフの実行器（REQ-41・REQ-19b・REQ-32・REQ-28・REQ-39・TASK-41.6-5）。
 //!
 //! 学習ワーカー（`qwen2_onnx.py::export_scoring_onnx`）が書き出した LoRA 統合済みの採点グラフ
-//! （`ids: INT64 [1,T]` → `probs: FLOAT [1,K]`）を、#416〜#419 の演算カーネル
-//! （[`super::ops`]）だけで実行する。[`super::OnnxBackend`] の `Inner::Scoring` から呼ばれる。
-//! 前処理（chat template の id 列）は [`crate::preprocess::TokenizerPreprocessor`]。
-//! `autoregressive`（`kinds/autoregressive.py::_export_ar_onnx`。重みは内蔵）も同じ実行器で読み、
-//! 前処理は C3 と同じ `ByteEncodingPreprocessor`。選択肢の展開はグラフ内で行うので入力は常に `ids [1,T]`。
+//! （`ids: INT64 [1,T]` → `probs: FLOAT [1,K]`）を、演算カーネル（[`super::ops`]）だけで実行する。
+//! [`super::OnnxBackend`] の `Inner::Scoring` から呼ばれる。前処理（chat template の id 列）は
+//! [`crate::preprocess::TokenizerPreprocessor`]。`autoregressive`（`kinds/autoregressive.py::_export_ar_onnx`。
+//! 重みは内蔵）も同じ実行器で読み、前処理は C3 と同じ `ByteEncodingPreprocessor`。
+//! 選択肢の展開はグラフ内で行うので入力は常に `ids [1,T]`。
 //!
-//! # 汎用 ONNX ランタイムではない
-//!
-//! 書き出し順（トポロジカル順）にノードを走査して演算名で既存カーネルへ振り分ける、**許可リスト付きの
+//! 汎用 ONNX ランタイムではない。書き出し順（トポロジカル順）にノードを走査して演算名で既存カーネルへ振り分ける、**許可リスト付きの
 //! 有界インタプリタ**。許可は `docs/design/qwen2-scoring-onnx-ops.md` §3 の 28 種 × domain（既定のみ）×
-//! 属性（書き出し器が書く固定値のみ）で、外れたものは読み込み時に
-//! [`OnnxLoadError::UnsupportedGraph`] で拒否する（fail-closed）。dtype と rank は実行時に
-//! カーネルが検査し、不一致は [`BackendError::Failed`] になる。
+//! 属性（書き出し器が書く固定値のみ）で、外れたものは読み込み時に [`OnnxLoadError::UnsupportedGraph`] で
+//! 拒否する（fail-closed）。dtype と rank は実行時にカーネルが検査し、不一致は [`BackendError::Failed`] になる。
 //!
 //! # 資源
 //!
-//! - bf16 の重みは `Cast(to=FLOAT)` で f32 に展開せず、`u16` のまま保持した遅延 f32 として
-//!   Gemm の B と Gather の data にだけ渡す（カーネル内で参照行だけ展開。設計書 §2・§4）
-//! - 中間値は最後の消費で解放する（1.5B 級の RSS を有界にする）
+//! - bf16 の重みは `Cast(to=FLOAT)` で f32 に展開せず、`u16` のまま保持した遅延 f32 として Gemm の B と
+//!   Gather の data にだけ渡す（カーネル内で参照行だけ展開。設計書 §2・§4）。中間値は最後の消費で解放する
 //! - ノード境界ごとに期限を確認する。要素数・rank の上限はカーネルが `checked_mul` で照合する
 //! - 最後の Softmax（グラフ出力 `probs`）だけ f64（C1・C3 と同じ）
 

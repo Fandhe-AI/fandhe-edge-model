@@ -1,22 +1,18 @@
-//! Qwen2 の正規化（NFC）と事前分割（Split Isolated）（REQ-41・REQ-39・TASK-41.4-3・#411。親 #408）。
+//! Qwen2 の正規化（NFC）と事前分割（Split Isolated）（REQ-41・REQ-39・TASK-41.4-3）。
 //!
-//! # 役割と境界
+//! BPE の前段。[`super::TokenizerSpec::pre_tokenize`] から呼ばれ、入力本文を piece 列へ分ける。
+//! ByteLevel のバイト写像・BPE・特殊トークンはここでは扱わない。
 //!
-//! BPE（#412）の前段。[`super::TokenizerSpec::pre_tokenize`] から呼ばれ、入力本文を piece 列へ
-//! 分ける。ByteLevel のバイト写像・BPE・特殊トークンはここでは扱わない（#412）。
+//! 正規表現エンジンは持たず（依存を増やさないオーナー判断 #409）、`SPLIT_REGEX` の 7 択を手書きの状態機械で写す。
+//! 参照実装は `trainer/tools/poc26/qwen2_tokenizer.py` の `pre_tokenize`（Python `re`）で、結果の一致は生成 golden
+//! （`fixtures/poc26/pretokenize_golden.json`。証拠種別: テストハーネス）で固定する。後戻り（backtracking）を使わないので
+//! ReDoS は起きず、各位置の走査は空白・文字の連続に沿った定数回で、全体は入力長に線形。
 //!
-//! 正規表現エンジンは持たず（#409 のオーナー判断。依存を増やさない）、`SPLIT_REGEX` の 7 択を
-//! 手書きの状態機械で写す。参照実装は `trainer/tools/poc26/qwen2_tokenizer.py` の `pre_tokenize`
-//! （Python `re`）で、結果の一致は生成 golden（`fixtures/poc26/pretokenize_golden.json`。証拠種別:
-//! テストハーネス）で固定する。後戻り（backtracking）を使わないので ReDoS は起きず、各位置の
-//! 走査は空白・文字の連続に沿った定数回で、全体は入力長に線形。
+//! # 既知の差（許容。オーナー判断 #409）
 //!
-//! # 既知の差（許容。#409 のオーナー判断）
-//!
-//! - `(?i:...)` の大文字小文字の畳み込みは ASCII と `ſ`（U+017F）→ `s` のみ。Python `re` と同じで、
-//!   HF（Oniguruma）とは食い違いうる（学習側との一致が基準）
-//! - `\p{L}`・`\p{N}` は Unicode 15.0 固定（`unicode_tables.rs`）。HF 側の版と違う文字では
-//!   分割が食い違いうる
+//! - `(?i:...)` の大文字小文字の畳み込みは ASCII と `ſ`（U+017F）→ `s` のみ。Python `re` と同じで、HF（Oniguruma）とは
+//!   食い違いうる（学習側との一致が基準）
+//! - `\p{L}`・`\p{N}` は Unicode 15.0 固定（`unicode_tables.rs`）。HF 側の版と違う文字では分割が食い違いうる
 //!
 //! # 資源上限（REQ-39）
 //!

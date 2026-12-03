@@ -1,53 +1,23 @@
-//! package 工程の終了コード決定（REQ-21・REQ-30・REQ-31・TASK-21.3-1・#132・TASK-21.3-2・#133）。
+//! package 工程の終了コード決定（REQ-21・REQ-30・REQ-31・TASK-21.3-1・TASK-21.3-2）。
 //!
-//! 資源上限（容量・待ち時間。REQ-30・REQ-31・#133）の超過を、合否判定より優先して
-//! `limit_exceeded`（終了コード 20）へ写す純粋関数を持つ。CLI の `package` 工程
-//! が、上限の照合結果と合否判定をここへ渡して終了コードを得る。容量は結線済み
-//! （`crates/cli/src/stages/package.rs`。TASK-30.2・#124）、待ち時間（p95）も接続済み（#338）。
-//! 容量・待ち時間の合流点は `tests/limit_exceeded_boundary.rs`（TASK-21.3・#131）で確認する。
-//!
-//! # 優先順（PoC-16 の package 工程と同じ）
-//!
-//! 1. 上限超過が 1 件でもあれば `LimitExceeded`（20）。合否判定は見ない
-//! 2. それ以外で合否判定が不合格なら `JudgedFail`（10）
-//! 3. それ以外で合否判定が判定不能（件数不足等）なら `Pending`（12。合格扱いにしない）
+//! 資源上限（容量・待ち時間。REQ-30・REQ-31）の超過を、合否判定より優先して `limit_exceeded`（終了コード 20）へ写す
+//! 純粋関数を持つ。CLI の `package` 工程（`crates/cli/src/stages/package.rs`。容量の照合は TASK-30.2）が、上限の
+//! 照合結果と合否判定をここへ渡して終了コードを得る。容量・待ち時間の合流点は `tests/limit_exceeded_boundary.rs`（TASK-21.3）で確認する。
+//! 優先順（PoC-16 の package 工程と同じ）:
+//! 1. 上限超過が 1 件でもあれば `LimitExceeded`（20）。合否判定は見ない（`quality` が `Pass` でも 20。fail-closed）
+//! 2. 次に合否判定が不合格なら `JudgedFail`（10）
+//! 3. 次に合否判定が判定不能（件数不足等）なら `Pending`（12。合格扱いにしない）
 //! 4. それ以外は `Ok`（0）
 //!
-//! 超過を合格扱いにする経路は作らない（fail-closed。`quality` が `Pass` でも 20）。
-//!
 //! # 範囲外（実装済みを装わない）
-//!
-//! - 容量の上限との照合（`total_bytes > limit_bytes`。上限ちょうどは超過でない）の境界規則は
-//!   [`LimitBreach::capacity_if_exceeded`] の 1 箇所に集約し、検証済み上限型との照合は
-//!   `capacity_limit` モジュール（TASK-30.2・#124）が担う。本モジュールは [`LimitBreach`] を
-//!   入力として受け取る
-//! - 待ち時間上限の検証済み型 `LatencyLimit` と照合 `check_latency_limit` は #129 で追加済み
-//!   （`latency_limit` モジュール）。定義ファイルの `limits.max_infer_p95_us` からの取り込みは
-//!   CLI の `package` 工程で接続済み（#338）
-//! - 利用者が設定する容量上限は定義ファイルの `limits.max_package_bytes` から CLI の `package` 工程が
-//!   取り込む（#338。CLI 引数からの取り込みは未実装）
-//! - 評価器の判定から [`PackageQualityJudgment`] への変換（評価器の判定不能を
-//!   `Undeterminable` へ渡す変換を含む）と JSON 出力への配線は、CLI の `package` 工程
-//!   （`crates/cli/src/stages/package.rs`。合否基準の接続は #328）で接続済み。本モジュールは
-//!   変換済みの [`PackageQualityJudgment`] を受け取り、上限超過を合否より優先する規則だけを担う
-//! - 待ち時間の p95 は `latency_report::LatencyReport::p95_ns()`（切り上げ済み。#128）から得る。
-//!   計測ハーネスは #127。利用者が設定する待ち時間上限の定義ファイルへの取り込み（範囲検証を含む）と CLI の `package` への配線は
-//!   接続済み（#338）。p95 値の JSON 出力は cli の `package` が行う（#340）。本モジュールは p95 と上限を数値（ナノ秒）で受け取る
-//!
-//! # 待ち時間（REQ-31）の境界規則
-//!
-//! p95 が上限を超える（`>`）ときだけ [`LimitBreach::Latency`] とし、上限ちょうど（`==`）は
-//! 合格とする。規則は [`LimitBreach::latency_if_exceeded`] の 1 箇所に集約し、
-//! TASK-31.2（#129）・TASK-31.3（#130）は再実装せずこれを再利用する。250ms は目安の
-//! 参考値であり、合否のしきい値としてここへ定数化しない。上限ちょうどの扱いは、計測経路を通した
-//! 結合テスト（`tests/latency_limit_boundary.rs`。TASK-31.3・#130）で確認済み。
-//!
-//! infer 1 回ごとの処理時間上限（REQ-39 の資源上限。core の `infer_input` 等が
-//! `LimitExceeded` へ写す）は別の仕組みで、REQ-31 の p95 照合とは別物である。
-//!
-//! 証拠の種別: テストハーネス。本番データでの `limit_exceeded` の再実演は未実施
-//! （PoC-16 で本番データ確認したのは `ok`・`judged_fail` のみ）。上限ちょうどを合格とする
-//! 扱いは PoC-14 で未確認で、テストハーネスでのみ確認している。
+//! - 上限値の検証済み型と照合は `capacity_limit`（TASK-30.2）・`latency_limit`、評価器の判定から [`PackageQualityJudgment`] への
+//!   変換と JSON 出力は CLI の `package` 工程の責務。本モジュールは [`LimitBreach`] と判定を受け取り、優先順だけを担う
+//! - 容量は `total_bytes > limit_bytes` のときだけ超過（[`LimitBreach::capacity_if_exceeded`]）。待ち時間（REQ-31）は p95（ナノ秒。
+//!   `LatencyReport::p95_ns()` の切り上げ済みの値）が上限を超える（`>`）ときだけ [`LimitBreach::Latency`] で、上限ちょうど（`==`）は
+//!   合格（[`LimitBreach::latency_if_exceeded`]。TASK-31.2・TASK-31.3 は再実装しない）。250ms は目安の参考値で定数化しない
+//! - infer 1 回ごとの処理時間上限（REQ-39 の資源上限）は別の仕組みで、REQ-31 の p95 照合とは別物
+//! - 証拠の種別はテストハーネス。本番データでの `limit_exceeded` の再実演は未実施（PoC-16 で確認したのは `ok`・`judged_fail` のみ）。
+//!   上限ちょうどを合格とする扱いは PoC-14 で未確認で、テストハーネスでのみ確認している
 
 use fandhe_edge_core::exitcode::ExitCode;
 

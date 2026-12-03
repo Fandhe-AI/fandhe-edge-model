@@ -1,22 +1,18 @@
-//! 行列演算と要素ごとの演算カーネル（REQ-41・REQ-32・TASK-41.7-2・#416）。
+//! 行列演算と要素ごとの演算カーネル（REQ-41・REQ-32・TASK-41.7-2）。
 //!
-//! # 役割
-//!
-//! `docs/design/qwen2-scoring-onnx-ops.md` 3 節で担当 #416 とされた 8 演算
+//! `docs/design/qwen2-scoring-onnx-ops.md` 3 節で本モジュールの担当とされた 8 演算
 //! （MatMul・Gemm・Add・Sub・Mul・Sqrt・Reciprocal・Cast）だけを実装する。
 //! 共有型とブロードキャストは親モジュールのものを使い、再実装しない。
 //!
-//! # 契約
-//!
-//! - 実行器へは未接続。許可リスト照合（演算×属性×dtype×rank）は別の担当（#581・#420）。
-//!   opset 13 より意図して狭めた: Cast は `to=FLOAT` のみ（入力は BFLOAT16 と INT64）、
-//!   MatMul は rank 2〜[`MAX_RANK`]（1 次元の昇格なし）、Gemm は transA=0・transB=1・alpha=1・beta=1 固定
+//! - 許可リスト照合（演算×属性）は実行器（`onnx::scoring`）の責務。本カーネルは opset 13 より意図して狭めた:
+//!   Cast は `to=FLOAT` のみ（入力は BFLOAT16 と INT64）、MatMul は rank 2〜[`MAX_RANK`]（1 次元の昇格なし）、
+//!   Gemm は transA=0・transB=1・alpha=1・beta=1 固定
 //! - 形状・要素数は checked 演算で求め、`MAX_ELEMENTS` と照合してから確保する（REQ-39）。panic しない
 //! - 縮約（MatMul・Gemm）の加算順は固定で、スレッド数・分配順に依存しない（REQ-28）。MatMul は k 昇順、
 //!   Gemm は lane 別（k mod 4）に k 昇順で累積してから lane 順に足す（[`gemm_tile`]）。並列化は出力の
-//!   行・ブロック単位で、1 つの出力要素の加算を複数スレッドに分けない（#629）
-//! - 要素ごとの演算・Softmax 系・gather 系は、出力を連続範囲に分けて [`par_collect`] で並列に計算する（#648）。
-//!   各出力要素・各行は 1 つのワーカーが従来と同じ順序で計算するので、結果はスレッド数に依存しない（REQ-28）
+//!   行・ブロック単位で、1 つの出力要素の加算を複数スレッドに分けない
+//! - 要素ごとの演算・Softmax 系・gather 系は、出力を連続範囲に分けて [`par_collect`] で並列に計算する。
+//!   各出力要素・各行は 1 つのワーカーが同じ順序で計算するので、結果はスレッド数に依存しない（REQ-28）
 //! - Sqrt・Reciprocal は IEEE どおり（負の Sqrt は NaN、0 の Reciprocal は inf）。拒否せず伝播させ、
 //!   確率を作る Softmax 系が [`OpError::NonFinite`] で fail-closed にする
 //! - 許容差: f32 の演算に 1e-9 は適用しない（1e-9 は f64 計算の場合）。テストは 2 進で正確な値の
@@ -1266,7 +1262,7 @@ mod tests {
         assert_eq!(matmul_check_step(MATMUL_COL_CHUNK), 4);
     }
 
-    /// MatMul はバッチ数に比例する表を確保しない。バッチ 2^22（旧実装なら 64 MiB のオフセット表）でも
+    /// MatMul はバッチ数に比例する表を確保しない。バッチ 2^22（表を持てば 64 MiB になる規模）でも
     /// 最初の行の検査で止まる（REQ-39・#630）。出力は calloc で未使用ページを実メモリに載せない。
     #[test]
     fn req39_matmul_huge_batch_has_no_offset_table() {

@@ -1,31 +1,17 @@
-//! 待ち時間の p95 算出と参考値付きレポート（REQ-31・TASK-31.1-2・#128）。
+//! 待ち時間の p95 算出と参考値付きレポート（REQ-31・TASK-31.1-2）。
 //!
-//! # 役割
+//! [`crate::latency::measure_latency`] が返す [`LatencySamples`] から p95 を算出し、既定の目安 250ms を**参考値**として
+//! 明記したレポート [`LatencyReport`] を作る。呼び出し元は CLI の `package` 工程（`stages::package`）。合否とは分離する。
 //!
-//! [`crate::latency::measure_latency`]（#127）が返す [`LatencySamples`] から p95 を算出し、
-//! 既定の目安 250ms を**参考値**として明記したレポート [`LatencyReport`] を作る。
-//! 呼び出し元: CLI の `package` 工程（`stages::package`。#338・#340）。合否とは分離する。
-//!
-//! # p95 の定義
-//!
-//! PoC-14 README の warm 計測・`analyze_stage2.py` と同じ方法（全計測値・外れ値を除かない・
-//! `numpy.percentile` 既定の線形補間）。REQ-31 の根拠値はこの方法で出ている。PoC-16 の
-//! `bench_p95`（`ceil(n*0.95)` 添字方式）は PoC-14 と値が一致しないため採用しない。
-//! 計算は整数（u128 中間値）で厳密に行い、浮動小数を経由しない。
-//!
-//! # u64 ns への丸めは切り上げ
-//!
-//! 上限 L（整数 ns）に対し「厳密 p95 > L ⇔ 切り上げ p95 > L」が成り立つ。切り上げた値を
-//! [`crate::package_outcome::LimitBreach::latency_if_exceeded`]（`>` で超過、`==` は合格）へ
-//! 渡せば照合は厳密かつ fail-closed になる（floor・四捨五入だと厳密値 L+0.5 が合格になる）。
-//!
-//! # 合否との分離（範囲外）
-//!
-//! 250ms は目安であり合否条件ではない（TASK-31.1）。本モジュールは上限照合を呼ばず、
-//! 合否フィールド・終了コードを持たない。利用者設定の上限との照合と `limit_exceeded` への
-//! 結線は [`crate::latency_limit::check_latency_limit`]（TASK-31.2・#129）、上限ちょうどの境界判定は #130。JSON 直列化は CLI 側
-//! （`stage_output` の `infer_p95`。#340）、配線は `stages::package` で済み（#338）。実機（静かな Mac）での実計測は人間の作業で、
-//! 本モジュールのテストの証拠種別はテストハーネス（偽の時計・模擬バックエンド）のみ。
+//! - p95 の定義: PoC-14 README の warm 計測・`analyze_stage2.py` と同じ方法（全計測値・外れ値を除かない・
+//!   `numpy.percentile` 既定の線形補間）。REQ-31 の根拠値はこの方法で出ている。PoC-16 の `bench_p95`
+//!   （`ceil(n*0.95)` 添字方式）は値が一致しないため採用しない。計算は整数（u128 中間値）で厳密に行い、浮動小数を経由しない
+//! - u64 ns への丸めは切り上げ: 上限 L（整数 ns）に対し「厳密 p95 > L ⇔ 切り上げ p95 > L」が成り立つ。切り上げた値を
+//!   [`crate::package_outcome::LimitBreach::latency_if_exceeded`]（`>` で超過、`==` は合格）へ渡せば照合は厳密かつ
+//!   fail-closed になる（floor・四捨五入だと厳密値 L+0.5 が合格になる）
+//! - 範囲外: 250ms は目安で合否条件ではない（TASK-31.1）。本モジュールは上限照合を呼ばず、合否フィールド・終了コードを
+//!   持たない（照合は [`crate::latency_limit::check_latency_limit`]。TASK-31.2）。JSON 直列化は CLI 側。
+//!   テストの証拠種別はテストハーネス（偽の時計・模擬バックエンド）のみで、実機での実計測は人間の作業
 
 use crate::latency::LatencySamples;
 use crate::package_outcome::LimitBreach;
