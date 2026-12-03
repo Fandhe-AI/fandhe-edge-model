@@ -3,7 +3,7 @@
 //! `main.rs` が引数解析の直後に [`check_infer_path_and_format`] を呼ぶ。拒否は [`ErrorReport`]（`invalid_input`=64 等。message は
 //! `path rejected: <reason_code>` の固定語彙で、パス・`onnx_file` の値・`artifact.json` の本文を含めない）として呼び出し側が出力する。
 //!
-//! 検査の順序（fail-closed。2〜5 はモデルのバイト列に触れる前）:
+//! 検査の順序（fail-closed。2〜4 はモデルのバイト列（ONNX）に触れる前で、5 で初めて読む）:
 //!
 //! 1. `--package` を workspace（カレントディレクトリ）配下へ閉じ込め、ディレクトリであることを確認する。
 //! 2. パッケージ配下の `artifact.json` を、開いた fd から上限付きで読み、`onnx_file`・`kind`・`kind_version` を取り出す（`onnx_file`・`kind`

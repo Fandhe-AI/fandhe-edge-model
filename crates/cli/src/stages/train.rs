@@ -7,7 +7,7 @@
 //! - ジョブ記録とやり直し（REQ-34・TASK-34.2・TASK-34.3）: 単発・`--all` とも [`TrainJob::run_recorded_in`] で実行し、`candidates/<N>/job/` に `job.json`（状態）と `job.lock`（生存確認の flock。PID は使わない）を残す。
 //!   失敗した単発の `train` は候補ディレクトリを残し（[`status`] が報告できるように）、ジョブ開始前・成功後の失敗では今回作ったものだけを保持 fd 起点で片付ける。既存の `candidates/<N>/` は [`discard_failed_candidate`] の規則で
 //!   扱う: `result.json` あり・`succeeded`・記録なしは `candidate directory already exists`、`running`・`cancelling` は `job is running`（いずれも 64）、`failed`・`cancelled` は消して新規に学習する（再開は提供しない）。
-//!   判定・削除は保持 fd 起点（symlink は辿らず、差し替えられていれば何も消さず 70）。ジョブの開始後の失敗は `step`・`candidate`・`job`・`restart`（`resumable` は常に `false`）を足した [`TrainInterruptedReport`] で返し（REQ-21・REQ-33。
+//!   判定・削除は保持 fd 起点（symlink は辿らず、差し替えられていれば何も消さず 70）。ジョブの開始後の失敗は（`--all` は探索を中断した候補のプロセス失敗・キャンセルだけで、探索が続く候補のワーカー失敗は従来の 2 キー）`step`・`candidate`・`job`・`restart`（`resumable` は常に `false`）を足した [`TrainInterruptedReport`] で返し（REQ-21・REQ-33。
 //!   終了コード・`code`・`message` は従来のまま）、再開の口（`--resume` 等）は作らない。`--status`（[`status`]）は `running` の残骸を `failed`＋`owner_lost` へ書き戻すだけで凍結の検査はしない（REQ-36）。
 //! - `--cancel`（REQ-34・REQ-39・TASK-34.1）: [`cancel`] は実行中のジョブの `job/` に空の `cancel.request` を保持 fd 起点・`O_EXCL` で作って即座に戻る（既にあれば `already_cancelling`、終端なら `already_finished`。シグナル・PID は使わない）。
 //!   [`run_recorded_job`] の監視スレッドが [`CANCEL_POLL_INTERVAL`] ごとに出現を確かめ、学習ワーカー層の協調キャンセル（stdin の EOF → 猶予後 `SIGKILL`・`killpg`・lifeline）へ進む。単発の `train` は `runtime_error`（70）・`training cancelled`
@@ -344,7 +344,7 @@ fn apply_base_model_dir(candidate: &mut SearchCandidate, dir: Option<&str>) {
 pub enum TrainError {
     /// ジョブの開始前の失敗など（従来の `{"code","message"}`）。
     Report(ErrorReport),
-    /// ジョブの開始後に終わった失敗（モジュール doc「中断時の報告」。#486）。
+    /// ジョブの開始後に終わった失敗（モジュール doc「ジョブ記録とやり直し」。#486）。
     Interrupted(TrainInterruptedReport),
 }
 
@@ -385,7 +385,7 @@ fn interrupted_error(
 /// 前提（`inspect` 済み）の欠落・候補の範囲外・やり直せない既存の候補ディレクトリ（モジュール doc
 /// 「ジョブ記録とやり直し」）・既存の `search_record.json`（`train --all` 済み）は `invalid_input`（64）、
 /// ワーカーの失敗は結果の失敗コードに応じた終了コード、I/O 失敗は `runtime_error`（70）。ジョブの開始後に
-/// 終わった失敗は [`TrainError::Interrupted`]（モジュール doc「中断時の報告」）。
+/// 終わった失敗は [`TrainError::Interrupted`]（モジュール doc「ジョブ記録とやり直し」）。
 pub fn run(args: &TrainArgs, index: usize, cwd: &Path) -> Result<TrainReport, TrainError> {
     let project = Project::open(cwd, &args.project_dir)?;
     // 副作用（学習・選定・書き出し）の前に、評価データが凍結記録どおりか確認する（REQ-17）。
@@ -1022,7 +1022,7 @@ type JobFn<'a> =
 /// # Errors
 /// 前提の欠落・既存の候補ディレクトリ・既存の `search_record.json` は `invalid_input`（64）。
 /// 評価済みの候補が無いときの終了コードはモジュール doc「`--all`」のとおり。探索を中断した候補の
-/// プロセス失敗・キャンセルは [`TrainError::Interrupted`]（モジュール doc「中断時の報告」）。
+/// プロセス失敗・キャンセルは [`TrainError::Interrupted`]（モジュール doc「ジョブ記録とやり直し」）。
 pub fn run_all(
     args: &TrainArgs,
     budget: SearchBudget,

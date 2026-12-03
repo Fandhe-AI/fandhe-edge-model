@@ -8,7 +8,7 @@
 //!   〔TASK-39.3-2〕の代替ではない）、公開前に `infer` と同じ検証を通す（[`super::infer::load_backend`]）。`train --smoke` の結果は `--allow-smoke`（検証専用。評価完了の確認なし）が無ければ拒否する（REQ-27）。
 //!   (4) `limits.max_infer_p95_us` があるときだけ `train` 分割の入力（[`latency_inputs`]）で p95 を計測して照合する（REQ-31。失敗は `runtime_error`）。(5) 容量を計測し（REQ-30）、`limits.max_package_bytes`
 //!   を超えたら `limit_exceeded`（既定の強制上限は無い。2026-10-06 オーナー判断）。2・3・5 は `package.staging/` で行い、容量と p95 が上限内のときだけ `package/` へ原子的に名前替えして公開する。
-//! - 校正（REQ-22・REQ-30）: 評価記録に `calibration` があるときだけ `calibration.json`（[`PackageCalibration`]）を同梱し、配布用 `artifact.json` の末尾へ `calibration_sha256` と `definition_sha256` を追記して
+//! - 校正（REQ-22・REQ-30）: 評価記録に `calibration` があるときだけ `calibration.json`（[`PackageCalibration`]）を同梱し、配布用 `artifact.json` の末尾へ `calibration_sha256`（校正があるときだけ）と `definition_sha256`（常に）を追記して
 //!   `infer` が改変・削除を検出できるようにする（[`with_package_hashes`]。REQ-39）。候補側の `artifact.json` と評価記録の `artifact_meta_sha256` の照合対象は変えない。
 //! - 合否基準（REQ-24・REQ-33）: `acceptance.min_accuracy_bp` を評価記録の `correct`/`total` と [`judge_min_accuracy`]（Wilson 95% 区間）で照合する（[`quality_from_acceptance`]）。基準が無ければ `judgment:null`・exit 0、
 //!   基準があり評価データが無ければ exit 12。`fail`（exit 10）・判定不能でも `package/` は公開する（関門は容量だけ）。基準は正準化ハッシュに含まれ、`evaluate` の後の書き換えは `invalid_input`（REQ-27）。

@@ -8,7 +8,7 @@
 //!   （stderr の詰まりで判定が止まらない）。`--idle-exit-secs SECS`（REQ-39）は最後の要求から SECS 秒かつ処理中の接続が無ければ worker を止め、自分のソケットを消して exit 0。
 //! - 見張りと作り直し（REQ-39）: 上限は単独の監督と同じ種類別の値（`safety_limits_for_kind`。常駐向けに短くするかは実機の計測 #710 の後に決める）。worker 内の協調的な期限・ハード期限
 //!   （`StallPolicy::Resident`）は `limit_exceeded` の応答になり、ハード期限で計算スレッドを切り離した worker は `ok_retiring` を返して作り直す。応答が「1 件の期限 + 1 秒」までに来なければ親が worker を止める。
-//!   worker の RSS は約 50 ms ごとに見て、超過は止めて判定中の要求に `limit_exceeded`（`ready` 前の超過は作り直しても同じなので親ごと exit 20。[`worker_rss_action`]）。回収は有界
+//!   worker の RSS は約 50 ms ごとに見て、超過は止めて判定中の要求に `limit_exceeded`（`ready` 直後の計測で上限内と確かめる前の超過は、作り直しても同じなので親ごと exit 20。[`worker_rss_action`]）。回収は有界
 //!   （[`WORKER_REAP_TIMEOUT`]。できなければ親ごと exit 70）。親自身の RSS 超過は exit 20、RSS を読めなければ fail-closed で exit 70。worker が止まったら次の要求の前に作り直す。親ごと終えるのは、
 //!   作り直しの起動失敗・worker の版が親と違う・同一性が起動時と違う・[`MAX_BARREN_RESTARTS`] 回続けて 1 件も判定せず終わった場合（exit 70。次の要求は単独へ戻る）。起動は `limits.time()` 以内に待ち受けへ
 //!   至らなければ exit 20。worker 自身も約 50 ms ごとに親の不在（exit 70）・時間・RSS（exit 20）を見張る。
