@@ -12,7 +12,7 @@
 //!   任意の深さを検出）、食い違えば [`AnomalyCode::DuplicateKey`] を記録して `valid_records` から除外する。
 //!   検出後の扱いはモジュールごとに異なる（本モジュールは除外して継続、[`crate::eval_input`] は全体停止）。
 //! - 残存リスク（ガード層の責務）: `serde_json` の既定再帰上限（128）により深いネストは [`AnomalyCode::MalformedJson`]
-//!   で止まる（`deeply_nested_json_is_rejected_before_stack_overflow` が 200 段で実測）が、この上限は実装詳細で
+//!   で止まる（`deeply_nested_json_is_rejected_before_stack_overflow` が 200 段で実測。証拠種別: テストハーネス）が、この上限は実装詳細で
 //!   本 crate は保証しない。サイズ・ネスト深さの上限（REQ-39）はガード層が担う。
 
 use std::collections::{BTreeMap, BTreeSet};

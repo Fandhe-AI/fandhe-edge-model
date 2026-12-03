@@ -10,7 +10,7 @@
 //! - 終了コード（REQ-21）・CLI の JSON 出力への対応付けは CLI 側（TASK-21.2・TASK-33.x）の責務で、本 crate は値をハードコードしない。
 //! - 空判定に NFKC は要らない: `normalize_input` が空を返すのは全文字が空白のときに限る（空白は結合クラス 0 で NFKC でも他の文字と
 //!   結合しない）。Python の `unicodedata` で全コードポイントを走査し、`NFKC(c).split()` が空 ⇔ `c.isspace()` が全件一致することを確認済み
-//!   なので、[`is_empty_after_normalization`] は「全文字が Python の空白」だけで判定する。
+//!   （証拠種別: テストハーネス）なので、[`is_empty_after_normalization`] は「全文字が Python の空白」だけで判定する。
 //! - 空白集合: Python の `str.isspace()`（29 文字）は U+001C–U+001F を含むが、Rust の `char::is_whitespace` は含まない。
 //!   [`is_py_whitespace`] はこの差を吸収する（PoC-16 の Rust 側も同様）ため、`str::split_whitespace` を使う
 //!   [`crate::eval_input::normalize_input`]（重複・矛盾検出用）とは意図的に別の集合を持つ。
