@@ -1,175 +1,22 @@
-//! 凍結済み評価データの読み取り専用配置と、直接書き込みの拒否確認
-//! （REQ-39・REQ-17・TASK-17.2-2）。
-//!
-//! # 呼び出し文脈
-//!
-//! CLI の `register` 工程（`stages::register`。REQ-33・#136）から、
-//! [`crate::eval_freeze::freeze_eval_data`] で凍結記録を作った直後に呼ばれる
-//! 想定の順序は「凍結（[`crate::eval_freeze`]）→ 配置（本モジュール）→
-//! 評価時の再計算（[`crate::eval_freeze::evaluate_gate`]）」。
-//!
-//! # 設計
-//!
-//! 以前の実装は、利用者が指定した `path`（＝評価データの置き場所）を
-//! `chmod` するか、その `path` を `rename` で置き換えることで読み取り専用
-//! 配置を実現しようとしていた。しかしどちらの方式も、利用者の `path` が
-//! 指す実体を直接書き換える構造を持つ限り、以下の問題を避けられなかった
-//! （issue #227 codex[bot]・cursor[bot] 指摘）:
-//!
-//! - `rename` の直前に対象の同一性を確認していなければ、差し替えられた
-//!   別ファイルの上に配置してしまう
-//! - `rename` の後に書き込み拒否を検証していると、検証が失敗した時点で
-//!   既に利用者の `path` は書き換わってしまっている
-//! - コピー量をあらかじめ業務上のサイズ上限で制限していないと、際限なく
-//!   読み進めてしまう
-//! - コピーしたバイト数だけを照合していると、同じ長さのまま内容だけ
-//!   すり替えられたデータをそのまま配置できてしまう
-//!
-//! 本実装はこれらすべてを、**利用者の `src` には一切触れない**設計で解決
-//! する。[`place_read_only`] は次のように動作する:
-//!
-//! 1. `src`（利用者の評価データファイル）を、[`fandhe_edge_core::fs::read_bounded`]
-//!    で `max_bytes` までの上限付きで全量メモリへ読み込む（超過は
-//!    [`FsError::TooLarge`] 経由で拒否。事前に `record.byte_len() <=
-//!    max_bytes` も検証し、記録が主張するサイズの時点で上限超過を検出
-//!    できる場合はファイルを読む前に拒否する）
-//! 2. 読み込んだバイト列に [`crate::eval_freeze::freeze_eval_data`] を適用し、
-//!    呼び出し側が渡した `record`（[`crate::eval_freeze::FreezeRecord`]）と
-//!    完全一致するか照合する（[`crate::eval_freeze::evaluate_gate`] と同じ
-//!    比較ロジック。sha256・バイト長のどちらかでも異なれば
-//!    [`PlacementError::HashMismatch`] で拒否し、以降のファイルシステム
-//!    操作を一切行わない）。**検証したバイト列そのものを次の手順で書き
-//!    出す**ため、「検証時点」と「書き出し時点」の内容が食い違う窓は
-//!    構造的に存在しない
-//! 3. `dest_dir`（呼び出し側が用意した、本ツールが管理するディレクトリ）
-//!    の mode・所有者を検証する（後述「`dest_dir` の機密性」。不適格なら
-//!    [`PlacementError::InsecureDestDir`]）。次に `dest_dir` の中に
-//!    `mkdir(0700)` で非公開の作業ディレクトリを作り、その中に
-//!    `create_new`（`O_EXCL`）で新規ファイルを作って検証済みのバイト列を
-//!    書き込み、`sync_all` してから `0o400`（所有者のみ読み取り可）へ
-//!    `chmod` する
-//! 4. 公開する前に、作業ディレクトリ内のそのファイルへ対して書き込み
-//!    拒否のプローブ（非破壊的な `append` オープン試行）を行う。拒否され
-//!    なければ（root 実行時など）作業ディレクトリを片付けて
-//!    [`PlacementError::WriteNotRejected`] を返し、**何も公開しない**
-//! 5. プローブに成功して初めて、`std::fs::hard_link` で
-//!    `dest_dir/file_name` として公開する。`hard_link` は宛先が既に存在
-//!    する場合に原子的に失敗するため、既存のファイルを上書きすることが
-//!    ない（宛先が既にあれば [`PlacementError::AlreadyExists`]）。
-//!    `rename` は使わない
-//! 6. 公開直後、`dest_path` に現れた実体が検証・chmod したステージング
-//!    inode と本当に同一であることを `(dev, ino)` で突き合わせる
-//!    （後述「公開後の検証」）。**この検証が通るまで、また通らなかった
-//!    場合も、`dest_path` を削除しない**。同一でなければ他者が既に
-//!    差し替えたと判断し、そのファイルには触れず
-//!    [`PlacementError::DestReplacedAfterPublish`] を返す。突き合わせ
-//!    自体（`symlink_metadata`）が失敗した場合は、`dest_path` が本当に
-//!    自分が公開した実体かをこの時点で確認できないため、撤去を試みず
-//!    [`PlacementError::PublishedButUnverified`]（配置の成否・
-//!    `dest_path` の残存状況が「不明」であることを表す）を返す。呼び出し
-//!    側が単純に再試行すると [`PlacementError::AlreadyExists`] になって
-//!    配置の成否を誤認する、という事態を避けるため、公開後の失敗経路は
-//!    必ずこのいずれかへ着地させ、宙ぶらりんの成功を返さない
-//! 7. 公開後、作業ディレクトリ（もう中身は無い）を片付ける。この後始末
-//!    に失敗しても配置自体は有効なため、[`ReadOnlyPlacement::cleanup_failed`]
-//!    に記録して成功を返す（無視はしない）
-//!
-//! この設計では、本関数が権限変更（`chmod`）を行う対象は、常に本関数
-//! 自身が新規作成した（他のどのパスからも見えない）inode に限られる。
-//! `src` は最初から最後まで読み込み専用で参照するだけで、`chmod`・
-//! `rename`・`unlink` のいずれも行わない。
-//!
-//! # 責務の境界（本モジュールが行わないこと）
-//!
-//! - **経路の閉じ込め（`../`・絶対パス・symlink によるルート外参照の拒否）は
-//!   行わない**（TASK-39.x・issue #157/#158 の対象。本モジュールが受け取る
-//!   `src`・`dest_dir` はガード層を通過済みであることを前提とする。crate
-//!   全体の前提条件。`crates/data/src/lib.rs`）
-//! - **`max_bytes`（業務上の最大サイズ）の既定値は決めない**（issue #172の
-//!   対象）。呼び出し側の方針として受け取るだけで、本モジュールが定数を
-//!   新設することはしない
-//! - **配置後の事後改変の検知は行わない**。本関数が返した
-//!   [`ReadOnlyPlacement`] を受け取った「後」に、誰かが `dest_dir` 配下で
-//!   `dest_path` を差し替える・別の内容で上書きする、といった事後の改変
-//!   まではこのモジュールでは検出できない。その検出は、評価時に凍結記録
-//!   の sha256 と再計算した値を突き合わせる
-//!   [`crate::eval_freeze::evaluate_gate`]（REQ-17・TASK-17.3・issue #49）が担う
-//! - **root 実行下での書き込み防止は保証しない**。root は mode `0o400` でも
-//!   書き込めるため、[`place_read_only`] は書き込みを防げない配置を
-//!   「配置済み」と装わず、[`PlacementError::WriteNotRejected`] を返して
-//!   fail-closed に失敗させ、何も公開しない（後述「root・ACL の扱い」）
-//! - **非 unix では読み取り専用配置そのものを拒否する**
-//!   （[`PlacementError::UnsupportedPlatform`]）。M10 時点で Windows は
-//!   対象外の OS のため、「実装済みを装わない」
-//!   （`.claude/rules/coding-rust.md`）方針で fail-closed に拒否する
-//! - **`dest_dir` の親ディレクトリの連鎖（さらに上位が他者に開かれて
-//!   いないか）は検査しない**。`dest_dir` 自身を（後述の検証を通った）
-//!   `0700` に保てば、その中に公開するファイルへ他者は到達できない。
-//!   ルート配下の閉じ込め自体は TASK-39.x の担当
-//! - **CLI の出力 JSON 全体の形は決めない**。入出力契約は TASK-33.3 に委ねる
-//!
-//! # `dest_dir`・`file_name` の扱い
-//!
-//! `dest_dir` は呼び出し側が **`0700`（所有者のみ読み書き・実行可）で
-//! 用意する**契約の、本ツールが管理するディレクトリ（root 配下）である
-//! ことを前提とする。本関数は `dest_dir` がディレクトリであり symlink で
-//! ないことを確認し（[`PlacementError::InvalidDestDir`]）、それ以上の
-//! 来歴は検証しない。`file_name` は `dest_dir` 直下の単一の通常コンポー
-//! ネントに限定する。区切り文字（`/`・`\`）・NUL バイト・空文字列・`.`・
-//! `..` はすべて [`PlacementError::InvalidFileName`] として拒否し、
-//! `dest_dir` の外・作業ディレクトリの外を指すファイル名を受け付けない。
-//!
-//! # `dest_dir` の機密性（unix。issue #227 codex[bot] P0 指摘）
-//!
-//! 公開するファイルの mode を一律 `0o444`（誰でも読み取り可）にすると、
-//! `dest_dir` を他のローカルユーザーが辿れる配置では評価データ本文が
-//! 全ローカルユーザーに読めてしまう。本関数はこれを次の 2 段で防ぐ:
-//!
-//! 1. 公開するファイルの mode は `0o444` ではなく **`0o400`（所有者のみ
-//!    読み取り可）**にする。読み取り専用であること・書き込み拒否の
-//!    プローブ（非 root では `EACCES`）が成立することは変わらない
-//! 2. `dest_dir` 自身の mode に group・other 向けの権限ビットが一つでも
-//!    あれば（`mode & 0o077 != 0`）、または `dest_dir` の所有者が
-//!    呼び出しプロセスの実効ユーザーでなければ、`0o400` にしたところで
-//!    同じ `dest_dir` を書き込める・所有する別ユーザー経由で内容へ到達
-//!    されうるため、[`PlacementError::InsecureDestDir`] で拒否し何も
-//!    公開しない
-//!
-//! 実効ユーザー ID の取得に `getuid(2)` 相当の `unsafe` な FFI・新規依存
-//! （`libc` 等）は使わない（`.claude/rules/coding-rust.md`「unsafe は
-//! 原則禁止」・`.claude/rules/dependency-policy.md`）。代わりに、本関数が
-//! 自分自身で新規作成した作業ディレクトリ（`mkdir` の呼び出し元プロセスの
-//! 実効ユーザーが所有者になる）の所有者 uid を「自分の uid」の代わりに
-//! 使い、`dest_dir` の所有者と突き合わせる。
-//!
-//! # root・ACL の扱い（安全側に倒した判断）
-//!
-//! mode ビットの設定だけでは、root（`CAP_DAC_OVERRIDE`）・書き込みを許す
-//! POSIX ACL・mode を無視するファイルシステムのいずれでも書き込みを防げない
-//! ことがある。[`place_read_only`] は mode を設定した「つもり」で終わらず、
-//! 必ず公開前に実際の書き込み試行で拒否を確認し、拒否を確認できなければ
-//! [`PlacementError::WriteNotRejected`] を返して fail-closed にする
-//! （`.claude/rules/coding-rust.md`「未実装・簡易実装の箇所は実装済みを
-//! 装わない」）。この確認は公開前（作業ディレクトリ内）に行うため、
-//! 確認に失敗しても `dest_dir/file_name` には何も現れない。root 実行を
-//! 許すかどうかの方針は CLI 配線（TASK-33.3）で決めるべき事項とする。
-//!
-//! # セキュリティ上の注意
-//!
-//! [`PlacementError`] の `Display` は英語固定で、評価データ本文を含めない
-//! （`.claude/rules/security.md`）。本モジュールはパスをシェル・子プロセスへ
-//! 渡さない（`PathBuf` のみで扱う）。
-//!
-//! # 出典
-//!
-//! 公開前の書き込み拒否プローブ（`append` モードで開いて即座に閉じる）は
-//! PoC-20 ケース 5
-//! （`docs/spec/03-poc/safety-hardening/scripts/case5_eval_integrity.py`）の
-//! `open(eval_path, "a")` を移植したもの。PoC は `chmod 444` した評価
-//! ファイルを追記モードで開くと `PermissionError`（errno 13）になることを
-//! 実測している（証拠の種別: テストハーネス）。PoC-20 自体も、ツールが
-//! 管理する場所へコピーしたうえでそのコピーを読み取り専用にする方式を
-//! 採っており、利用者の元データには触れない。
+//! 凍結済み評価データの読み取り専用配置と、直接書き込みの拒否確認（REQ-39・REQ-17・TASK-17.2-2）。
+//! CLI の `register` 工程（`stages::register`。REQ-33）が [`crate::eval_freeze::freeze_eval_data`] で凍結記録を作った直後に呼ぶ
+//! （凍結 → 配置〔本モジュール〕→ 評価時の [`crate::eval_freeze::evaluate_gate`] による再計算の順）。
+//! 設計: 利用者の `src` は読み取るだけで `chmod`・`rename`・`unlink` しない。権限を変えるのは新規作成した inode だけ。
+//! 1. `src` を [`fandhe_edge_core::fs::read_bounded`] で `max_bytes` 上限付きで読む（`record.byte_len()` が超過なら読む前に拒否）。
+//! 2. 読んだバイト列を [`crate::eval_freeze::freeze_eval_data`] で再計算して `record` と照合する（不一致は [`PlacementError::HashMismatch`]）。
+//!    検証したバイト列そのものを書き出すため、検証と書き出しの間に内容が食い違う窓は無い。
+//! 3. `dest_dir`（呼び出し側が `0700` で用意する管理ディレクトリ）の mode・所有者を検証し（[`PlacementError::InsecureDestDir`]。実効 uid は
+//!    `unsafe` FFI・新規依存を避け、自分で作った作業ディレクトリの所有者で代用する）、作業ディレクトリへ `create_new` で書いて `0o400` にする。
+//! 4. 公開前に非破壊の `append` オープンで書き込み拒否を実測する（root・ACL では mode だけで防げない）。拒否されなければ何も公開せず
+//!    [`PlacementError::WriteNotRejected`]（root 実行の可否は TASK-33.3 で決める）。
+//! 5. `hard_link` で `dest_dir/file_name` として公開する（既存は上書きせず [`PlacementError::AlreadyExists`]。`rename` は使わない）。
+//!    `file_name` は単一の通常コンポーネントに限る（[`PlacementError::InvalidFileName`]）。
+//! 6. 公開直後に `(dev, ino)` で実体の同一性を確かめ、`dest_path` は削除しない（不一致は [`PlacementError::DestReplacedAfterPublish`]、
+//!    確認自体の失敗は [`PlacementError::PublishedButUnverified`]）。後始末の失敗は [`ReadOnlyPlacement::cleanup_failed`] に記録して成功を返す。
+//! - 対象外: 経路の閉じ込め（TASK-39.x。`src`・`dest_dir` はガード層通過済みが前提）・`max_bytes` の既定値・配置後の改変検知（評価時の
+//!   [`crate::eval_freeze::evaluate_gate`]。REQ-17・TASK-17.3）・CLI 出力 JSON の形（TASK-33.3）。非 unix は M10 時点で Windows が
+//!   対象外のため [`PlacementError::UnsupportedPlatform`] で拒否する（実装済みを装わない）。[`PlacementError`] の `Display` は英語固定で
+//!   評価データ本文を含めない。出典: 書き込み拒否のプローブは PoC-20 ケース 5（`docs/spec/03-poc/safety-hardening/scripts/case5_eval_integrity.py`）。
 
 use crate::eval_freeze::{FreezeRecord, freeze_eval_data};
 use fandhe_edge_core::fs::{FsError, read_bounded};
@@ -240,15 +87,15 @@ pub enum PlacementError {
     InvalidDestDir { path: PathBuf },
     /// `dest_dir` が「所有者のみアクセス可」の契約を満たしていなかった
     /// （mode に group・other 向けの権限ビットがある、または所有者が
-    /// 呼び出しプロセスの実効ユーザーでない。issue #227 codex[bot] P0
-    /// 指摘: 評価データの機密性。モジュール doc「`dest_dir` の機密性」）。
+    /// 呼び出しプロセスの実効ユーザーでない。他ユーザーが辿れると評価データの
+    /// 本文が読めてしまうため。モジュール doc の設計手順 3）。
     InsecureDestDir { path: PathBuf },
     /// 凍結記録が主張するバイト長（[`FreezeRecord::byte_len`]）が
     /// `max_bytes` を超えていた。`src` を読み込む前に検出する。
     TooLarge { size: u64, limit: u64 },
     /// `src` から読み込んだ実データを [`freeze_eval_data`] で再計算した
     /// 結果が、渡された `record` と一致しなかった（fail-closed。
-    /// モジュール doc「設計」手順 2）。
+    /// モジュール doc の設計手順 2）。
     HashMismatch,
     /// `dest_dir/file_name` に既にファイルが存在していた
     /// （`std::fs::hard_link` が原子的に検出。上書きしない）。
@@ -256,31 +103,29 @@ pub enum PlacementError {
     /// 権限を読み取り専用へ変更した後も、公開前の書き込みプローブが
     /// 拒否されなかった。root（`CAP_DAC_OVERRIDE`）等で mode ビットの
     /// 設定だけでは書き込みを防げない状況を検出する（fail-closed。
-    /// モジュール doc「root・ACL の扱い」）。このプローブは公開前に
+    /// モジュール doc の設計手順 4）。このプローブは公開前に
     /// 行うため、このエラーが返る時点で `dest_dir/file_name` には
     /// 何も存在しない。
     WriteNotRejected { path: PathBuf },
     /// 公開（`hard_link`）に成功した直後の検証で、`dest_path` に現れた
     /// 実体が検証・chmod したステージング inode と一致しなかった
     /// （`(dev, ino)` 不一致）。他者が既に `dest_path` を差し替えたと
-    /// 判断し、そのファイルには触れずに返す（削除しない。issue #227 P1
-    /// 指摘: 公開後の失敗経路を「これは他者のものだ」（本 variant）か
-    /// 「確認できない」（[`PlacementError::PublishedButUnverified`]）の
-    /// どちらかへ必ず着地させ、誤って上書き・削除しないこと。モジュール
-    /// doc「設計」手順 6）。
+    /// 判断し、そのファイルには触れずに返す（削除しない）。公開後の失敗経路は
+    /// 「他者のものだ」（本 variant）か「確認できない」
+    /// （[`PlacementError::PublishedButUnverified`]）のどちらかへ必ず着地させ、
+    /// 誤って上書き・削除しない（モジュール doc の設計手順 6）。
     DestReplacedAfterPublish { path: PathBuf },
     /// 公開（`hard_link`）には成功したが、公開直後の検証
     /// （`symlink_metadata`）自体が失敗した。`dest_path` が本当に自分が
     /// 公開した実体かをこの時点では確認できないため、`remove_file` で
-    /// 撤去を試みることもしない（issue #227 codex[bot] P1 指摘: 撤去を
-    /// 試みると、無関係な別ファイルをたまたま同じパスに見つけて削除して
-    /// しまう競合がありうる）。`dest_path` に何が残っているか本関数の
+    /// 撤去を試みることもしない（撤去すると、無関係な別ファイルをたまたま
+    /// 同じパスに見つけて削除してしまう競合がありうる）。`dest_path` に何が残っているか本関数の
     /// 内部では確定できない状態のまま返す。[`PlacementError::AlreadyExists`]
     /// （呼び出し側が単純に再試行して「既にある」と誤認する）とは区別し、
     /// 呼び出し側に手動確認を促す。
     PublishedButUnverified { path: PathBuf },
     /// 非 unix プラットフォームでは読み取り専用配置そのものを拒否する
-    /// （モジュール doc「責務の境界」）。
+    /// （モジュール doc の対象外の項）。
     UnsupportedPlatform { path: PathBuf },
     /// `src` の読み込みに伴う防御（通常ファイル判定・サイズ上限・
     /// TOCTOU 対策）由来のエラー（[`fandhe_edge_core::fs`]）。
@@ -430,7 +275,7 @@ fn check_dest_dir(dest_dir: &Path) -> Result<(), PlacementError> {
 }
 
 /// `dest_dir` の mode に group・other 向けの権限ビットが無いことを確認する
-/// （unix 限定。モジュール doc「`dest_dir` の機密性」）。
+/// （unix 限定。モジュール doc の設計手順 3）。
 ///
 /// `dest_dir` を作成した呼び出し側が `0700` の契約を守っているかどうかを
 /// 判定する 1 段目の検査（uid の突き合わせより前に、作業ディレクトリを
@@ -526,7 +371,7 @@ impl<D: PlacementDir + ?Sized> Drop for StagingGuard<'_, D> {
 
 /// 検証済みのバイト列を、`dest` の直下へ読み取り専用で配置する（REQ-39・REQ-17・TASK-17.2-2）。
 ///
-/// 手順（モジュール doc「設計」）の実体はここに 1 つだけ置く。`bytes` を [`freeze_eval_data`] で
+/// 手順（モジュール doc の設計）の実体はここに 1 つだけ置く。`bytes` を [`freeze_eval_data`] で
 /// 再計算して `record` と照合（不一致は [`PlacementError::HashMismatch`]。以降の操作を一切しない）→
 /// `dest` の mode・所有者の確認 → 非公開ステージングへ書き込み・`sync`・0400 化 → 書き込み拒否の
 /// プローブ（拒否を確認できなければ [`PlacementError::WriteNotRejected`]。何も公開しない）→
@@ -591,7 +436,7 @@ pub fn place_read_only_bytes<D: PlacementDir + ?Sized>(
             name: staging_name.clone(),
         };
         // 2 段目: 今作った作業ディレクトリの所有者（＝自分の uid）と配置先の所有者を突き合わせる
-        // （`getuid` の unsafe FFI・依存を使わない。モジュール doc「`dest_dir` の機密性」）。
+        // （`getuid` の unsafe FFI・依存を使わない。モジュール doc の設計手順 3）。
         let my_uid = dest.entry_uid(&staging_name).map_err(io_err)?;
         if dir_uid != my_uid {
             return Err(PlacementError::InsecureDestDir {
@@ -605,7 +450,7 @@ pub fn place_read_only_bytes<D: PlacementDir + ?Sized>(
             .write_all(bytes)
             .and_then(|()| staging_file.sync_all())
             .map_err(io_err)?;
-        // 権限変更するのはこの新規 inode だけ。`0o444` ではなく `0o400`（所有者のみ。issue #227）。
+        // 権限変更するのはこの新規 inode だけ。`0o444` ではなく `0o400`（所有者のみ）。
         const READ_ONLY_MODE: u32 = 0o400;
         staging_file
             .set_permissions(std::fs::Permissions::from_mode(READ_ONLY_MODE))
@@ -649,7 +494,7 @@ pub fn place_read_only_bytes<D: PlacementDir + ?Sized>(
         }
 
         // 公開直後の検証。失敗経路は必ず「これは他者のものだ」か「確認できない」へ着地させ、公開後は
-        // `dest_path` を削除しない（issue #227 codex[bot] P1 指摘。モジュール doc「設計」手順 6）。
+        // `dest_path` を削除しない（モジュール doc の設計手順 6）。
         let (mode, (dev, ino)) = verify_and_finalize_publish(dest, file_name, staged_dev_ino)?;
 
         // 作業領域の後始末。公開は完了しているので、失敗しても配置は有効（`cleanup_failed` に記録）。
@@ -669,13 +514,13 @@ pub fn place_read_only_bytes<D: PlacementDir + ?Sized>(
     }
 }
 
-/// 公開直後の検証を行う（unix 限定。REQ-17・REQ-39・TASK-17.2-2。issue #227 P1 指摘）。
+/// 公開直後の検証を行う（unix 限定。REQ-17・REQ-39・TASK-17.2-2）。
 ///
 /// `file_name` に現れた実体が `expected_dev_ino`（検証・chmod 済みのステージング inode）と一致すれば
 /// `(mode, dev_ino)` を返す。**公開後の経路では `file_name` を一切削除しない**（`stat` が失敗した
 /// 時点で本当に自分が公開した inode かは確認できず、撤去すると無関係な別ファイルを消す競合が
 /// ありうる）。失敗経路は次のいずれかへ必ず着地させ、呼び出し側が [`PlacementError::AlreadyExists`]
-/// と誤認して単純に再試行する事態を避ける（モジュール doc「設計」手順 6）:
+/// と誤認して単純に再試行する事態を避ける（モジュール doc の設計手順 6）:
 ///
 /// - `(dev, ino)` が一致しない: 他者が差し替えたと判断し、触れず
 ///   [`PlacementError::DestReplacedAfterPublish`]
@@ -752,19 +597,19 @@ impl PlacementDir for StdPlacementDir<'_> {
 
 /// 評価データ本体を読み取り専用配置にする（REQ-39・REQ-17・TASK-17.2-2）。パス版。
 ///
-/// モジュール doc「設計」を参照。`src` は読み込むだけで、権限変更・
+/// モジュール doc の設計を参照。`src` は読み込むだけで、権限変更・
 /// `rename`・`unlink` のいずれも行わない。`record` は `src` の内容から
 /// 独立に計算済みの凍結記録（[`crate::eval_freeze::freeze_eval_data`]）で、
 /// 本関数はそれを信用せず `src` から読み直した実データと突き合わせる。
 /// `max_bytes` は呼び出し側の方針として受け取る上限で、本モジュールは
-/// 既定値を持たない（モジュール doc「責務の境界」）。
+/// 既定値を持たない（モジュール doc の対象外の項）。
 ///
 /// 手順の実体は [`place_read_only_bytes`]（`src` の読み込みと `dest_dir` の事前検査の後、std の
 /// パス操作の [`PlacementDir`] を渡す薄いアダプター）。パスを開き直すため、検証後の差し替えを
 /// 避けたい呼び出し元は [`place_read_only_bytes`] を保持 fd 起点の実装で使うこと。
 ///
 /// 非 unix では常に [`PlacementError::UnsupportedPlatform`] を返す
-/// （モジュール doc「責務の境界」）。
+/// （モジュール doc の対象外の項）。
 pub fn place_read_only(
     src: &Path,
     dest_dir: &Path,
@@ -887,8 +732,8 @@ mod tests {
         }
     }
 
-    /// `dest_dir` は呼び出し側が `0700` で用意する契約（モジュール doc
-    /// 「`dest_dir` の機密性」）。テストヘルパーも同じ契約に従い、unix では
+    /// `dest_dir` は呼び出し側が `0700` で用意する契約（モジュール doc の設計手順 3）。
+    /// テストヘルパーも同じ契約に従い、unix では
     /// 作成直後に明示的へ `0700` へ揃える（`std::fs::create_dir` の既定
     /// mode は umask 次第で group・other にビットが残りうるため）。
     /// `InsecureDestDir` を確認する専用テストだけは、この後で意図的に
@@ -981,8 +826,7 @@ mod tests {
         assert_eq!(entries.len(), 1, "dest_dir には公開先だけが残るはず");
     }
 
-    /// REQ-17・REQ-39・TASK-17.2-2: issue #227 の一連の指摘に対する回帰テスト。
-    /// `place_read_only` の呼び出し中も `src` と同じ inode を指し続ける
+    /// REQ-17・REQ-39・TASK-17.2-2: `place_read_only` の呼び出し中も `src` と同じ inode を指し続ける
     /// 読み取りハンドルを事前に握っておき、呼び出し後も mode・inode が
     /// 変わっていないことを確認する（`src` に `chmod`・`rename`・`unlink`
     /// のいずれも行わない直接証拠）。
@@ -1032,8 +876,8 @@ mod tests {
     }
 
     /// REQ-17・TASK-17.2-2: `src` の内容がハッシュと食い違うと `HashMismatch` になり、
-    /// `dest_dir` には何も作られない（issue #227 P0 指摘: バイト数の一致
-    /// だけでは同じ長さの差し替えを見逃す）。
+    /// `dest_dir` には何も作られない（バイト数の一致だけでは同じ長さの
+    /// 差し替えを見逃すため）。
     #[cfg(unix)]
     #[test]
     fn req17_place_read_only_rejects_hash_mismatch_without_creating_dest() {
@@ -1075,8 +919,7 @@ mod tests {
     }
 
     /// REQ-17・TASK-17.2-2: 宛先に既にファイルが存在する場合、`place_read_only` は
-    /// それを上書きせず `AlreadyExists` を返す（issue #227 P0 指摘:
-    /// `rename` による置き換えの禁止）。
+    /// それを上書きせず `AlreadyExists` を返す（`rename` による置き換えの禁止）。
     #[cfg(unix)]
     #[test]
     fn req17_place_read_only_does_not_overwrite_existing_dest() {
@@ -1206,8 +1049,7 @@ mod tests {
 
     /// REQ-39・TASK-17.2-2: `dest_dir` の mode に group・other 向けの権限
     /// ビットが一つでもあると `InsecureDestDir` になり、何も公開されない
-    /// （issue #227 codex[bot] P0 指摘: 評価データの機密性。モジュール doc
-    /// 「`dest_dir` の機密性」）。
+    /// （評価データの機密性。モジュール doc の設計手順 3）。
     #[cfg(unix)]
     #[test]
     fn req39_place_read_only_rejects_insecure_dest_dir_mode() {
@@ -1234,7 +1076,7 @@ mod tests {
     /// `DestReplacedAfterPublish` を返し、そのファイルには触れない（削除
     /// しない）。`place_read_only` 全体の中でこの競合を決定的に再現する
     /// ことはできないため、内部ヘルパー [`verify_and_finalize_publish`]
-    /// を直接呼んで確認する（issue #227 P1 指摘）。
+    /// を直接呼んで確認する。
     #[cfg(unix)]
     #[test]
     fn req17_req39_verify_and_finalize_publish_detects_replacement_without_deleting() {
@@ -1270,8 +1112,8 @@ mod tests {
 
     /// REQ-17・REQ-39・TASK-17.2-2: 公開直後の `symlink_metadata` 自体が
     /// 失敗した場合、`dest_path` を削除しようとせず `PublishedButUnverified`
-    /// を返す（issue #227 codex[bot] P1 指摘: `dest_path` が本当に自分が
-    /// 公開した実体かをこの時点では確認できないため、撤去を試みると
+    /// を返す（`dest_path` が本当に自分が公開した実体かをこの時点では
+    /// 確認できないため、撤去を試みると
     /// 無関係な別ファイルを削除してしまう競合がありうる）。呼び出し側が
     /// `AlreadyExists` と誤認しないよう、専用の variant で区別する。
     ///
@@ -1324,7 +1166,7 @@ mod tests {
 
     /// REQ-39・TASK-17.2-2: root 実行下では mode `0o400` でも書き込めるため、
     /// 公開前のプローブで検出され `WriteNotRejected` になり、`dest_dir` には
-    /// 何も公開されない（モジュール doc「root・ACL の扱い」）。
+    /// 何も公開されない（モジュール doc の設計手順 4）。
     #[cfg(unix)]
     #[test]
     fn req39_place_read_only_fails_closed_when_root() {
@@ -1347,7 +1189,7 @@ mod tests {
     }
 
     /// REQ-39・TASK-17.2-2: 非 unix では `place_read_only` が常に `UnsupportedPlatform`
-    /// を返す（モジュール doc「責務の境界」）。
+    /// を返す（モジュール doc の対象外の項）。
     #[cfg(not(unix))]
     #[test]
     fn req39_place_read_only_is_unsupported_on_non_unix() {

@@ -12,7 +12,7 @@
 //!
 //! 本ファイルのテストはすべて unix の permission bit（`0o400`）に依存する
 //! ため `#![cfg(unix)]` でファイル全体を unix 限定にする（windows では
-//! `File::set_permissions` の挙動が異なるため。モジュール doc「設計」）。
+//! `File::set_permissions` の挙動が異なるため）。
 //! 個々のテストに `#[cfg(unix)]` を付けるだけでは、windows ビルドで
 //! import・ヘルパー関数が未使用になり clippy `-D warnings` で fail する
 //! （issue #227 CI 指摘: rust-ci (windows-latest) / cargo clippy）。
@@ -78,8 +78,8 @@ impl Drop for TempDirGuard {
 }
 
 /// `dest_dir` は呼び出し側が `0700` で用意する契約
-/// （[`fandhe_edge_data::frozen_placement`] モジュール doc「`dest_dir` の
-/// 機密性」）。テストヘルパーも同じ契約に従い、作成直後に明示的へ `0700`
+/// （[`fandhe_edge_data::frozen_placement`] モジュール doc の設計手順 3）。
+/// テストヘルパーも同じ契約に従い、作成直後に明示的へ `0700`
 /// を設定する。
 fn make_temp_dir(label: &str) -> TempDirGuard {
     let pid = std::process::id();
@@ -208,7 +208,7 @@ fn req39_place_read_only_fails_closed_when_root_via_integration() {
 /// REQ-17・REQ-39: `src` の内容が凍結記録と食い違っている場合（差し替え・
 /// 改変）、`place_read_only` は `HashMismatch` で拒否し、`evaluate_gate` を
 /// 呼ぶまでもなく配置の時点で fail-closed に止まることを確認する
-/// （issue #227 P0 指摘の結合テスト版）。
+/// （単体テストの結合版）。
 #[test]
 fn req17_place_read_only_rejects_tampered_src_before_evaluate_gate() {
     // 元データと同じ長さのまま改変した内容を `src` に置く。

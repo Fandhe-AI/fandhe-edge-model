@@ -1,42 +1,19 @@
 //! 入力正規化（REQ-16・TASK-16.2-2）。
 //!
-//! [`crate::consistency::find_contradictions`]（矛盾検出）は、表記ゆれ（全角・
-//! 半角の違い・空白の数や種類の違いなど）を無視して同一入力と判定する必要が
-//! ある。本モジュールはその正規化規則を差し替え可能な trait として切り出し、
-//! 既定実装（[`NfkcWhitespaceNormalizer`]）を提供する。[`crate::consistency::find_metadata_mixed`]
-//! （メタデータ混入検出）は正規化を行わず、生の `input` に対する
-//! `str::contains` のみで判定するため本モジュールには依存しない
-//! （[`crate::consistency`] モジュール doc・`find_metadata_mixed` の
-//! ドキュメンテーションコメント参照）。
+//! [`crate::consistency::find_contradictions`]（矛盾検出）は、表記ゆれ（全角・半角・空白の数や種類の違い）を
+//! 無視して同一入力と判定するため、正規化規則を差し替え可能な trait として切り出し、既定実装
+//! （[`NfkcWhitespaceNormalizer`]）を提供する。[`crate::consistency::find_metadata_mixed`] は生の `input` に
+//! `str::contains` するだけで、本モジュールには依存しない。NFKC 以外の規則は独自の [`InputNormalizer`] を渡せる。
 //!
-//! # 既定実装は学習ワーカーと同じ NFKC＋空白規則
-//!
-//! 既定の [`NfkcWhitespaceNormalizer`] は Unicode NFKC 正規化 → 前後の空白
-//! 除去 → 内部の連続空白の半角スペース 1 つへの圧縮、の順で行う。これは
-//! 学習ワーカー（Python）`trainer/src/fandhe_edge_trainer/encoding.py` の
-//! `normalize_input`（`unicodedata.normalize("NFKC", text)` →
-//! `" ".join(nfkc.split())`）と同じ順序・同じ規則であり、
-//! `fixtures/preprocess/byte_encoding_vectors.json`（共有ゴールデンベクタ・
-//! SSOT）の NFKC を伴うケース（`fullwidth_alnum_nfkc`・`ligature_fi` 等）を
-//! 含めて両実装の一致を機械照合する（`tests/nfkc_cross_check.rs`）。
-//! `unicode-normalization =0.1.22` は 2026-09-28 オーナー承認済み
-//! （`.claude/rules/dependency-policy.md`「承認済みの依存」表。初回導入の
-//! 承認記録は PR #224、0.1.22 への版変更の承認記録は PR #225）。
-//!
-//! # Unicode 版を学習ワーカーと揃える
-//!
-//! `unicode-normalization` 0.1.22（`UNICODE_VERSION == (15, 0, 0)`）と
-//! Python 3.12 の `unicodedata`（UCD 15.0.0。`fixtures/preprocess/
-//! byte_encoding_vectors.json` の `_meta.unicode_version` が記録する値）は
-//! 同じ Unicode 版のデータテーブルを使う。当初導入した 0.1.25 は
-//! Unicode 17.0.0 準拠で版がずれていたため（PR #188 Codex レビュー P1
-//! 指摘）、0.1.22 へ固定し直した。版の一致は
-//! `tests/nfkc_cross_check.rs`（Rust 側。`UNICODE_VERSION` を assert）と
-//! `trainer/tests/test_encoding.py::test_fixture_unicode_version_matches_runtime`
-//! （Python 側）で機械照合する。
-//!
-//! NFKC 以外の規則が必要な呼び出し側は、独自の [`InputNormalizer`] 実装を
-//! 渡せる。
+//! - 学習ワーカーと同じ規則: 既定実装は NFKC → 前後の空白除去 → 内部の連続空白の半角スペース 1 つへの圧縮の順で、
+//!   学習ワーカー（Python）`trainer/src/fandhe_edge_trainer/encoding.py` の `normalize_input` と同じ順序・規則。
+//!   `fixtures/preprocess/byte_encoding_vectors.json`（共有ゴールデンベクタ・SSOT）の NFKC を伴うケース
+//!   （`fullwidth_alnum_nfkc`・`ligature_fi` 等）で両実装の一致を機械照合する（`tests/nfkc_cross_check.rs`）。
+//!   `unicode-normalization =0.1.22` は 2026-09-28 オーナー承認済み（`.claude/rules/dependency-policy.md`。承認記録は PR #224・#225）。
+//! - Unicode 版を揃える: 0.1.22（`UNICODE_VERSION == (15, 0, 0)`）と Python 3.12 の `unicodedata`（UCD 15.0.0。
+//!   ベクタの `_meta.unicode_version` が記録）は同じデータテーブルを使う（0.1.25 は Unicode 17.0.0 で版がずれるため
+//!   0.1.22 に固定）。一致は `tests/nfkc_cross_check.rs`（`UNICODE_VERSION` を assert）と
+//!   `trainer/tests/test_encoding.py::test_fixture_unicode_version_matches_runtime` で機械照合する。
 
 use std::borrow::Cow;
 
@@ -61,8 +38,7 @@ pub trait InputNormalizer {
 /// への圧縮を行う既定の正規化規則。
 ///
 /// 学習ワーカー（Python）`encoding.py::normalize_input` と同じ順序・同じ
-/// 規則にする（モジュール doc「既定実装は学習ワーカーと同じ NFKC＋空白規則」
-/// 参照）。
+/// 規則にする（モジュール doc の「学習ワーカーと同じ規則」参照）。
 ///
 /// 空白の判定は `char::is_whitespace()` に U+001C〜U+001F（情報分離子）を
 /// 加えた集合とする（`char::is_whitespace` だけでは不足しており、

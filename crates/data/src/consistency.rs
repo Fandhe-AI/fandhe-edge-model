@@ -1,41 +1,22 @@
 //! 矛盾レコード検出・メタデータ混入検出（REQ-16・TASK-16.2-2・PoC-9 追補 A-10）。
 //!
 //! データ検査層（REQ-16）の異常系のうち、次の 2 つを担う純粋な検出ロジック。
-//!
 //! 1. **矛盾レコード検出**（[`find_contradictions`]）: 正規化した入力が同じ
 //!    なのに正解が異なるレコードを検出する。
-//! 2. **メタデータ混入検出**（[`find_metadata_mixed`]）: レコードの `input`
-//!    に、そのレコード自身の id・正解ラベル・正解の直列化表現が部分文字列
-//!    として含まれる状態を検出する。推論側へ正解が漏れるため、評価を
-//!    過大評価させる（PoC-9 追補 A-10・E4）。
+//! 2. **メタデータ混入検出**（[`find_metadata_mixed`]）: レコードの `input` に、
+//!    そのレコード自身の id・正解ラベル・正解の直列化表現が部分文字列として
+//!    含まれる状態を検出する。推論側へ正解が漏れ評価を過大にする（PoC-9 追補 A-10・E4）。
+//!    ファイルの読み込み・サイズ上限・型検証・資源上限（REQ-39）は呼び出し側（TASK-16.1 のローダ）の責務。
 //!
-//! # 層の境界
-//!
-//! [`crate::split`] と同じ方針で、本モジュールはファイル I/O・JSONL パーサを
-//! 持たない。呼び出し側（TASK-16.1 のデータ検査ローダ。REQ-39 のガード層）が
-//! ファイルの読み込み・サイズ上限・型検証を担い、本モジュールは最小の trait
-//! （[`ContradictionRecord`]・[`MetadataRecord`]）を実装したレコードの
-//! スライスを受け取る純関数として提供する。1 件・1 ファイルあたりの資源上限
-//! （REQ-39）も呼び出し側の責務とする。
-//!
-//! # レポートにデータ本文を含めない
-//!
-//! セキュリティ規約（`.claude/rules/security.md`）は学習・評価データに個人
-//! 情報・機密情報が含まれうることを前提に、データ本文をログ・エラー
-//! メッセージへ転記しないことを求める。そのため [`ContradictionReport`]・
-//! [`MetadataMixedReport`] は id・件数・group_id・理由の enum のみを持ち、
-//! 正規化前後の入力本文は含めない。
-//!
-//! # `Debug`／`Display` はレコード ID・group ID を出力しない
-//!
-//! [`ContradictionEntry`]・[`ContradictionReport`]・[`MetadataMixedReport`]
-//! の公開フィールドは呼び出し側が意図して参照する（`pub` のまま）が、
-//! `{:?}`（`Debug`）はレコード ID・group ID を手動実装で伏せ、件数のみ
-//! 出力する（[`crate::split_record::SplitDigest`] と同じ方針。
-//! Cursor Bugbot Medium 指摘: `ConsistencyError::DuplicateRecordId` の
-//! `Display`／`derive(Debug)` が生のレコード ID をそのまま出力していた）。
-//! [`ConsistencyError`] も `Display`・`Debug` の両方でレコード ID を出力
-//! しない（[`crate::split::SplitError::DuplicateRecordId`] と同じ方針）。
+//! - 層の境界: [`crate::split`] と同じく、ファイル I/O・JSONL パーサを持たず、最小の trait
+//!   （[`ContradictionRecord`]・[`MetadataRecord`]）を実装したスライスを受ける純関数として提供する。
+//! - データ本文を出さない: セキュリティ規約（`.claude/rules/security.md`）に従い、
+//!   [`ContradictionReport`]・[`MetadataMixedReport`] は id・件数・group_id・
+//!   理由の enum のみを持ち、正規化前後の入力本文は含めない。
+//! - `Debug`／`Display` はレコード ID・group ID を出さない: 公開フィールドは
+//!   呼び出し側が参照できるが、`{:?}` は手動実装で件数のみ出力する
+//!   （[`crate::split_record::SplitDigest`] と同じ方針）。[`ConsistencyError`] も
+//!   両方でレコード ID を出さない（[`crate::split::SplitError::DuplicateRecordId`] と同じ）。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -75,8 +56,7 @@ pub trait MetadataRecord {
 ///
 /// `Debug` は派生させず手動実装する（下記）。`DuplicateRecordId` が保持する
 /// 実際のレコード ID を `{:?}` 経由で漏らさないため（security.md
-/// 「秘密情報の混入防止」。Cursor Bugbot Medium 指摘: `Display` に加えて
-/// `derive(Debug)` もレコード ID をそのまま出力していた）。
+/// 「秘密情報の混入防止」）。
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ConsistencyError {
@@ -476,22 +456,15 @@ pub fn gold_serializations(output_key: &str, output_original: &str) -> Vec<Strin
 /// レコードの `input` に、そのレコード自身の id・正解ラベル・正解の直列化
 /// 表現が部分文字列として含まれていないかを検出する（REQ-16・PoC-9 A-10）。
 ///
-/// 判定は生の `input` に対する `str::contains` のみを用いる（線形時間。
-/// 独自の JSON 断片走査・スタックは持たない）。`gold_label` の判定は正解の
-/// 有無に関係なく行う（`IdInInput` も同様、正解が無い行でも id の混入だけは
-/// 検出できる）。
+/// 判定は生の `input` に対する `str::contains` のみ（線形時間。PoC-9 A-10・E4）。`gold_label` の
+/// 判定は正解の有無に関係なく行い、正解が無い行でも id の混入は検出する。
 ///
-/// # 引数単体の値は対象外
+/// `gold_serializations` には「直列化表現全体」を渡す想定で、値単体（例: タイトル
+/// 文字列そのもの）は対象外とする。正当な入力文に自然に現れ、clean なデータでも
+/// 誤検出になるため（PoC-9 A-10・E4）。
 ///
-/// 呼び出し側が渡す `gold_serializations` に含める値は「直列化表現全体」を
-/// 想定しており、引数の値単体（例: タイトル文字列そのもの）は対象に含めない
-/// 設計とする。正当な入力文に値単体が自然に現れることがあり、それを対象に
-/// 含めると clean なデータでも誤検出になるため（PoC-9 A-10・E4 の判断）。
-///
-/// # 計算量・資源上限
-///
-/// 計算量は O(Σ(needle 数 × input 長)) で、1 件あたりの上限（REQ-39）は
-/// 呼び出し側（TASK-16.1 のローダ）の責務とする（[`crate::split`] と同じ方針）。
+/// 計算量は O(Σ(needle 数 × input 長))。1 件あたりの上限（REQ-39）は呼び出し側
+/// （TASK-16.1 のローダ）の責務（[`crate::split`] と同じ方針）。
 ///
 /// # エラー
 ///
@@ -729,9 +702,7 @@ mod tests {
     }
 
     /// 秘密情報風のレコード ID が `Display`・`Debug` のいずれにも
-    /// 出現しないことを確認する（security.md「秘密情報の混入防止」。
-    /// Cursor Bugbot Medium 指摘: `DuplicateRecordId` の `Display` に加えて
-    /// `derive(Debug)` も生のレコード ID を出力していた）。
+    /// 出現しないことを確認する（security.md「秘密情報の混入防止」）。
     #[test]
     fn req16_duplicate_record_id_error_does_not_leak_id_in_display_or_debug() {
         let secret_id = "user-email-secret@example.com";

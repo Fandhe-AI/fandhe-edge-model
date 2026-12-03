@@ -1,29 +1,14 @@
 //! group 単位分割ロジック（REQ-17・TASK-17.1-1）。
-//!
-//! 学習データを `train` / `validation` / `test` の 3 分割に分ける際、
-//! 同一 group（`(intent, args)` 由来の識別子）が複数の split に跨ると、
-//! 学習データと評価データの間で実質的な情報漏洩が起き、精度を過大評価する
-//! （REQ-16 の漏洩検出と対をなす不変条件）。本モジュールは group を跨がない
-//! 決定的な分割アルゴリズムのみを提供する。
-//!
-//! 分割の seed・規則・各分割のハッシュの記録と永続化は [`crate::split_record`]
-//! （TASK-17.1-2・#45）が担う。凍結（読み取り専用配置・ハッシュ不一致での
-//! 停止）は TASK-17.2・TASK-17.3（[`crate::eval_freeze`]・[`crate::frozen_placement`]。#227・#251）が担い、本モジュールは
-//! それらが消費できる構造化された分割結果（[`SplitResult`]）を返すところまでを担う。
-//!
-//! # Python 実装との関係
-//!
-//! 割付規則（`alloc_counts`）は `docs/spec/03-poc/scratch-classifier/scripts/split_train.py`
-//! （PoC-9・PoC-10。REQ-17 の実測根拠）と同じ規則を移植したものだが、
-//! 乱数系列（[`SplitMix64`] と Fisher–Yates シャッフル）は独立実装であり、
-//! Python 側の出力とビット互換であることは保証しない。受け入れ条件は
-//! 「同一 seed で分割すると同じ分割結果になる」という Rust 内での決定性のみである。
-//!
-//! # 資源上限について
-//!
-//! 本モジュールは `records` に渡されたスライス長に比例した処理のみを行い、
-//! 追加の無制限アロケーションは行わない。呼び出し元の件数上限検査（REQ-39）は
-//! 本モジュールの責務外とする（呼び出し側であるデータ検査層 TASK-16.1 が担う）。
+//! 学習データを `train` / `validation` / `test` に分ける際、同一 group（`(intent, args)` 由来の識別子）が複数の split に
+//! 跨ると学習・評価データ間で情報が漏洩し、精度を過大評価する（REQ-16 の漏洩検出と対をなす不変条件）。本モジュールは
+//! group を跨がない決定的な分割アルゴリズムだけを提供し、凍結・配置・不一致停止（TASK-17.2・TASK-17.3。[`crate::eval_freeze`]・
+//! [`crate::frozen_placement`]）が消費できる構造化結果（[`SplitResult`]）を返すところまでを担う。seed・規則・各分割の
+//! ハッシュの記録と永続化は [`crate::split_record`]（TASK-17.1-2）。
+//! - Python 実装との関係: 割付規則（`alloc_counts`）は `docs/spec/03-poc/scratch-classifier/scripts/split_train.py`
+//!   （PoC-9・PoC-10。REQ-17 の実測根拠）と同じ規則の移植。乱数系列（[`SplitMix64`] と Fisher–Yates シャッフル）は独立実装で、
+//!   Python 側の出力とのビット互換は保証せず、受け入れ条件は「同一 seed なら同じ分割結果」という Rust 内の決定性のみ。
+//! - 資源上限: `records` のスライス長に比例した処理のみで、無制限のアロケーションはしない。件数上限検査（REQ-39）は
+//!   呼び出し側（データ検査層 TASK-16.1）の責務。
 
 use std::collections::BTreeMap;
 
@@ -156,9 +141,8 @@ impl SplitRatios {
 ///
 /// `Debug` は派生させず手動実装する（下記）。`label` は利用者のデータ由来の
 /// ラベル文字列であり、`derive(Debug)` のまま `{:?}` で出力するとそのまま
-/// ログへ漏れる（security.md「秘密情報の混入防止」。PR #210 codex レビュー
-/// P0 指摘: `SplitRule::per_label()` が返すスライスを直接 `{:?}` した場合も
-/// 同じ経路で漏れうるため、この型自体で伏せる）。`Serialize`/`Deserialize`
+/// ログへ漏れる（security.md「秘密情報の混入防止」。`SplitRule::per_label()` が
+/// 返すスライスを直接 `{:?}` しても漏れないよう、この型自体で伏せる）。`Serialize`/`Deserialize`
 /// は永続化用のため実値のまま維持する（Debug とは別の経路であり、
 /// 呼び出し元がファイル I/O を通じて意図的に読み書きする値のため）。
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -194,9 +178,8 @@ impl std::fmt::Debug for LabelAllocation {
 /// レコード ID・group ID を実キーとして持ち、`per_label` は
 /// [`LabelAllocation`] 経由でラベル文字列を持つため、`derive(Debug)` の
 /// まま `{:?}` で出力するとそれらがすべてログへ漏れる（security.md
-/// 「秘密情報の混入防止」。PR #210 codex レビュー P0 指摘: この型を返す
-/// [`crate::split_record::RecordedSplit::result`] を直接 `{:?}` した場合に
-/// 漏れる経路があったため、この型自体で伏せる）。
+/// 「秘密情報の混入防止」。この型を返す [`crate::split_record::RecordedSplit::result`]
+/// を直接 `{:?}` しても漏れないよう、この型自体で伏せる）。
 #[derive(Clone, PartialEq, Eq)]
 pub struct SplitResult {
     pub by_record: BTreeMap<String, Split>,
@@ -231,8 +214,7 @@ const RULE_ID: &str = "group-stratified-v1/alloc-poc9/splitmix64-fisher-yates";
 ///
 /// `Debug` は派生させず手動実装する（下記）。`DuplicateRecordId` の実際の
 /// レコード ID を `{:?}` 経由で漏らさないため（security.md「秘密情報の混入防止」。
-/// PR #210 codex レビュー P0 指摘: `SplitRecordError` 等がこの型を包んで
-/// `derive(Debug)` すると、レコード ID がログへ漏れていた）。
+/// `SplitRecordError` 等がこの型を包んで `derive(Debug)` するとレコード ID が漏れる）。
 #[derive(Clone, PartialEq, Eq)]
 pub enum SplitError {
     /// `SplitRatios` が区間外・NaN・合計が 1.0 から許容差を超えて外れている。
@@ -269,8 +251,8 @@ impl std::error::Error for SplitError {}
 
 /// `Display` と同じく固定の英語文言のみを出力し、`DuplicateRecordId` が
 /// 保持する実際のレコード ID は出力しない（security.md「秘密情報の混入防止」。
-/// PR #210 codex レビュー P0 指摘。`derive(Debug)` の既定実装はタプル要素を
-/// そのまま出力してしまうため、ここで手動実装して塞ぐ）。
+/// `derive(Debug)` の既定実装はタプル要素をそのまま出力してしまうため、
+/// ここで手動実装して塞ぐ）。
 impl std::fmt::Debug for SplitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -329,10 +311,9 @@ fn alloc_counts(n: usize, ratios: &SplitRatios) -> (usize, usize, usize) {
             if ratios.test == 0.0 {
                 // 余り（丸め誤差により test 用スロットとして残った件数）は、
                 // train が比率 0.0（利用者が「train を作らない」と明示した場合）
-                // なら train へ寄せず validation へ配る（codex/review 指摘・PR #189）。
-                // 例: train=0.0, validation=0.9999999995, test=0.0, n=10 のとき、
-                // 従来は残り 1 件が train（比率 0.0）へ配られ、公開 API の
-                // 「比率 0.0 の split には割り付けない」契約に反していた。
+                // なら train へ寄せず validation へ配る（公開 API の「比率 0.0 の
+                // split には割り付けない」契約。例: train=0.0,
+                // validation=0.9999999995, test=0.0, n=10 の残り 1 件）。
                 if ratios.train > 0.0 {
                     n_train += n_test;
                 } else {
@@ -352,7 +333,7 @@ fn alloc_counts(n: usize, ratios: &SplitRatios) -> (usize, usize, usize) {
 /// 既定比率（0.8/0.1/0.1）でも group を validation へ配ってしまい、PoC-9 の想定
 /// （少数 group は train・test を優先する）から外れるため、別規則を用いる。
 /// 比率が厳密に `0.0` の split は候補から除外して割り付け対象にしない（公開 API の
-/// 比率指定を尊重する。codex/review 指摘 #44 対応）。残った候補を比率降順で並べ、
+/// 比率指定を尊重する）。残った候補を比率降順で並べ、
 /// 同率の場合は Train > Test > Validation の固定順でタイブレークする（既定比率は
 /// validation と test が同率 0.1 だが、`n=2` で train・test に 1 件ずつ配る PoC-9 の
 /// 挙動を保つための順序）。候補が 1 つしかない場合は `n` 件すべてをその split に配る。
@@ -671,7 +652,7 @@ mod tests {
         assert_eq!(alloc_counts(10, &test_only), (0, 0, 10));
     }
 
-    /// REQ-17・TASK-17.1-1（codex/review 指摘・PR #189）: `n >= 3` の一般規則で、
+    /// REQ-17・TASK-17.1-1: `n >= 3` の一般規則で、
     /// 合計が許容差 1e-9 内で 1.0 に収まる比率（`train=0.0` を含む）を渡したとき、
     /// 丸め誤差による余り 1 件が train（比率 0.0）へ割り付けられてはならない。
     /// 残りは正の比率を持つ split（この例では validation）へ配る。
@@ -685,7 +666,7 @@ mod tests {
         assert_eq!(alloc_counts(10, &ratios), (0, 10, 0));
     }
 
-    /// REQ-17・TASK-17.1-1（codex/review 指摘・PR #189）: `n` が 1・2 件の
+    /// REQ-17・TASK-17.1-1: `n` が 1・2 件の
     /// 少数 group でも、比率が厳密に `0.0` の split には一切割り付けない。
     /// `alloc_counts_tiny`（`n=1`・`n=2` の特殊分岐）が固定パターンで比率を
     /// 無視していた回帰を防ぐ。

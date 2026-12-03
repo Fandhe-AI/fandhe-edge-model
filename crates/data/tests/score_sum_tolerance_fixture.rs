@@ -51,7 +51,7 @@ fn load_fixture() -> Value {
         .unwrap_or_else(|e| panic!("failed to parse score tolerance fixture {path:?}: {e}"))
 }
 
-/// PR #202 レビュー指摘・P1: `fandhe_edge_data::eval_input::SCORE_SUM_TOLERANCE`
+/// `fandhe_edge_data::eval_input::SCORE_SUM_TOLERANCE`
 /// が共有 fixture の値と厳密に一致すること（`crates/core` 側の同名定数との
 /// 乖離を、値そのものの直接比較ではなく共有 fixture 経由で検出する）。
 #[test]

@@ -1,55 +1,20 @@
-//! 来歴レコード型（REQ-40・TASK-40.1-1・issue #74）。
-//!
-//! 学習・評価データを外部 LLM で生成した場合に、モデル名・指示文のハッシュ・
-//! 生成日時・token 数を後から追跡できるようにするための型を定義する。
-//! 本モジュール（`provenance.rs`）は型と検証のみを提供する。取り込み時に
-//! 来歴を記録する機構（来歴 JSON の検証・記録 JSON 生成・データ検査
-//! コマンドとの接続）は [`ingest`] サブモジュールで実装済み（TASK-40.1-2・
-//! issue #75）。
-//!
-//! ベースモデル（追加学習。REQ-41）の来歴は [`base_model`] サブモジュールで
-//! 記録する（TASK-41.2-3・issue #399）。
-//!
-//! # スコープ境界
-//!
-//! - 指示文本文から sha256 を計算する処理は持たない。[`PromptHash`] は
-//!   既に計算済みのハッシュ値（16 進文字列または生バイト列）を受け取る
-//!   （`sha2` の本 crate への配置または `fandhe-edge-core` のハッシュ計算の
-//!   再利用はユーザー承認事項のため、issue #75 では見送った。[`ingest`]
-//!   モジュール doc の「範囲外」を参照）
-//! - `serde` の `Serialize`/`Deserialize` は派生しない（`crates/data/Cargo.toml`
-//!   に `serde` を追加していない。[`ingest::provenance_to_json`] は
-//!   `serde_json::Value`／`Map` を手動で組み立てて JSON 化する）
-//! - データ本文・指示文本文そのものは保持しない（[`PromptHash`] のみ保持する）
-//! - 生成元（[`GenerationSource`]）は来歴に記録するだけで、採用可否の方針
-//!   （Jev 出力を学習データの既定生成元にしない。REQ-40 受け入れ基準 2・
-//!   TASK-40.2・issue #76）は関知しない。方針は
-//!   [`check_default_training_source`] が単独で担う（来歴の記録と採用可否の
-//!   分離。CLI 接続時の終了コード写像（`invalid_input`=64 を想定）は
-//!   TASK-33.x の範囲で未実装）
-//! - Jev を許可する上書きフラグ・API は本モジュールに存在しない
-//!   （fail-closed・上書き手段なしが REQ-40 受け入れ基準 2・NR-29 の
-//!   確定事項。追加は spec／ユーザー判断事項）
-//!
-//! # 呼び出し文脈
-//!
-//! [`ingest::parse_provenance_json`]（→ [`crate::ingest::ingest_records`]）
-//! から呼ばれ、将来は CLI のデータ検査コマンド（パス未確定・TASK-33.x）
-//! から接続される想定。本 crate の他モジュール（[`crate::inspect`] 等）と
-//! 同様、ファイル読み込み・サイズ上限検査（REQ-39）はガード層
-//! （呼び出し側）の責務とし、本モジュールはガード層を通過済みの値
-//! （文字列・バイト列）を受け取るところから始まる。
-//!
-//! # 出典
-//!
-//! PoC-10／PoC-11／PoC-25 の生成ログ（`meta.json` の `model_requested`・
-//! `prompt_sha256`・`started_utc`・`usage_observed`）の形状を踏襲した
-//! （テストの具体値は PoC-11 の生成ログからリテラルとして移植。
-//! `docs/spec` は参照しない。spec-reference のビルド独立方針）。
-//! ハッシュ型 [`PromptHash`] は `crates/core/src/canonical.rs` の
-//! `DefinitionHash` の形（`[u8; 32]`・`to_hex`／`Display`／`Debug` の書き方）
-//! を模倣しているが、本 crate は `fandhe-edge-core` に依存しない
-//! （`crates/data/src/lib.rs` の「層の境界」節を参照）。
+//! 来歴レコード型（REQ-40・TASK-40.1-1）。
+//! 学習・評価データを外部 LLM で生成した場合に、モデル名・指示文のハッシュ・生成日時・token 数を後から追跡できる型と検証を提供する。
+//! 取り込み時の来歴 JSON の検証・記録 JSON の生成・データ検査との接続は [`ingest`]（TASK-40.1-2）、ベースモデル（追加学習。REQ-41）の
+//! 来歴は [`base_model`]（TASK-41.2-3）。[`ingest::parse_provenance_json`]（→ [`crate::ingest::ingest_records`]）から呼ばれ、
+//! ファイル読み込み・サイズ上限検査（REQ-39）はガード層（呼び出し側）の責務で、ガード層通過済みの値を受け取る。
+//! - 指示文本文から sha256 を計算しない: [`PromptHash`] は計算済みのハッシュ値（16 進文字列または生バイト列）を受け取る
+//!   （`sha2` の data 層配置・core のハッシュ計算の再利用はユーザー承認事項。[`ingest`] の「範囲外」参照）。
+//! - `serde` の `Serialize`/`Deserialize` は派生しない（`crates/data/Cargo.toml` に `serde` を追加していない。
+//!   [`ingest::provenance_to_json`] は `serde_json::Value`／`Map` を手動で組み立てる）。
+//! - データ本文・指示文本文そのものは保持しない（[`PromptHash`] のみ）。
+//! - 生成元（[`GenerationSource`]）は記録するだけで採用可否は関知しない。採用方針（Jev 出力を学習データの既定生成元にしない。
+//!   REQ-40 受け入れ基準 2・TASK-40.2）は [`check_default_training_source`] が単独で担い、CLI 接続時の終了コード写像
+//!   （`invalid_input`=64 を想定）は TASK-33.x の範囲で未実装。Jev を許可する上書きフラグ・API は存在しない
+//!   （fail-closed・上書き手段なしは REQ-40 受け入れ基準 2・NR-29 の確定事項。追加は spec／ユーザー判断事項）。
+//! - 出典: PoC-10／PoC-11／PoC-25 の生成ログ（`meta.json` の `model_requested`・`prompt_sha256`・`started_utc`・`usage_observed`）の形状
+//!   （`docs/spec` は参照しない。spec-reference のビルド独立方針）。[`PromptHash`] は core の `DefinitionHash` の形（`[u8; 32]`・
+//!   `to_hex`／`Display`／`Debug`）を模倣するが、本 crate は `fandhe-edge-core` に依存しない。
 
 use std::fmt;
 
@@ -563,8 +528,8 @@ impl GenerationSource {
     /// （[`Default`] 実装）であり、外部入力が明示的に `"unspecified"` を
     /// 指定できる契約にはなっていない。そのため本関数は
     /// [`as_wire_str`](Self::as_wire_str) の出力を読み戻す用途には使えない
-    /// （非対称）。記録 JSON の読み戻し（現状未実装・YAGNI。本モジュール
-    /// doc の「スコープ境界」を参照）を実装する際は、この非対称性を踏まえ
+    /// （非対称）。記録 JSON の読み戻し（現状未実装・YAGNI）を実装する際は、
+    /// この非対称性を踏まえ
     /// 読み戻し専用の変換（`"unspecified"` を含む 3 値の許可リスト）を
     /// 別に用意し、本関数を流用しないこと。
     pub fn from_wire(value: &str) -> Result<Self, ProvenanceError> {

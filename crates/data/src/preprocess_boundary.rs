@@ -1,74 +1,26 @@
-//! 空入力の前処理食い違いの検知・報告（REQ-23 境界値・TASK-23.2・issue #57）。
-//!
-//! # 背景（PoC-16 の既知の食い違い）
-//!
-//! REQ-23 の受け入れ基準「境界値」は、空文字列の入力に対する前処理が
-//! 推論の経路と評価の経路とで結果が一致するとは限らないことを認め、
-//! その食い違いを「検知・報告できること」を最小の受け入れ基準とする
-//! （両経路の統一は「検討中」のままで対象外。`.claude/rules/spec-reference.md`
-//! 「状態が『検討中』の要件は確定扱いしない」）。PoC-16 では Rust 側
-//! `preprocess::encode_bytes("")` が詰め物トークン 1 個の `[0]` を、
-//! Python 側 `train_mlx.encode("")` が空列 `[]` を返す食い違いが実測された。
-//!
-//! # 本リポの現状（実装済みを装わない）
-//!
-//! - 本リポの学習ワーカー（`trainer/src/fandhe_edge_trainer/encoding.py`）の
-//!   `encode_bytes` は既に `[0]` を返すよう置き換え済みで、SSOT ベクタ
-//!   （`fixtures/preprocess/byte_encoding_vectors.json` の `empty_input`
-//!   ・`whitespace_only_spaces_tabs_newlines` 等）と `trainer/tests/test_encoding.py`
-//!   がそれを照合している。`[]` を返していたのは PoC-16 時点の `train_mlx.encode`
-//!   であり、本リポには存在しない
-//! - 本リポには Rust の前処理・推論ランタイムが未作成（推論 SDK 層のパスは
-//!   未確定）のため、「2 つの実装を実際に走らせて比較する」検知は本 TASK
-//!   時点ではできない。本モジュールが提供するのは (a) 学習ワーカー経路の
-//!   契約（正規化後に空となる入力は `[0]`）を SSOT ベクタから Rust 側でも
-//!   固定する手段（[`classify_empty_input_encoding`]・
-//!   `crates/data/tests/preprocess_boundary.rs` の結合テスト）と、
-//!   (b) 2 経路（推論・評価）が実際に出したトークン列を受け取って
-//!   一致／食い違いを分類する純粋関数（[`compare_empty_input_encodings`]。
-//!   PoC-16 の `[0]` vs `[]` を検知できる）の 2 点である。Rust 推論
-//!   ランタイムを作成したうえでの実地の一致検証（`normalize_input`／
-//!   `encode_bytes` の Rust 移植・SSOT ベクタ全件照合）は Chore #10
-//!   Deliverable B（REQ-28）の担当とする
-//! - [`EmptyInputConsistency`]・データ契約層の [`crate::eval_input::WarningCode::EmptyInput`]
-//!   から 7 種終了コード（REQ-21）・CLI の JSON 出力への対応付けは CLI 側
-//!   （TASK-21.2・TASK-33.x）の責務であり、本 crate はコードの値を
-//!   ハードコードしない
-//!
-//! # なぜ NFKC 正規化が不要か（空判定の根拠）
-//!
-//! 学習ワーカーの `normalize_input`（NFKC 正規化 → 空白の圧縮）が空文字列を
-//! 返すのは「全文字が空白」の場合に限られる。これは Unicode の合成規則上、
-//! 空白文字（結合クラス 0）が NFKC 正規化で他の文字と結合しないため、
-//! 1 文字ごとに「NFKC 後に空白として消える」かどうかを判定すれば文字列全体
-//! に拡張できる。Python の `unicodedata`（Unicode 16.0.0）で全コードポイント
-//! を走査し、「`NFKC(c)` を `str.split()` した結果が空」⇔「`c.isspace()`」が
-//! 全件一致することを確認済み（不一致 0 件。証拠種別: テストハーネス
-//! 〔計画時の走査スクリプト〕）。したがって [`is_empty_after_normalization`]
-//! は NFKC 正規化を実装せずに「全文字が Python の空白」だけで判定でき、
-//! `unicode-normalization` という未承認の依存（`.claude/rules/dependency-policy.md`）
-//! を追加する必要がない。
-//!
-//! # Python の空白集合と Rust の差
-//!
-//! Python の `str.isspace()` が真になる文字は 29 個
-//! （U+0009–U+000D、U+001C–U+001F、U+0020、U+0085、U+00A0、U+1680、
-//! U+2000–U+200A、U+2028、U+2029、U+202F、U+205F、U+3000）。Rust 標準
-//! ライブラリの `char::is_whitespace`（Unicode `White_Space` プロパティ）
-//! には U+001C–U+001F（情報分離文字）が含まれない。PoC-16 の Rust 側も
-//! 独自の `is_py_whitespace` でこの差を吸収していた（学習ワーカー
-//! `encoding.py` の docstring に記載）。本モジュールの [`is_py_whitespace`]
-//! は同じ差を吸収する独自の述語であり、`str::split_whitespace` を使う
-//! [`crate::eval_input::normalize_input`]（重複・矛盾検出用。U+001C–U+001F
-//! を空白扱いしない）とは意図的に別の空白集合を持つ（スコープ外の観察事項。
-//! 本 issue では `eval_input::normalize_input` を変更しない）。
+//! 空入力の前処理食い違いの検知・報告（REQ-23 境界値・TASK-23.2）。
+//! REQ-23 の受け入れ基準「境界値」は、空文字列に対する前処理が推論の経路と評価の経路で一致するとは限らないことを
+//! 認め、その食い違いを「検知・報告できること」を最小の基準とする（統一は「検討中」で対象外。`.claude/rules/spec-reference.md`）。
+//! PoC-16 では Rust 側 `encode_bytes("")` が `[0]`、Python 側 `train_mlx.encode("")` が `[]` を返す食い違いが実測された。
+//! - 現状: 学習ワーカー（`trainer/src/fandhe_edge_trainer/encoding.py`）の `encode_bytes` は `[0]` を返し、SSOT ベクタ
+//!   （`fixtures/preprocess/byte_encoding_vectors.json`）と `trainer/tests/test_encoding.py` が照合する。Rust の前処理・推論ランタイムは
+//!   未作成のため実地の比較はできず、提供するのは (a) 正規化後に空となる入力は `[0]` という契約の固定
+//!   （[`classify_empty_input_encoding`]・`crates/data/tests/preprocess_boundary.rs`）と、(b) 2 経路が出したトークン列を
+//!   一致／食い違いに分類する純粋関数（[`compare_empty_input_encodings`]）の 2 点。実地の一致検証は REQ-28 の担当。
+//! - 終了コード（REQ-21）・CLI の JSON 出力への対応付けは CLI 側（TASK-21.2・TASK-33.x）の責務で、本 crate は値をハードコードしない。
+//! - 空判定に NFKC は要らない: `normalize_input` が空を返すのは全文字が空白のときに限る（空白は結合クラス 0 で NFKC でも他の文字と
+//!   結合しない）。Python の `unicodedata` で全コードポイントを走査し、`NFKC(c).split()` が空 ⇔ `c.isspace()` が全件一致することを確認済み
+//!   （証拠種別: テストハーネス）なので、[`is_empty_after_normalization`] は「全文字が Python の空白」だけで判定する。
+//! - 空白集合: Python の `str.isspace()`（29 文字）は U+001C–U+001F を含むが、Rust の `char::is_whitespace` は含まない。
+//!   [`is_py_whitespace`] はこの差を吸収する（PoC-16 の Rust 側も同様）ため、`str::split_whitespace` を使う
+//!   [`crate::eval_input::normalize_input`]（重複・矛盾検出用）とは意図的に別の集合を持つ。
 
 /// Python の `str.isspace()` と同じ空白集合で `c` を判定する。
 ///
 /// Rust 標準の [`char::is_whitespace`]（Unicode `White_Space`）に
 /// U+001C〜U+001F（情報分離文字 4 種）を加えたものが、学習ワーカーの
-/// `str.split()`（Python の空白集合）と一致する（モジュール doc「Python の
-/// 空白集合と Rust の差」参照）。
+/// `str.split()`（Python の空白集合）と一致する（モジュール doc の
+/// 「空白集合」参照）。
 pub fn is_py_whitespace(c: char) -> bool {
     c.is_whitespace() || ('\u{1C}'..='\u{1F}').contains(&c)
 }
@@ -77,7 +29,7 @@ pub fn is_py_whitespace(c: char) -> bool {
 /// 空文字列になるかどうかを、NFKC 正規化を実装せずに判定する。
 ///
 /// 空文字列自身も真を返す（0 文字は「全文字が空白」の空虚な真）。判定根拠は
-/// モジュール doc「なぜ NFKC 正規化が不要か」を参照。
+/// モジュール doc の「空判定に NFKC は要らない」を参照。
 pub fn is_empty_after_normalization(input: &str) -> bool {
     input.chars().all(is_py_whitespace)
 }
@@ -89,7 +41,7 @@ pub fn is_empty_after_normalization(input: &str) -> bool {
 /// `PaddingOnly { len: 1 }`（`[0]`）を返す契約になっている
 /// （`crates/data/tests/preprocess_boundary.rs` が SSOT ベクタから固定）。
 /// PoC-16 時点の Python 側 `train_mlx.encode("")` は `EmptySequence`（`[]`）
-/// を返していた（本リポには存在しない実装。モジュール doc「背景」参照）。
+/// を返していた（本リポには存在しない実装。モジュール doc 参照）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmptyInputEncoding {
     /// トークン列が空（`[]`）。
@@ -122,7 +74,7 @@ impl EmptyInputEncodingError {
 /// `ids` の値そのものは戻り値・エラーのいずれにも含めない（位置情報のみ。
 /// `.claude/rules/security.md`「データ本文をログ・エラーメッセージへ転記
 /// しない」に準じ、評価契約の診断情報の方針
-/// （[`crate::eval_input`] モジュール doc「PoC-9 との差分」）を踏襲する）。
+/// （[`crate::eval_input`] モジュール doc の PoC-9 との差分の項）を踏襲する）。
 /// 追加のアロケーションは行わない。
 pub fn classify_empty_input_encoding(
     ids: &[i64],
@@ -141,7 +93,7 @@ pub fn classify_empty_input_encoding(
 /// [`compare_empty_input_encodings`] が食い違いの報告先を区別するために使う。
 /// 現時点では Rust 推論ランタイムが未作成のため、`Inference` 側の実測値は
 /// 呼び出し元（将来のランタイム・テストハーネス）が用意する想定である
-/// （モジュール doc「本リポの現状」参照）。
+/// （モジュール doc の「現状」参照）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreprocessPath {
     /// 推論経路（学習非依存の推論ランタイム。REQ-28/30〜32。未作成）。
@@ -219,8 +171,8 @@ mod tests {
     use super::*;
 
     /// REQ-23・TASK-23.2: Python `str.isspace()` が真になる 29 文字すべてで
-    /// [`is_py_whitespace`] が真になること（モジュール doc「Python の空白
-    /// 集合と Rust の差」の列挙に基づく具体値）。
+    /// [`is_py_whitespace`] が真になること（モジュール doc の「空白集合」に
+    /// 基づく具体値）。
     #[test]
     fn req23_is_py_whitespace_matches_python_isspace_29_chars() {
         const PY_WHITESPACE: [char; 29] = [

@@ -1,48 +1,19 @@
-//! 分割の seed・規則・各分割のハッシュの記録と永続化（REQ-17・TASK-17.1-2・#45）。
-//!
-//! # 位置づけ
-//!
-//! [`crate::split::split_by_group`] が返す [`crate::split::SplitResult`] は
-//! メモリ上の分割結果に過ぎず、それ単体では「同じ分割を再現できたか」を
-//! 後から検証できない。本モジュールは分割結果に seed・比率・分割規則 ID・
-//! 各 split のレコード ID 集合のハッシュを組にした [`SplitRecord`] を作り、
-//! JSON への直列化・復元・ハッシュ照合までを提供する。
-//!
-//! - TASK-17.2（評価データの凍結・#未確定）は [`SplitRecord::digest`] で
-//!   凍結対象の分割のレコード ID・ハッシュを取り出す
-//! - TASK-17.3（ハッシュ不一致時の停止）は [`SplitRecord::verify_hashes`]・
-//!   [`SplitRecord::verify_against`] を CLI 側から呼び、不一致時に
-//!   `judged_fail` 等へ倒す判断に使う想定
-//!
-//! # 2 種類のハッシュ
-//!
-//! - **ID ハッシュ**（[`SplitDigest::sha256`]）: 「どのレコード ID がどの split に
-//!   属するか」の改ざん・不一致を検出する。
-//! - **中身のハッシュ**（[`SplitDigest::content_sha256`]。issue #84 PR #238
-//!   レビュー・REQ-17・REQ-27）: 各 split の `id`・`input`（byte 列）・正解ラベル
-//!   を束ねて検出する。ID を変えずに `input` や正解ラベルだけを差し替えても
-//!   ハッシュが変わる。計算は [`content_sha256_hex`] の 1 関数だけで、分割を作る
-//!   側（[`split_and_record`]）と、`run_search`（`fandhe-edge-train`）の両方が
-//!   同じ関数を呼ぶ。
-//!
-//! 評価データファイル本体のハッシュは TASK-17.2 の凍結ハッシュ、推論時の
-//! モデル・データの前後一致は TASK-27.x の担当（責務を混同しない）。
-//!
-//! # ハッシュ入力の定義
-//!
-//! 各 split（train / validation / test）について、その split に属する
-//! レコード ID を昇順に集めた `Vec<String>` を
-//! [`fandhe_edge_core::canonical::canonical_sha256_hex`] へ渡し、正準化 JSON
-//! （例: `["r3","r5","r7"]`）の sha256 を小文字 16 進 64 桁で得る。空の split
-//! は `[]` のハッシュ（`4f53cda1…b945`）になる。比率（浮動小数）はハッシュの
-//! 入力に含めない（`canonical_json` は浮動小数を拒否するため）。
-//!
-//! # 前提条件（呼び出し元が守るべきこと）
-//!
-//! 本モジュールはファイル I/O・サイズ上限検査（REQ-39）を行わない
-//! （[`crate`] モジュール doc の「前提条件」を参照）。[`SplitRecord`] を
-//! ファイルへ書き出す・読み込む経路はガード層を通過済みの CLI・呼び出し側の
-//! 責務とする。
+//! 分割の seed・規則・各分割のハッシュの記録と永続化（REQ-17・TASK-17.1-2）。
+//! [`crate::split::split_by_group`] が返す [`crate::split::SplitResult`] はメモリ上の結果に過ぎず、同じ分割を再現できたかを
+//! 後から検証できない。本モジュールは seed・比率・分割規則 ID・各 split のレコード ID 集合のハッシュを組にした [`SplitRecord`] を
+//! 作り、JSON への直列化・復元・ハッシュ照合までを提供する。凍結（TASK-17.2）は [`SplitRecord::digest`] で対象の分割の
+//! レコード ID・ハッシュを取り出し、ハッシュ不一致時の停止（TASK-17.3）は CLI 側が [`SplitRecord::verify_hashes`]・
+//! [`SplitRecord::verify_against`] を呼んで `judged_fail` 等へ倒す想定。
+//! - ID ハッシュ（[`SplitDigest::sha256`]）: どのレコード ID がどの split に属するかの改ざん・不一致を検出する。
+//! - 中身のハッシュ（[`SplitDigest::content_sha256`]。REQ-17・REQ-27）: 各 split の `id`・`input`（byte 列）・正解ラベルを束ね、
+//!   ID を変えずに `input` や正解ラベルだけを差し替えてもハッシュが変わる。計算は [`content_sha256_hex`] の 1 関数だけで、
+//!   分割を作る側（[`split_and_record`]）と `run_search`（`fandhe-edge-train`）の両方が同じ関数を呼ぶ。
+//! - ハッシュ入力: 各 split のレコード ID を昇順に集めた `Vec<String>` を [`fandhe_edge_core::canonical::canonical_sha256_hex`] へ渡し、
+//!   正準化 JSON（例: `["r3","r5","r7"]`）の sha256 を小文字 16 進 64 桁で得る（空の split は `[]` のハッシュ `4f53cda1…b945`）。
+//!   比率（浮動小数）は `canonical_json` が拒否するため入力に含めない。
+//! - 評価データファイル本体のハッシュは TASK-17.2 の凍結ハッシュ、推論時のモデル・データの前後一致は TASK-27.x の担当。
+//! - 前提: ファイル I/O・サイズ上限検査（REQ-39）は行わない（[`crate`] の doc の前提）。[`SplitRecord`] の書き出し・読み込みは
+//!   ガード層通過済みの CLI・呼び出し側の責務。
 
 use crate::split::{Groupable, LabelAllocation, Split, SplitError, SplitRatios, SplitResult};
 use fandhe_edge_core::canonical::{CanonicalError, canonical_sha256_hex};
@@ -120,27 +91,15 @@ fn bytes_to_lower_hex(bytes: &[u8]) -> String {
 
 /// 分割の生成と記録をひとまとめにした結果。
 ///
-/// `split_by_group` の分割結果と、それに対応する [`SplitRecord`] が別々の
-/// 呼び出しから作られると、記録の seed・比率が実際の分割と食い違う誤用が
-/// 起こりうる。[`split_and_record`] だけがこの型を作れるようにし、両者が
-/// 常に同じ入力（`records`・`seed`・`ratios`）から生成されたことを型で保証する。
+/// `split_by_group` の分割結果と [`SplitRecord`] が別々の呼び出しから作られると、記録の seed・比率が
+/// 実際の分割と食い違う誤用が起こりうる。[`split_and_record`] だけがこの型を作れるようにし、両者が
+/// 常に同じ入力（`records`・`seed`・`ratios`）から生成されたことを型で保証する。フィールドは非公開で、
+/// [`RecordedSplit::result`]・[`RecordedSplit::record`] の読み取り専用アクセサだけを公開する
+/// （`pub` だと対応しない組を外部から組み立てられ、上記の保証が崩れるため）。
 ///
-/// フィールドは非公開にし、[`RecordedSplit::result`]・[`RecordedSplit::record`]
-/// の読み取り専用アクセサのみを公開する。フィールドを `pub` にすると、
-/// 呼び出し側が対応しない `SplitResult` と `SplitRecord` を組み合わせて
-/// 新しい `RecordedSplit` を組み立てられてしまい、上記の対応保証を型で
-/// 強制できなくなるため（レビュー指摘。#210 Cursor Bugbot Medium）。
-///
-/// `Debug` は手動実装する（下記。`derive(Debug)` でも安全になったが、
-/// フィールドを直接それぞれ列挙して伏せの根拠を明示するため維持する）。
-/// `result`（[`crate::split::SplitResult`]）・`record`（[`SplitRecord`]）
-/// はいずれも各自が手動実装した `Debug` でレコード ID・group ID・ラベルを
-/// 伏せているため、本型を `{:?}` で出力しても値は漏れない。当初は
-/// `SplitResult` が `derive(Debug)` のままで `by_record`（レコード ID を
-/// 実キーとして持つ）等をそのまま出力し、本型固有の redaction でしか
-/// 防げていなかった（PR #210 Cursor Bugbot Medium 指摘）。現在は
-/// `SplitResult` 自体を手動実装した `Debug` で伏せている
-/// （PR #210 codex レビュー追加 P0 指摘）。
+/// `Debug` は手動実装する。`result`（[`crate::split::SplitResult`]）・`record`（[`SplitRecord`]）は
+/// いずれも手動実装した `Debug` でレコード ID・group ID・ラベルを伏せているため、本型を `{:?}` で
+/// 出力しても値は漏れない（フィールドを直接列挙して伏せの根拠を明示するため維持する）。
 #[derive(Clone, PartialEq, Eq)]
 pub struct RecordedSplit {
     result: SplitResult,
@@ -183,8 +142,7 @@ impl RecordedSplit {
 /// [`SplitDigest`]）が手動実装した `Debug` でレコード ID を伏せ、
 /// `rule`（[`SplitRule`]）も手動実装した `Debug` で `per_label` の
 /// ラベル文字列を伏せるため、本型を `{:?}` で出力してもレコード ID・
-/// ラベルのいずれも漏れない（PR #210 codex レビュー P0 指摘。
-/// レコード ID に加えてラベルも伏せていなかった指摘の修正）。
+/// ラベルのいずれも漏れない。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SplitRecord {
     schema_version: u32,
@@ -200,8 +158,7 @@ pub struct SplitRecord {
 /// `Debug` は派生させず手動実装する（下記）。`per_label`
 /// （[`LabelAllocation`]）の `label` フィールドは利用者のデータ由来の
 /// ラベル文字列であり、`derive(Debug)` のまま `{:?}` で出力すると
-/// そのままログへ漏れる（security.md「秘密情報の混入防止」。
-/// PR #210 codex レビュー P0 指摘）。
+/// そのままログへ漏れる（security.md「秘密情報の混入防止」）。
 #[derive(Clone, PartialEq, Eq)]
 pub struct SplitRule {
     rule_id: String,
@@ -328,7 +285,7 @@ impl SplitDigests {
 ///
 /// `Debug` は派生させず手動実装する（下記）。`record_ids` をそのまま
 /// 出力すると評価データのレコード ID がログへ漏れるため
-/// （security.md「秘密情報の混入防止」。PR #210 codex レビュー P0 指摘）。
+/// （security.md「秘密情報の混入防止」）。
 /// この型を含む [`SplitRecord`]（`splits` フィールド経由）の `derive(Debug)`
 /// も、本実装により record_ids を出力しなくなる。
 #[derive(Clone, PartialEq, Eq)]
@@ -397,8 +354,7 @@ impl SplitDigest {
 /// 内容を漏らさないため）。`Debug` は派生のままでよい: `Split` が包む
 /// [`SplitError`] が手動実装した `Debug` で `DuplicateRecordId` の
 /// レコード ID を伏せるため、他のバリアント（レコード ID を保持しない）と
-/// 合わせて本型を `{:?}` で出力してもレコード ID は漏れない
-/// （PR #210 codex レビュー P0 指摘）。
+/// 合わせて本型を `{:?}` で出力してもレコード ID は漏れない。
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum SplitRecordError {
@@ -869,7 +825,7 @@ impl SplitRecordDto {
         // 整合性は `digest_from_dto` で検査済みだが、`per_label`（ラベル単位の
         // 内訳）はここでしか読まないため、改ざんされた割付表（合計が
         // `n_groups` と食い違う値）が `verify_against` 実行まで検出されずに
-        // 素通りしてしまう（レビュー指摘。#210 Cursor Bugbot Low）。
+        // 素通りしてしまう。
         // `usize` の加算は `checked_add` で行い、外部入力由来の値でオーバー
         // フローしても panic せず拒否する（coding-rust.md「外部入力」）。
         for allocation in &self.rule.per_label {
@@ -886,8 +842,7 @@ impl SplitRecordDto {
 
         // ラベルの重複を検出する（同じラベルが `per_label` に 2 行以上
         // 現れると、直前の合計検証をすり抜けたまま下の split 別合計照合が
-        // 二重計上・過小計上のどちらの向きにも壊れうる。レビュー指摘。
-        // #210 codex/review P1）。
+        // 二重計上・過小計上のどちらの向きにも壊れうる）。
         let mut seen_labels: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
         for allocation in &self.rule.per_label {
             if !seen_labels.insert(allocation.label.as_str()) {
@@ -905,8 +860,7 @@ impl SplitRecordDto {
         // 積み上げ、各 split の `group_count` と一致するかを確認する。
         // ラベル行の欠落（`per_label` が実際より少ないラベルしか持たない）は
         // 行ごとの内訳検証だけでは検出できず、積み上げ合計が `group_count`
-        // を下回ることで初めて検出できる（レビュー指摘。#210 codex/review
-        // P1）。`usize` の加算は `checked_add` で行い、外部入力由来の値の
+        // を下回ることで初めて検出できる。`usize` の加算は `checked_add` で行い、外部入力由来の値の
         // オーバーフローで panic せず拒否する（coding-rust.md「外部入力」）。
         let mut per_label_train_total: usize = 0;
         let mut per_label_validation_total: usize = 0;
@@ -1292,8 +1246,7 @@ mod tests {
         assert!(matches!(err, SplitRecordError::Json));
     }
 
-    /// レビュー指摘（#210 codex-review P2 / Cursor Bugbot Low）の回帰テスト:
-    /// `per_label`（`LabelAllocation`）の要素に混入した未知のフィールドも、
+    /// 回帰テスト: `per_label`（`LabelAllocation`）の要素に混入した未知のフィールドも、
     /// 他の永続化用 DTO と同じく拒否される（`LabelAllocation` への
     /// `deny_unknown_fields` 追加の受け入れ条件）。
     #[test]
@@ -1557,7 +1510,7 @@ mod tests {
         );
     }
 
-    /// レビュー指摘（High。#45）の回帰テスト: `split_and_record` に重複
+    /// 回帰テスト: `split_and_record` に重複
     /// レコード ID を渡すと `SplitRecordError::Split(SplitError::
     /// DuplicateRecordId)` 経路に入るが、その `Display` にも実際の
     /// レコード ID（"secret-id"）が含まれてはならない
@@ -1580,7 +1533,7 @@ mod tests {
         );
     }
 
-    /// PR #210 codex レビュー P0 指摘の回帰テスト: `SplitRecordError`・
+    /// 回帰テスト: `SplitRecordError`・
     /// `SplitRecord`・`SplitDigest` の `Debug`（`{:?}`）出力にも実際の
     /// レコード ID（"secret-id"）が含まれてはならない（security.md
     /// 「秘密情報の混入防止」。`Display` だけでなく `Debug` 経由のログ出力
@@ -1622,7 +1575,7 @@ mod tests {
         );
     }
 
-    /// PR #210 codex レビュー未解決 P0 指摘の回帰テスト: `SplitRule`
+    /// 回帰テスト: `SplitRule`
     /// （`per_label` の `LabelAllocation.label`）はデータ由来のラベル
     /// 文字列を保持するため、`SplitRule`・それを含む `SplitRecord`・
     /// `RecordedSplit` の `Debug`（`{:?}`）出力に実際のラベル
@@ -1652,8 +1605,7 @@ mod tests {
         assert_no_leak("SplitRule", &format!("{:?}", recorded.record().rule()));
         // `SplitRule::per_label()` が返すスライスを直接 `{:?}` した場合も
         // `LabelAllocation` の手動 Debug 実装により伏せられることを確認する
-        // （PR #210 codex レビュー追加指摘: SplitRule のラップだけでなく
-        // 要素の `LabelAllocation` 自体を伏せる必要がある）。
+        // （SplitRule のラップだけでなく要素の `LabelAllocation` 自体を伏せる必要がある）。
         assert_no_leak(
             "[LabelAllocation]",
             &format!("{:?}", recorded.record().rule().per_label()),
@@ -1661,12 +1613,12 @@ mod tests {
         assert_no_leak("SplitRecord", &format!("{:?}", recorded.record()));
         // `RecordedSplit::result()` が返す `SplitResult` を直接 `{:?}` した
         // 場合も、レコード ID・group ID・ラベルのいずれも漏れないことを
-        // 確認する（PR #210 codex レビュー追加指摘）。
+        // 確認する。
         assert_no_leak("SplitResult", &format!("{:?}", recorded.result()));
         assert_no_leak("RecordedSplit", &format!("{recorded:?}"));
     }
 
-    /// レビュー指摘（Low。#45）の回帰テスト: JSON を改ざんして
+    /// 回帰テスト: JSON を改ざんして
     /// `record_count` が 0 なのに `group_count` を非 0 にした場合、
     /// `record_ids` 単体からは検出できない矛盾を `from_json_str` が
     /// 拒否する（`InvalidRecord` で fail-closed）。
@@ -1712,7 +1664,7 @@ mod tests {
         ));
     }
 
-    /// レビュー指摘（Low。#45）の回帰テスト: `verify_against` は
+    /// 回帰テスト: `verify_against` は
     /// `record_ids`・`sha256` が一致していても `group_count` が
     /// 再分割結果と食い違えば `SplitMismatch` を返す。
     #[test]
@@ -1754,11 +1706,9 @@ mod tests {
         test_split["group_count"] = serde_json::json!(original_group_count.saturating_sub(1));
         let tampered = serde_json::to_string(&value).expect("再直列化に失敗しないはず");
 
-        // レビュー指摘（#210 codex/review P1）の回帰テスト: `group_count`
-        // 単体の改ざんは、`per_label` の内訳合計との照合（`from_json_str`
-        // 内）で復元時に検出されるようになった（以前は `record_ids` だけを
-        // 見る検証をすり抜け、`verify_against` の再分割照合まで検出されずに
-        // 素通りしていた）。
+        // `group_count` 単体の改ざんは、`per_label` の内訳合計との照合
+        // （`from_json_str` 内）で復元時に検出される（`record_ids` だけを
+        // 見る検証では検出できず、`verify_against` の再分割照合まで届く）。
         let err = SplitRecord::from_json_str(&tampered)
             .expect_err("per_label 合計との不一致は復元時に検出されるはず");
         assert!(matches!(
@@ -1769,7 +1719,7 @@ mod tests {
         ));
     }
 
-    /// レビュー指摘（#210 Cursor Bugbot Low）の回帰テスト: `per_label` の
+    /// 回帰テスト: `per_label` の
     /// 1 エントリで `train + validation + test != n_groups` に改ざんすると、
     /// `record_ids` 単体からは検出できない矛盾を `from_json_str` が拒否する
     /// （`InvalidRecord` で fail-closed。`verify_against` 実行を待たない）。
@@ -1820,7 +1770,7 @@ mod tests {
         ));
     }
 
-    /// レビュー指摘（#210 codex/review P1）の回帰テスト: `per_label` に
+    /// 回帰テスト: `per_label` に
     /// 同じラベルが 2 行存在する（1 行を複製する）改ざんを `from_json_str`
     /// が拒否する。各行内の合計検証・split 別合計照合のどちらもすり抜け
     /// うる改ざん（複製した行の値をそのまま複製すると各行の内訳合計は
@@ -1865,7 +1815,7 @@ mod tests {
         ));
     }
 
-    /// レビュー指摘（#210 codex/review P1）の回帰テスト: `per_label` から
+    /// 回帰テスト: `per_label` から
     /// 1 行を丸ごと削除する（ラベルの欠落）改ざんを `from_json_str` が
     /// 拒否する。削除された行の `record_ids`・`group_count` はそのまま
     /// 残るため、split 別の `per_label` 合計が `group_count` を下回ることで
@@ -1910,8 +1860,7 @@ mod tests {
         ));
     }
 
-    /// レビュー指摘（#210 Cursor Bugbot Medium）の回帰テスト:
-    /// `RecordedSplit` のフィールドが非公開のため、対応しない
+    /// 回帰テスト: `RecordedSplit` のフィールドが非公開のため、対応しない
     /// `SplitResult` と `SplitRecord` の組み合わせを外部から組み立てられない
     /// （型で保証する契約。アクセサ経由でのみ参照できることを確認する）。
     #[test]
@@ -1930,8 +1879,7 @@ mod tests {
         );
     }
 
-    /// レビュー指摘（PR #210 Cursor Bugbot Medium）の回帰テスト:
-    /// `RecordedSplit` を `{:?}`（Debug）で出力しても、内包する
+    /// 回帰テスト: `RecordedSplit` を `{:?}`（Debug）で出力しても、内包する
     /// `SplitResult::by_record` の実際のレコード ID が漏れないことを確認する
     /// （security.md「秘密情報の混入防止」）。
     #[test]
