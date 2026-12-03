@@ -1,80 +1,25 @@
-//! 3 seed 以上の Wilson 95% 信頼区間の重なり判定（REQ-26 境界値・
-//! TASK-26.3-1・issue #104）。
+//! 3 seed 以上の Wilson 95% 信頼区間の重なり判定（REQ-26 境界値・TASK-26.3-1）。
 //!
-//! 評価契約（`.claude/rules/evaluation-contract.md`「有意性・指標」）は
-//! 「再現性は 3 seed 以上の Wilson 95% 信頼区間の重なりで示す」と定めている。
-//! 本モジュールはその判定関数を提供する。出典は PoC-19
-//! （`03-poc/model-lifecycle/scripts/exp_threeseed.py`）で、各 seed の
-//! Wilson 区間を算出し、全ペアの重なり（`all_pairs_overlap`）を判定する
-//! ロジックを Rust（std のみ）へ移植したもの。
+//! 評価契約（`.claude/rules/evaluation-contract.md`「有意性・指標」）は「再現性は 3 seed 以上の Wilson 95% 信頼区間の
+//! 重なりで示す」と定める。PoC-19 `exp_threeseed.py` の全ペア重なり判定（`all_pairs_overlap`）を Rust（std のみ）へ移植したもの。
 //!
-//! # 重なりの定義
+//! # 重なり・z の検証・公開 API
 //!
-//! 区間は閉区間として扱う。2 区間が「重ならない」のは、一方の上限が
-//! 他方の下限を許容差 [`OVERLAP_TOLERANCE`]（1e-9。
-//! `.claude/rules/coding-rust.md`「浮動小数の比較は 1e-9 を明示し `==` で
-//! 比較しない」）を超えて下回るときだけとする（PoC-19 の規則
-//! `hi1 < lo2 or hi2 < lo1` と同じ）。端点が接する場合・許容差の範囲内の
-//! 隙間は重なりとして扱う。
+//! 区間は閉区間で、一方の上限が他方の下限を許容差 [`OVERLAP_TOLERANCE`]（1e-9）を超えて下回るときだけ「重ならない」とする（PoC-19 の `hi1 < lo2 or hi2 < lo1` と同じ）。
+//! 重ならないペアの添字は全ペア走査ですべて列挙する（[`OverlapReport::disjoint_pairs`]）。内部関数 `judge_overlap` は各区間の z が
+//! [`crate::wilson::WILSON_Z_95`] と許容差を超えて異ならないかを検証する（[`ReproducibilityError::NonWilson95Z`]）が、区間の由来（seed）を
+//! 検証できず [`judge_reproducibility`] の seed 重複検出・評価総数の一致検証を迂回しうるため crate 内部専用。公開 API は
+//! [`judge_reproducibility`] のみ（z を固定）。
 //!
-//! 全体の判定は全ペアの重なりで行う。1 次元の区間では「全ペアが重なる ⇔
-//! 区間の共通部分が空でない（`max(lo) <= min(hi)`）」と同値だが、本実装は
-//! 診断のため重ならないペアの添字をすべて列挙する（全ペア走査。
-//! [`OverlapReport::disjoint_pairs`]）。
+//! # 資源上限・実測の限界
 //!
-//! # z の検証・公開 API の限定（issue #104 レビュー指摘・PR #243）
-//!
-//! 評価契約は「Wilson **95%** 信頼区間の重なり」を要求するため、
-//! 区間だけを受け取る内部関数 `judge_overlap` は各区間の z が
-//! [`crate::wilson::WILSON_Z_95`]（1.96）と [`OVERLAP_TOLERANCE`] を超えて
-//! 異ならないかを検証する（異なれば [`ReproducibilityError::NonWilson95Z`]）。
-//! [`wilson::wilson_ci`] は任意の正の z を受け付けるため、この検証が無いと
-//! z=0.1 のような 95% 以外の区間でも `AllPairsOverlap` を返し得てしまう。
-//! [`judge_reproducibility`] は常に `wilson::wilson_ci95`（z が常に
-//! [`crate::wilson::WILSON_Z_95`]）で区間を算出するため、この検証を
-//! 経由しても通常は失敗しない。
-//!
-//! `judge_overlap` は区間の由来（seed）を検証できず、同一区間を 3 回渡しても
-//! 件数・z の条件は満たしてしまうため、[`judge_reproducibility`] が行う
-//! seed の重複検出・評価総数の一致検証を迂回する経路になり得る
-//! （レビュー指摘）。そのため `judge_overlap` は crate 内部専用（非公開）とし、
-//! 本モジュールの公開 API は seed を検証できる [`judge_reproducibility`] の
-//! みに限定する。
-//!
-//! # 資源上限（REQ-39）
-//!
-//! [`MAX_REPRODUCIBILITY_RUNS`] を `Vec` の確保・O(k²) のペア走査より前に
-//! 検証する。[`crate::holm::MAX_FAMILY_SIZE`]・
-//! [`crate::significance::MAX_EVAL_RECORDS`] と同様、データ契約層の確定値が
-//! 無い段階の暫定値で、実測に基づく調整は後続 TASK とする。
-//!
-//! # 決定性
-//!
-//! ペアの走査は入力順（インデックス昇順）で行い、並列化しない。
-//! [`judge_reproducibility`] は `wilson::wilson_ci95` を使うため、
-//! `z = `[`crate::wilson::WILSON_Z_95`] に固定される。
-//!
-//! # 実測の限界（実装済みを装わない。REQ-26 境界値・TASK-26.3-2）
-//!
-//! この判定ロジックは CPU で得た PoC-19・PoC-17 の実測値との照合（issue #104）と、
-//! 合成データでの CPU 決定性テスト（TASK-26.3-2・issue #105・
-//! `tests/reproducibility_determinism.rs`。同一 seed の繰り返し・並列実行で整数・列挙は
-//! 完全一致、区間は許容差 1e-9 で一致）で検証している。
-//!
-//! - 確認済み: CPU・合成データ・テストハーネスでの決定性
-//! - 未確認: 事前登録条件である Mac の GPU（Metal / MLX）での 3 seed 以上の実再学習で
-//!   同じ結論になること。MLX の GPU 学習は同一 seed でも完全再現せず、PoC-19・PoC-17 も
-//!   実行後に決めた CPU で実施したため
-//! - 扱い: GPU での確認は人間担当（#103 の人の対応予定）で Agent は実行しない。GPU の
-//!   非決定性を許容差の拡大で吸収せず、許容差は 1e-9 のまま
-//!
-//! # 対象外（本 issue の範囲外）
-//!
-//! - 旧モデル比較・回帰件数（TASK-26.1・issue #99。本モジュールとは独立に
-//!   実装する。#99 完了後にモジュール統合を検討する余地はあるが本 issue
-//!   では判断しない）
-//! - CLI `evaluate` への配線・JSON（cli の `--seed-run-project` が担う。#490）
-//! - `trainer/` 側の 3 seed 再学習ジョブ管理（REQ-34）
+//! 判定ロジックは PoC-19・PoC-17 の CPU 実測値との照合と合成データの CPU 決定性テスト（`tests/reproducibility_determinism.rs`）で
+//! 検証した（REQ-26 境界値・TASK-26.3-2。証拠種別: テストハーネス）。
+//! 未確認: 事前登録条件である Mac の GPU（Metal / MLX）での 3 seed 実再学習で同じ結論になること（MLX は同一 seed でも完全再現しない。
+//! PoC-19・PoC-17 も実行後に決めた CPU で実施したため、事前登録外の CPU での測定にとどまる）。
+//! 非決定性は許容差の拡大で吸収せず 1e-9 のまま（GPU での確認は人間担当。#103）。範囲外: 旧モデル比較（TASK-26.1）、CLI の配線、
+//! 3 seed 再学習のジョブ管理（REQ-34）。
+//! [`MAX_REPRODUCIBILITY_RUNS`]（REQ-39。暫定値）は確保・O(k²) 走査より前に検証し、走査は入力順で並列化しない。
 
 use std::fmt;
 
@@ -109,11 +54,9 @@ fn intervals_overlap(a_lo: f64, a_hi: f64, b_lo: f64, b_hi: f64) -> bool {
 /// の入力単位。
 ///
 /// `eval_data_hash` は呼び出し側（CLI `evaluate` 工程・データ契約層
-/// `fandhe_edge_data::eval_freeze::FreezeRecord`）が凍結評価データから
-/// 算出した sha256 を渡す想定で、`total`・`correct` だけでは区別できない
-/// 「別データなのに件数が偶然一致する」ケースを検出するために使う
-/// （issue #104 レビュー指摘・PR #243。REQ-17「評価データの凍結・ハッシュ
-/// 不変」）。
+/// `fandhe_edge_data::eval_freeze::FreezeRecord`）が凍結評価データから算出した
+/// sha256 を渡す。`total`・`correct` だけでは区別できない「別データなのに件数が
+/// 偶然一致する」ケースを検出するために使う（REQ-17「評価データの凍結・ハッシュ不変」）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SeedRun {
     /// この run を識別する seed 値（重複検出・診断用）。
@@ -221,7 +164,7 @@ pub enum ReproducibilityError {
     /// `index` 番目の区間の z が [`crate::wilson::WILSON_Z_95`]（1.96）と
     /// [`OVERLAP_TOLERANCE`] を超えて異なる。評価契約が要求する
     /// 「Wilson 95% 信頼区間」以外（例: z=0.1・90%・99% 等）を再現性判定に
-    /// 使わせないための検査（issue #104 レビュー指摘・PR #243）。
+    /// 使わせないための検査。
     NonWilson95Z {
         /// 不一致が見つかった区間の添字。
         index: usize,
@@ -251,8 +194,7 @@ pub enum ReproducibilityError {
     },
     /// `index` 番目の run の `eval_data_hash` が、先頭（0 番目）の run と
     /// 異なる。`total`・`correct` が偶然一致しても、別の凍結評価データへ
-    /// 適用した run を再現性ありと誤判定しないための検査（REQ-17。
-    /// issue #104 レビュー指摘・PR #243）。
+    /// 適用した run を再現性ありと誤判定しないための検査（REQ-17）。
     MismatchedEvalDataHash {
         /// 不一致が見つかった run の添字。
         index: usize,
@@ -355,29 +297,19 @@ fn pairwise_overlap_report(intervals: &[WilsonInterval]) -> OverlapReport {
 /// （評価契約「再現性は 3 seed 以上の Wilson 95% 信頼区間の重なりで示す」）。
 ///
 /// 検証順は 上限 → 下限 → z が [`crate::wilson::WILSON_Z_95`] と一致するか
-/// → 全ペア走査（REQ-39。`Vec` の確保前に件数を検証する）。
+/// → 全ペア走査（REQ-39。`Vec` の確保前に件数を検証する）。`wilson::wilson_ci` は
+/// 任意の正の z を受け付けるため、z が 1.96 と [`OVERLAP_TOLERANCE`] を超えて異なる
+/// 区間（例: 90%・99%）は [`ReproducibilityError::NonWilson95Z`] で拒否する。
+/// 任意の z を扱う純粋な重なり判定は [`pairwise_overlap_report`] に分離してある。
 ///
-/// `wilson::wilson_ci` は任意の正の z を受け付けるため、区間の z が
-/// [`crate::wilson::WILSON_Z_95`]（1.96）と [`OVERLAP_TOLERANCE`] を超えて
-/// 異なる場合は [`ReproducibilityError::NonWilson95Z`] を返し、95% 以外の
-/// 区間（例: z=0.1・90%・99% 等）を再現性ありと誤判定させない
-/// （issue #104 レビュー指摘・PR #243）。任意の z を扱う純粋な重なり判定は
-/// crate 内部専用の [`pairwise_overlap_report`] に分離してある。
+/// # crate 内部限定にしている理由
 ///
-/// # crate 内部限定にしている理由（issue #104 レビュー指摘・PR #243）
-///
-/// 区間（[`WilsonInterval`]）だけを受け取る本関数は、区間の由来（どの seed
-/// の run から算出したか）を検証できない。同一の区間を 3 回渡しても
-/// 「3 件」「z が Wilson 95%」という条件は満たしてしまうため、
-/// [`judge_reproducibility`] が行う seed の重複検出
+/// 区間（[`WilsonInterval`]）だけを受け取る本関数は区間の由来（どの seed か）を検証できず、
+/// 同一の区間を 3 回渡しても条件を満たしてしまう。[`judge_reproducibility`] の seed の重複検出
 /// （[`ReproducibilityError::DuplicateSeed`]）・評価総数の一致検証
-/// （[`ReproducibilityError::MismatchedTotals`]）を経由せずに
-/// `AllPairsOverlap` を得られてしまい、評価契約が要求する「3 seed 以上」
-/// （REQ-26・`.claude/rules/evaluation-contract.md`「再現性は 3 seed 以上の
-/// Wilson 95% 信頼区間の重なりで示す」）を実質的に迂回できる。
-/// そのため公開 API は seed を検証できる [`judge_reproducibility`] のみとし、
-/// 本関数は crate 内部（[`judge_reproducibility`] からの呼び出しとユニット
-/// テスト）に限定する。
+/// （[`ReproducibilityError::MismatchedTotals`]）を迂回して `AllPairsOverlap` を得られると、
+/// 評価契約の「3 seed 以上」（REQ-26）を実質的に迂回できる。公開 API は
+/// [`judge_reproducibility`] のみとし、本関数は crate 内部に限定する。
 fn judge_overlap(intervals: &[WilsonInterval]) -> Result<OverlapReport, ReproducibilityError> {
     validate_run_count(intervals.len())?;
 
@@ -399,22 +331,15 @@ fn judge_overlap(intervals: &[WilsonInterval]) -> Result<OverlapReport, Reproduc
 ///
 /// 検証順は 上限 → 下限 → (seed の重複・評価総数の一致・評価データ sha256 の
 /// 一致を 1 走査で要素ごとに検証) → 区間の算出 → 全ペア走査（REQ-39。`Vec` の
-/// 確保前に件数を検証する）。seed の重複・評価総数の不一致・評価データ
-/// sha256 の不一致は同じループの同じ添字で検証するため、入力によっては
-/// どれが先に成立するかは添字の並びに依存する（例:
-/// `[(0,_,5,10,H0), (1,_,6,20,H0), (1,_,7,10,H0)]` は index=1 で
-/// `MismatchedTotals` が先に返り、その後方にある seed 重複は検出されない）。
-/// どのエラーも fail-closed に判定を止める点は変わらない。
+/// 確保前に件数を検証する）。3 種の不一致は同じループの同じ添字で検証するため、
+/// どれが先に返るかは添字の並びに依存する（例: index=1 で `MismatchedTotals` が
+/// 先に返れば、後方の seed 重複は検出されない）。いずれも fail-closed に止める。
 ///
 /// `total`・`correct` が全 run で一致しても `eval_data_hash` が異なる場合は
-/// [`ReproducibilityError::MismatchedEvalDataHash`] を返し、別の凍結評価
-/// データへ適用した run を「再現性あり」と誤判定しない（REQ-17。issue #104
-/// レビュー指摘・PR #243）。
-///
-/// `total == 0` または `correct > total` の run があると Wilson 区間が
-/// 算出できない（`wilson::wilson_ci95` が `None`）。この場合「重なる」
-/// 扱いにせず [`ReproducibilityError::UndefinedInterval`] を返す
-/// （fail-closed）。
+/// [`ReproducibilityError::MismatchedEvalDataHash`] を返し、別の凍結評価データへ
+/// 適用した run を「再現性あり」と誤判定しない（REQ-17）。`total == 0` または
+/// `correct > total` の run は Wilson 区間が算出できず、「重なる」扱いにせず
+/// [`ReproducibilityError::UndefinedInterval`] を返す（fail-closed）。
 pub fn judge_reproducibility(runs: &[SeedRun]) -> Result<OverlapReport, ReproducibilityError> {
     validate_run_count(runs.len())?;
 
@@ -501,8 +426,7 @@ mod tests {
     }
 
     /// ユニットテスト共通の「同一凍結評価データ」を表す固定ハッシュ。
-    /// `run` ヘルパーの全呼び出しが同じ評価データへ適用した体で動作させる
-    /// （REQ-17。issue #104 レビュー指摘・PR #243）。
+    /// `run` ヘルパーの全呼び出しが同じ評価データへ適用した体で動作させる（REQ-17）。
     fn same_eval_data_hash() -> Sha256Digest {
         Sha256Digest::of_bytes(b"reproducibility unit test fixture eval data")
     }
@@ -644,7 +568,7 @@ mod tests {
         );
     }
 
-    /// REQ-26・TASK-26.3-1・issue #104 レビュー指摘（PR #243）:
+    /// REQ-26・TASK-26.3-1:
     /// `WILSON_Z_95`（1.96）から外れた z（1.959964。より精度の高い表現だが
     /// [`OVERLAP_TOLERANCE`] を超えて異なる）は `NonWilson95Z`。
     #[test]
@@ -661,11 +585,10 @@ mod tests {
         );
     }
 
-    /// REQ-26・TASK-26.3-1・issue #104 レビュー指摘（PR #243）: レビューが
-    /// 挙げた具体例そのもの。z=0.1 で統一された（区間同士は互いに一致する）
+    /// REQ-26・TASK-26.3-1: z=0.1 で統一された（区間同士は互いに一致する）
     /// 3 区間を渡しても `AllPairsOverlap` を返さず `NonWilson95Z` で拒否する
     /// （`wilson_ci` は任意の正の z を受け付けるため、この検証が無いと
-    /// 95% 以外の区間を再現性ありと誤判定できてしまっていた）。
+    /// 95% 以外の区間を再現性ありと誤判定してしまう）。
     #[test]
     fn judge_overlap_rejects_uniform_non_wilson95_z() {
         let a = wilson::wilson_ci(5, 10, 0.1).expect("valid interval");
@@ -737,7 +660,7 @@ mod tests {
     /// REQ-26・TASK-26.3-1・REQ-17: `total`・`correct` が一致していても、
     /// `eval_data_hash` が異なれば `MismatchedEvalDataHash`（fail-closed）。
     /// 別の凍結評価データへ適用した run を「再現性あり」と誤判定しない
-    /// ことを確認する（issue #104 レビュー指摘・PR #243）。
+    /// ことを確認する。
     #[test]
     fn judge_reproducibility_mismatched_eval_data_hash_is_error() {
         let other_hash = Sha256Digest::of_bytes(b"a different frozen eval data snapshot");

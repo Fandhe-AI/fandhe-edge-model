@@ -1,68 +1,23 @@
 //! モデルパッケージ（重み・語彙・校正・しきい値）の評価前後ハッシュ比較。
 //!
-//! CLI の `evaluate` 工程（REQ-33）から、評価の実行前後でモデルパッケージの
-//! 構成要素ごとに sha256 を取り、変化していないことを機械的に確かめるために
-//! 呼ばれる想定（REQ-27「評価の独立性」正常系・TASK-27.1-1・issue #69。
-//! PoC-9 `InvarianceTest.test_argument_recording_and_hash` の「モデルパッケージ側」を
-//! 移植する）。
+//! CLI の `evaluate` 工程（REQ-33）が、評価の実行前後でモデルパッケージの構成要素ごとに sha256 を取り、変化していないことを機械的に
+//! 確かめるために呼ぶ（REQ-27「評価の独立性」正常系・TASK-27.1-1。PoC-9 `InvarianceTest.test_argument_recording_and_hash` のモデルパッケージ側）。
 //!
 //! # 2 段構えの API
 //!
-//! - [`ModelPackageBytes`] / [`ModelPackageSnapshot`]（メモリ上のバイト列専用）:
-//!   **評価後のスナップショットは、評価前のバッファを使い回さず、呼び出し側が
-//!   ディスクから読み直したバイト列から作ること。** 同じメモリ上のバイト列を
-//!   2 回ハッシュしても常に一致してしまい、検査そのものが無意味になる。
-//!   本経路はファイル I/O・逆シリアル化を一切行わず、経路の閉じ込め・形式の
-//!   許可リストは呼び出し側（ガード層・CLI `evaluate` 工程）の責務のまま残す
-//! - [`evaluate_with_invariance`]（パス指定・構造的に安全）: 「評価前後で
-//!   同じバッファを使い回す」という上のアンチパターンを、呼び出し側の規律に
-//!   頼らず型で防ぐための上位 API。評価前後の両方でパスから実際にディスクを
-//!   読み直すのは本関数自身であり、呼び出し側は評価クロージャへ渡された
-//!   [`ModelPackagePaths`] からさらに読み込む必要はない（TASK-27.1-1・issue #69・
-//!   issue #214 の codex/review 指摘: 予測器が重みバイト列しか読まず評価が
-//!   ラベルしか受け取らない経路では、評価処理自体がパッケージを書き換える
-//!   回帰を検出できないという指摘への対応）
+//! - [`ModelPackageBytes`] / [`ModelPackageSnapshot`]（メモリ上のバイト列専用）: **評価後のスナップショットは、評価前のバッファを
+//!   使い回さず、呼び出し側がディスクから読み直したバイト列から作ること**（同じバイト列を 2 回ハッシュしても常に一致し、検査が無意味になる）。
+//!   ファイル I/O・逆シリアル化は行わず、経路の閉じ込め・形式の許可リスト・入力サイズ上限の検証は呼び出し側（ガード層・CLI。REQ-39）の責務。
+//! - [`evaluate_with_invariance`]（パス指定・構造的に安全。TASK-27.1-1）: 評価前後ともパスから読み直すのは本関数自身で、バッファの使い回しを
+//!   型で防ぐ。評価クロージャは渡された [`ModelPackagePaths`] から追加で読み込む必要がない（評価処理自体がパッケージを書き換える回帰を検出する）。
 //!
-//! # 資源上限
+//! # 資源上限・範囲外
 //!
-//! [`ModelPackageSnapshot::capture`] の計算量は入力バイト列の長さの合計に
-//! 比例し、追加のアロケーションは構成要素（[`ModelComponent`]）の数に比例する。
-//! この経路の入力サイズ上限検証は、読み込み前に呼び出し側のガード層
-//! （REQ-39）で行う。一方 [`evaluate_with_invariance`] は自らファイルを開くため、
-//! 構成要素 1 件あたり [`MAX_MODEL_COMPONENT_BYTES`] を超える読み込みを行わない
-//! （詳細は当該定数と [`evaluate_with_invariance`] のドキュメントを参照）。
-//!
-//! [`ModelPackagePaths`] が指すパスに FIFO・ソケット・ディレクトリ等の特殊
-//! ファイルが渡されても無期限に停止しない通常ファイル判定・サイズ上限・
-//! `O_NONBLOCK` を用いた TOCTOU 対策は、共通コアの [`fandhe_edge_core::fs`]
-//! モジュールへ集約済み（issue #214 codex/review 指摘: 本モジュールが独自に
-//! 複製していた防御ロジック〔旧 `read_component_bounded`・
-//! `open_component_for_read`〕を撤去し、`fandhe-edge-core::definition::Definition::load`
-//! と同じ関数を共有する）。本モジュールは
-//! [`fandhe_edge_core::fs::sha256_file_bounded`] を呼び、評価前後それぞれで
-//! 構成要素ファイルの sha256 を**ストリームで**計算する。読み込んだ生バイト列
-//! 全体は保持せず、保持するのは [`fandhe_edge_core::hash::Sha256Digest`]
-//! （32 バイト）だけにすることで、評価前後のスナップショットを同時に持っても
-//! 構成要素の生バイト列（最大で構成要素数 × [`MAX_MODEL_COMPONENT_BYTES`]）を
-//! 二重に保持しない（issue #214 codex/review 指摘: 4 構成要素が各 64 MiB の
-//! 場合、旧実装では評価前後で最大 512 MiB が同時にメモリへ残りえた）。
-//! 経路の閉じ込め（`../` 等の拒否）は引き続き呼び出し側のガード層
-//! （REQ-39・パス未確定）の責務であり、本モジュールはサイズ上限と通常
-//! ファイルであることの検査のみを扱う。
-//!
-//! # 現状（実装済みを装わない）
-//!
-//! - 評価データ側のハッシュの前後比較・凍結記録との接続は本モジュールの範囲外。
-//!   [`crate::eval_data_invariance`] が同じ [`fandhe_edge_core::hash::Sha256Digest`]
-//!   とスナップショット比較の形で実装する（REQ-17・TASK-27.1-2・issue #70）
-//! - 推論関数へ `input` 以外を渡さないことの記録・検査（TASK-27.2。PoC-9
-//!   `ArgumentRecordingPredictor` 相当）は [`crate::input_only`] で実装済み（本モジュールの対象外）
-//! - 凍結した最終 test への 1 回限り適用の強制（TASK-27.3）は
-//!   [`crate::final_test_once`] が担う
-//! - パッケージ全体を 1 つにまとめた合成ダイジェスト・配布パッケージの
-//!   マニフェスト形式（REQ-30・TASK-30.x）は本モジュールでは作らない
-//!   （配布パッケージ形式の契約を先取りしないため）。構成要素ごとの
-//!   ダイジェストの集合（[`ModelPackageSnapshot`]）までを提供する
+//! 構成要素 1 件あたり [`MAX_MODEL_COMPONENT_BYTES`] を超えて読まない。通常ファイル判定・サイズ上限（REQ-39）・TOCTOU 対策は
+//! [`fandhe_edge_core::fs`] に集約し、[`fandhe_edge_core::fs::sha256_file_bounded`] でストリーム計算する。保持するのは [`Sha256Digest`] だけ。
+//! 評価データ側は [`crate::eval_data_invariance`]（REQ-17・TASK-27.1-2）、`input` 以外を渡さない検査（PoC-9 相当）は [`crate::input_only`]
+//! （TASK-27.2）、1 回限り適用は [`crate::final_test_once`]（TASK-27.3）。配布パッケージ全体の合成ダイジェスト・マニフェスト形式
+//! （REQ-30・TASK-30.x）は契約を先取りしないため作らない。
 
 use fandhe_edge_core::fs::FsError;
 use fandhe_edge_core::hash::Sha256Digest;
@@ -96,29 +51,20 @@ pub enum ModelComponent {
 impl ModelComponent {
     /// 列挙順を辿る状態遷移。`current` が `None` なら最初の構成要素
     /// （[`ModelComponent::Weights`]）を返し、最後の構成要素
-    /// （[`ModelComponent::Thresholds`]）に達すると `None` を返して終了する。
+    /// （[`ModelComponent::Manifest`]）に達すると `None` を返して終了する。
     ///
-    /// 以前は宣言順の配列 `ALL: [ModelComponent; 4]` を別途持っていたが、
-    /// 配列はただのリテラルなので新しいバリアントを追加しても配列側の
-    /// 更新をコンパイラが強制できず、`entries()` が新しい構成要素を黙って
-    /// 取りこぼす（fail-open になる）欠陥があった（codex/review 指摘。
-    /// PRRT_kwDOUq-SxM6mh13u）。この `match` は wildcard を持たない
-    /// exhaustive match で、`Some(...)` 側の各アームが全バリアントを
-    /// 一度ずつ列挙するため、新しいバリアントを追加すると
-    /// 「そのバリアントへ遷移してくる前段の枝」と「そのバリアントから
-    /// 次へ遷移する枝」の両方の追加が要求され、追加しない限りコンパイルが
-    /// 通らない。
+    /// 宣言順の配列を別途持つと、バリアントを追加しても配列側の更新を
+    /// コンパイラが強制できず、`entries()` が新しい構成要素を黙って取りこぼす
+    /// （fail-open になる）。この `match` は wildcard を持たない exhaustive match
+    /// で、バリアントを追加すると「そこへ遷移してくる枝」と「そこから次へ遷移する
+    /// 枝」の追加が要求され、追加しない限りコンパイルが通らない。
     ///
-    /// **この保証にも限界がある**: 新しいバリアント `Foo` を追加した際、
-    /// 既存の終端アーム（`Some(ModelComponent::Thresholds) => None`）を
-    /// `Some(ModelComponent::Thresholds) => Some(ModelComponent::Foo)` へ
-    /// 直さずに `Some(ModelComponent::Foo) => None` という新しい独立した
-    /// 終端アームだけを追加すれば構文的にはコンパイルが通り、`Foo` は
-    /// 列挙から孤立したまま（`all()` が辿らないまま）になりうる。この
-    /// 残存リスクはコンパイルだけでは塞ぎきれないため、テスト側
-    /// （`tests` モジュールの `req27_all_lists_each_component_exactly_once_in_declared_order`）
-    /// で列挙結果を具体値（宣言済みの全バリアントの一覧）と突き合わせ、
-    /// バリアント追加時にテストの期待値更新を要求することで実質的に検出する。
+    /// **この保証にも限界がある**: 新バリアント `Foo` を追加する際、既存の終端アーム
+    /// （`Some(ModelComponent::Manifest) => None`）を直さずに
+    /// `Some(ModelComponent::Foo) => None` という独立した終端アームだけを足せば
+    /// コンパイルは通り、`Foo` は `all()` が辿らないまま孤立しうる。この残存リスクは
+    /// テスト（`req27_all_lists_each_component_exactly_once_in_declared_order`）が列挙結果を
+    /// 具体値と突き合わせることで実質的に検出する。
     const fn next(current: Option<ModelComponent>) -> Option<ModelComponent> {
         match current {
             None => Some(ModelComponent::Weights),
@@ -228,10 +174,9 @@ pub enum InvarianceError {
     /// 重み（[`ModelComponent::Weights`]）が `None`。重みは判定結果を
     /// 直接左右する構成要素であり、REQ-27（評価の独立性）が求める
     /// 「評価前後でモデルのハッシュが一致すること」は重みを含めて初めて
-    /// 意味を持つ。重み以外の構成要素（語彙・校正・しきい値）だけが
-    /// 揃っていても、重みの改変を検出できないスナップショットを
-    /// 「検証済み」と偽らないよう fail-closed で拒否する
-    /// （codex/review 指摘。PRRT_kwDOUq-SxM6mhunj）。
+    /// 意味を持つ。重み以外の構成要素だけが揃っていても、重みの改変を
+    /// 検出できないスナップショットを「検証済み」と偽らないよう
+    /// fail-closed で拒否する。
     MissingWeights,
 }
 
@@ -264,13 +209,11 @@ impl ModelPackageSnapshot {
     /// （[`ModelComponent::Weights`]）が無ければ
     /// [`InvarianceError::MissingWeights`] を返す。
     ///
-    /// 重みを必須にするのは、重み以外の構成要素（語彙・校正・しきい値）
-    /// だけが揃った状態を「検証済みのモデルパッケージ」として受理すると、
-    /// 評価前後で重みが書き換わっても [`Self::verify_unchanged`] が
-    /// 検出できず REQ-27（評価の独立性）を満たせないため
-    /// （codex/review 指摘。PRRT_kwDOUq-SxM6mhunj）。重みが `Some` なら
-    /// 必ず 1 件以上ダイジェストが入るため、空のパッケージという状態は
-    /// この必須化によって構造的に起こりえない。
+    /// 重みを必須にするのは、重み以外の構成要素（語彙・校正・しきい値）だけが
+    /// 揃った状態を「検証済みのモデルパッケージ」として受理すると、評価前後で
+    /// 重みが書き換わっても [`Self::verify_unchanged`] が検出できず REQ-27
+    /// （評価の独立性）を満たせないため。重みが `Some` なら必ず 1 件以上
+    /// ダイジェストが入るため、空のパッケージという状態は構造的に起こりえない。
     pub fn capture(bytes: &ModelPackageBytes<'_>) -> Result<Self, InvarianceError> {
         if bytes.weights.is_none() {
             return Err(InvarianceError::MissingWeights);
@@ -497,8 +440,7 @@ pub const MAX_MODEL_COMPONENT_BYTES: u64 = 64 * 1024 * 1024;
 /// ハッシュ化し、失敗を構成要素・パスの情報を添えた [`EvaluationInvarianceError`]
 /// へ写す（[`capture_snapshot`] が評価前後それぞれで構成要素ごとに呼ぶ内部
 /// ヘルパー）。通常ファイル判定・サイズ上限・`O_NONBLOCK` による TOCTOU 対策は
-/// すべて共通コア側の実装に委ね、本 crate 側では複製しない
-/// （issue #214 codex/review 指摘）。
+/// すべて共通コア側の実装に委ね、本 crate 側では複製しない。
 fn hash_component<E>(
     component: ModelComponent,
     path: &Path,
@@ -535,15 +477,13 @@ fn hash_component<E>(
 
 /// `paths` が指す各構成要素ファイルを [`MAX_MODEL_COMPONENT_BYTES`] の上限付きで
 /// ディスクから読み込み、構成要素ごとの sha256 ダイジェストのみを保持する
-/// スナップショットを作る（[`evaluate_with_invariance`] が評価**前**の
-/// スナップショット取得に呼ぶ内部ヘルパー。評価**後**の取得は、削除
-/// （NotFound）を許容する [`capture_snapshot_after`] を使う。issue #226）。
+/// スナップショットを作る（[`evaluate_with_invariance`] が評価**前**のスナップ
+/// ショット取得に呼ぶ内部ヘルパー。評価**後**の取得は、削除（NotFound）を許容する
+/// [`capture_snapshot_after`] を使う）。
 ///
-/// 読み込んだ生バイト列は構成要素 1 件ずつ処理が終わるたびに破棄され、
-/// 保持されるのは [`Sha256Digest`]（32 バイト）だけになる。評価前・評価後の
-/// 両方のスナップショットを同時に持っても、旧実装（`CapturedComponentBytes`
-/// にバイト列を保持し続けていた実装）のように構成要素の生バイト列を二重に
-/// 持たない（issue #214 codex/review 指摘）。
+/// 読み込んだ生バイト列は構成要素 1 件ずつ処理が終わるたびに破棄され、保持される
+/// のは [`Sha256Digest`]（32 バイト）だけになる。評価前後のスナップショットを
+/// 同時に持っても、構成要素の生バイト列を二重に持たない。
 fn capture_snapshot<E>(
     paths: &ModelPackagePaths<'_>,
 ) -> Result<ModelPackageSnapshot, EvaluationInvarianceError<E>> {
@@ -597,26 +537,20 @@ fn is_not_found_read_error<E>(err: &EvaluationInvarianceError<E>) -> bool {
 /// 評価**後**専用のスナップショット取得ヘルパー（[`evaluate_with_invariance`]
 /// が評価クロージャ実行後に呼ぶ）。
 ///
-/// [`capture_snapshot`] との違いは、構成要素ファイルの NotFound（評価クロージャ
-/// の実行中に削除された場合）を「読み込み失敗」として即座にエラーへ落とさず、
-/// `before`（評価前スナップショット）にその構成要素が存在していたことを
-/// 確認したうえでダイジェスト集合から除外する点。これにより、後段の
+/// [`capture_snapshot`] との違いは、構成要素ファイルの NotFound（評価中に削除
+/// された場合）を即座にエラーにせず、`before` に存在していたことを確認したうえで
+/// ダイジェスト集合から除外する点。これにより
 /// [`ModelPackageSnapshot::verify_unchanged`] が `(Some, None)` の枝を通り、
-/// [`ComponentChange::Removed`] として報告できる（issue #226。従来は
-/// `capture_snapshot` の `?` がここで即座に `Read` エラーを返してしまい、
-/// `Removed` が [`evaluate_with_invariance`] の経路で一度も使われなかった）。
+/// [`ComponentChange::Removed`] として報告できる。
 ///
 /// NotFound 以外の失敗（権限・特殊ファイル・サイズ上限超過・ENOTDIR・未知の
-/// `FsError` 等）は、これまでどおり即座にエラーとして返す（fail-closed。
-/// 正常に読めない状態を「変化の一覧」として偽らない）。
+/// `FsError` 等）は即座にエラーとして返す（fail-closed。正常に読めない状態を
+/// 「変化の一覧」として偽らない）。
 ///
-/// 戻り値の [`ModelPackageSnapshot`] は本関数専用の内部表現で、
-/// **[`verify_unchanged`](ModelPackageSnapshot::verify_unchanged) の引数として
-/// しか使わない**。重みが評価中に削除された場合はここで `digests` から
-/// 重みが欠落した状態のまま返すため、[`ModelPackageSnapshot`] の型が本来
-/// 約束する「重みは必ず含まれる」という不変条件（[`ModelPackageSnapshot::capture`]
-/// のドキュメントを参照）を満たさないことがある。この値を
-/// `verify_unchanged` 以外の用途へ流用しない。
+/// 戻り値は本関数専用の内部表現で、**[`verify_unchanged`](ModelPackageSnapshot::verify_unchanged)
+/// の引数としてしか使わない**。重みが評価中に削除された場合は重みが欠落したまま返すため、
+/// [`ModelPackageSnapshot::capture`] が約束する「重みは必ず含まれる」不変条件を満たさないことが
+/// ある。この値を `verify_unchanged` 以外へ流用しない。
 fn capture_snapshot_after<E>(
     paths: &ModelPackagePaths<'_>,
     before: &ModelPackageSnapshot,
@@ -687,8 +621,7 @@ pub enum EvaluationInvarianceError<E> {
         limit: u64,
     },
     /// 構成要素のパス先が通常ファイルではなかった（FIFO・ソケット・
-    /// キャラクタデバイス・ディレクトリ等。REQ-39・issue #214 codex/review
-    /// 指摘）。
+    /// キャラクタデバイス・ディレクトリ等。REQ-39）。
     NotRegularFile {
         /// 通常ファイルではなかった構成要素。
         component: ModelComponent,
@@ -757,43 +690,24 @@ impl<E: std::error::Error + 'static> std::error::Error for EvaluationInvarianceE
 }
 
 /// 評価経路そのものを前後のパッケージハッシュ比較で包む（REQ-27「評価の
-/// 独立性」・TASK-27.1-1・issue #69）。
+/// 独立性」・TASK-27.1-1）。CLI の `evaluate` 工程（REQ-33。`stages::evaluate` が
+/// [`ModelPackagePaths`] を組み立てる）が、推論・集計処理を `eval` クロージャとして渡す。
 ///
-/// CLI の `evaluate` 工程（REQ-33。`stages::evaluate` が [`ModelPackagePaths`] を組み立てる。#314）が、実際の
-/// 推論・集計処理を `eval` クロージャとして本関数へ渡す想定。呼び出しの流れ:
+/// 1. `paths` から構成要素を読み込み、評価前スナップショットを作る
+/// 2. `eval(&paths)` を実行する（`paths` から読み直してよいが書き込みはしない前提）
+/// 3. `eval` の成否に関わらず**必ず**ディスクから読み直して評価後スナップショットを作る
+///    （fail-closed）。ここでの NotFound（評価中の削除）は [`ComponentChange::Removed`] を
+///    含む [`EvaluationInvarianceError::Changed`] で返し、NotFound 以外の読み込み失敗は
+///    即座にエラーとして返す
+/// 4. 前後を比較し、変化があれば `Changed` を返して `eval` の結果（`Ok` でも）は渡さない
+/// 5. 変化が無ければ `eval` の結果を返す（`Err` は [`EvaluationInvarianceError::Evaluation`] で包む）
 ///
-/// 1. `paths` からディスク上の構成要素を読み込み、評価前スナップショットを作る
-/// 2. `eval(&paths)` を実行する（評価クロージャは `paths` から必要な構成要素を
-///    読み込んでよい。同じパスを指すファイルを読み直すだけで、書き込みは
-///    しない前提）
-/// 3. `eval` の成否に関わらず、**必ず** `paths` を改めてディスクから読み直して
-///    評価後スナップショットを作る（fail-closed。評価が失敗した場合でも
-///    パッケージが改変されていないかは確認する）。この評価後の取得では
-///    構成要素ファイルの NotFound（評価クロージャの実行中に削除された場合）を
-///    「削除」として扱い、[`ComponentChange::Removed`] を含む
-///    [`EvaluationInvarianceError::Changed`] で返す（issue #226）。NotFound
-///    以外の読み込み失敗（権限・特殊ファイル・サイズ上限超過等）は、これまで
-///    どおり即座にエラーとして返す
-/// 4. 前後のスナップショットを比較する。変化があれば
-///    [`EvaluationInvarianceError::Changed`] を返し、`eval` の結果（`Ok` で
-///    あっても）は呼び出し側へ渡さない
-/// 5. 変化が無ければ、`eval` の結果をそのまま返す（`Err` だった場合は
-///    [`EvaluationInvarianceError::Evaluation`] として包む）
+/// 優先順位: 評価後の取得で NotFound 以外のエラーが 1 件でもあればそれを `Changed` より
+/// 優先する（読めない状態を「変化の一覧」と偽らない）。`Changed` は `Evaluation` より
+/// 優先する（変化なしのときだけ評価クロージャのエラーが表に出る）。
 ///
-/// # 複数の失敗が混在する場合の優先順位（issue #226）
-///
-/// 評価後の取得で NotFound 以外のエラーが 1 件でもあれば、そのエラーを
-/// [`EvaluationInvarianceError::Changed`] より優先して返す（正常に読めない
-/// 状態を「変化の一覧」として偽らない）。NotFound だけであれば、削除された
-/// 構成要素は [`ComponentChange::Removed`] として、他の構成要素の変化
-/// （[`ComponentChange::Modified`] 等）と合わせて宣言順に列挙する。
-/// [`EvaluationInvarianceError::Changed`] は、評価クロージャが `Err` を返した
-/// 場合の [`EvaluationInvarianceError::Evaluation`] より優先する（変化なしの
-/// ときのみ評価クロージャのエラーが表に出る）。
-///
-/// 構成要素 1 件あたりの読み込み上限は [`MAX_MODEL_COMPONENT_BYTES`]。経路の
-/// 閉じ込め（`../` 等の拒否）・形式の許可リストは呼び出し側のガード層
-/// （REQ-39・パス未確定）の責務で、本関数は行わない。
+/// 構成要素 1 件の読み込み上限は [`MAX_MODEL_COMPONENT_BYTES`]。経路の閉じ込め・
+/// 形式の許可リストは呼び出し側のガード層（REQ-39）の責務で、本関数は行わない。
 pub fn evaluate_with_invariance<T, E>(
     paths: &ModelPackagePaths<'_>,
     eval: impl FnOnce(&ModelPackagePaths<'_>) -> Result<T, E>,
@@ -833,12 +747,10 @@ mod tests {
     #[test]
     fn req27_all_lists_each_component_exactly_once_in_declared_order() {
         // `ModelComponent::all()` が宣言順に構成要素を 1 回ずつ列挙することを、
-        // 件数のみの検査（旧 `ALL.len() == 4`）ではなく実際の列挙内容との
-        // 具体値比較で確認する。件数だけの検査では、新しいバリアントの追加を
-        // `next()` の遷移に組み込み忘れて孤立させても検出できない
-        // （codex/review 指摘。PRRT_kwDOUq-SxM6mh13u）。列挙を高々 16 件で
-        // 打ち切るのは、`next()` の実装ミスで循環し無限に列挙し続ける事態を
-        // 避けるため（16 は現在の構成要素数 4 に対して十分な安全域）。
+        // 件数のみの検査ではなく実際の列挙内容との具体値比較で確認する
+        // （件数だけでは、新しいバリアントを `next()` の遷移に組み込み忘れて
+        // 孤立させても検出できない）。列挙を高々 16 件で打ち切るのは、
+        // `next()` の実装ミスで循環し無限に列挙し続けるのを避けるため。
         let components: Vec<ModelComponent> = ModelComponent::all().take(16).collect();
         assert_eq!(
             components,
@@ -888,7 +800,7 @@ mod tests {
     #[test]
     fn req27_capture_rejects_missing_weights_even_with_other_components() {
         // 重み以外の 3 構成要素が揃っていても、重みが無ければ拒否する
-        // （codex/review 指摘。重み以外だけの「検証済み」を偽装させない）。
+        // （重み以外だけの「検証済み」を偽装させない）。
         let mut bytes = sample_bytes();
         bytes.weights = None;
         assert_eq!(
@@ -1118,21 +1030,17 @@ mod tests {
         panic!("一意な一時ファイルを作成できなかった");
     }
 
-    // 通常ファイル判定・FIFO での無期限停止回避・TOCTOU 対策そのものの単体
-    // テストは、防御ロジックの実体である `fandhe_edge_core::fs` 側
-    // （`crates/core/src/fs.rs` の `tests` モジュール）に集約済み
-    // （issue #214 codex/review 指摘。本 crate は旧 `read_component_bounded`・
-    // `ComponentReadError` を複製せず、`fandhe_edge_core::fs::sha256_file_bounded`
-    // をそのまま呼ぶだけになったため）。ここでは本 crate 独自の関心事
-    // （構成要素種別への写像・ストリーム計算したダイジェストが
-    // `Sha256Digest::of_bytes` と一致すること）だけを確認する。
+    // 通常ファイル判定・FIFO での無期限停止回避・TOCTOU 対策の単体テストは、
+    // 防御の実体である `fandhe_edge_core::fs` 側（`crates/core/src/fs.rs`）に
+    // 集約している。ここでは本 crate 独自の関心事（構成要素種別への写像・
+    // ストリーム計算したダイジェストが `Sha256Digest::of_bytes` と一致すること）
+    // だけを確認する。
 
     #[test]
     fn req27_hash_component_matches_of_bytes_for_known_content() {
-        // ストリームで計算したダイジェスト（`hash_component` 経由）が、
-        // メモリ上のバイト列から計算した `Sha256Digest::of_bytes` と一致する
-        // ことを確認する（issue #214 codex/review 指摘。ストリーム計算経路と
-        // メモリ上バイト列の経路の食い違いを検出する）。
+        // ストリームで計算したダイジェスト（`hash_component` 経由）が、メモリ上の
+        // バイト列から計算した `Sha256Digest::of_bytes` と一致することを確認する
+        // （経路間の食い違いの検出）。
         let guard = write_unique_temp_file("hash-component-weights", b"weights-v1");
         let digest = hash_component::<StubEvalError>(ModelComponent::Weights, &guard.0)
             .expect("上限内は成功するはず");
@@ -1159,7 +1067,7 @@ mod tests {
     /// テスト済み（`crates/core/src/fs.rs`）。ここでは `hash_component` が
     /// `FsError::NotRegularFile` を構成要素の情報を添えて
     /// `EvaluationInvarianceError::NotRegularFile` へ正しく写すことのみを
-    /// 確認する（写像漏れの検出。issue #214 codex/review 指摘）。
+    /// 確認する（写像漏れの検出）。
     #[test]
     fn req39_hash_component_maps_directory_to_not_regular_file_with_component() {
         let dir = std::env::temp_dir().join(format!(
@@ -1266,9 +1174,7 @@ mod tests {
     fn req27_evaluate_with_invariance_detects_weights_tampered_during_evaluation() {
         // REQ-27 異常系: 評価クロージャの中でパッケージのファイルを実際に
         // 書き換えると、API 自身が前後比較で検出し、評価結果（Ok であっても）
-        // を返さないことを確かめる（issue #214 codex/review 指摘への対応。
-        // 「テストが評価後に上書きする」旧テストと異なり、改変は評価クロージャの
-        // 内側で起きる）。
+        // を返さないことを確かめる（改変は評価クロージャの内側で起きる）。
         let fixture = EvaluationFixture::new("tamper-weights");
         let paths = fixture.paths();
         let weights_path = fixture.weights_path.clone();
@@ -1507,9 +1413,7 @@ mod tests {
     /// REQ-39・REQ-27: 公開 API [`evaluate_with_invariance`] 自身が、
     /// `ModelPackagePaths` にディレクトリ（特殊ファイルの一種）が渡された
     /// 場合に [`EvaluationInvarianceError::NotRegularFile`] として拒否する
-    /// ことを確認する（issue #214 codex/review 指摘: 共通コアの
-    /// `fandhe_edge_core::fs` 側の単体テストだけでなく、`capture_snapshot` を
-    /// 経由した公開 API レベルの伝播も確かめる）。
+    /// ことを確認する（`capture_snapshot` を経由した公開 API レベルの伝播も確かめる）。
     #[test]
     fn req39_evaluate_with_invariance_rejects_directory_as_weights() {
         let dir = std::env::temp_dir().join(format!(

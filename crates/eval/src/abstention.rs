@@ -1,77 +1,23 @@
-//! 確信度（校正後の top1 確率）としきい値 τ の比較による保留判定と、
-//! 保留込み／保留なしの誤り率の比較（REQ-22 正常系・TASK-22.1-2・issue #96）。
+//! 確信度（校正後の top1 確率）としきい値 τ の比較による保留判定と、保留込み／保留なしの誤り率の比較
+//! （REQ-22 正常系・TASK-22.1-2）。CLI の `evaluate` 工程（REQ-33）から呼ばれ、推論経路には入らない。`infer` の保留判定
+//! （REQ-22・REQ-28）は T・τ を [`decide_abstention_with_parameters`] へ渡し、同じ規則（`decide_row`）を通す。
 //!
-//! [`crate::calibration`]（TASK-22.1-1・issue #95）が `validation` から求めた
-//! 温度 T・しきい値 τ（[`crate::calibration::Calibration`]）を使い、評価データ
-//! の各行が「採用」か「保留」かを決め（[`decide_abstention`]）、両者を
-//! [`crate::metrics::evaluate_single_select`] に渡して得た指標から
-//! 保留込み／保留なしの誤り率を比較する（[`compare_abstention`]）。
+//! # 校正結果（TASK-22.1-1）の使い方・評価契約（REQ-17・REQ-27）・資源上限（REQ-39）
 //!
-//! CLI の `evaluate` 工程（REQ-33・#479）から、校正済みの
-//! [`crate::calibration::Calibration`] と評価データ（validation に限らない）を
-//! 渡して呼ばれる（本モジュール自体は推論経路には入らない。`lib.rs`
-//! 「層の境界・不変条件」参照）。
+//! - [`decide_abstention`] は **gold を受け取らない**（`evaluate`〔REQ-33〕でも推論関数に渡してよいのは `input`＝ロジットだけ。REQ-17・REQ-27）。
+//! - [`compare_abstention`] は T・τ を**読むだけ**で評価データから選び直さない（凍結した `validation` だけから校正する契約。
+//!   `select_threshold` を呼ばない）。
+//! - 評価件数・ラベル数は確保前に検証する（[`crate::significance::MAX_EVAL_RECORDS`]・[`crate::calibration::MAX_CALIBRATION_CELLS`]）。
+//!   行ごとに `String` を確保しないよう、`Outcome::Label` はラベルごとに 1 つ＋`Outcome::Abstain` 1 つを事前に作り、行ごとは参照する。
 //!
-//! # 評価契約との関係（REQ-17・REQ-27）
+//! # 「対象外」ラベル（REQ-22 異常系・TASK-22.2・PoC-12。REQ-17・REQ-27 の契約は変えない）
 //!
-//! - [`decide_abstention`] は **正解ラベル（gold）を受け取らない**。推論関数
-//!   （将来の推論ランタイム）に相当する経路であり、`input`（ロジット）以外の
-//!   情報（正解ラベル・分割情報・評価データの統計）を渡さないという評価の
-//!   独立性の原則を、この関数のシグネチャ自体で示す。
-//! - [`compare_abstention`] は `calibration`（`&Calibration`）から温度 T・
-//!   しきい値 τ を**読むだけ**で、渡された評価データから選び直すことは
-//!   ない（`select_threshold` を呼ばない）。評価データで τ を引き直すと、
-//!   凍結した `validation` 分割だけから校正するという契約（REQ-17）が崩れる。
-//!
-//! # 資源上限（REQ-39）
-//!
-//! [`compare_abstention`] は評価件数・ラベル数を確保前に検証する
-//! （[`crate::significance::MAX_EVAL_RECORDS`]・
-//! [`crate::calibration::MAX_CALIBRATION_CELLS`]。[`crate::metrics::MAX_LABELS`]
-//! は [`crate::metrics::evaluate_single_select`] 内部で検証される）。
-//! `Outcome::Label(String)` は行ごとに確保せず、ラベルごとに 1 つ
-//! （`n_labels` 件）と `Outcome::Abstain` 1 つを事前に作り、各行の
-//! `EvalRecord` はそれらへの参照として構築する（行数分の確保は
-//! `EvalRecord` の `Vec` 2 本のみ）。
-//!
-//! # 「対象外」ラベルによる扱い（REQ-22 異常系・TASK-22.2・issue #97）
-//!
-//! 学習データで「対象外」ラベルが定義されている場合、対象外は**しきい値（τ）
-//! ではなくそのラベルで**扱う（PoC-12: しきい値による保留だけでは「対象外」を
-//! 返せず、明示的な対象外ラベルが要る）。呼び出し側が対象外ラベルの ID を
-//! [`OutOfScopeLabel`] として渡したとき、判定の優先順位は次のとおり。
-//!
-//! 1. argmax（同値は宣言順の先頭。[`crate::calibration`] と同じ規則）が対象外
-//!    ラベルなら、確信度と τ を比べずに [`AbstentionDecision::OutOfScope`]
-//! 2. それ以外は従来どおり `confidence >= τ` で採用、`<` で保留
-//!    （argmax が通常ラベルなら、対象外ラベルの確率が高くても二次しきい値は
-//!    設けない）
-//!
-//! 対象外の行は保留にならず採用側の扱いとなるため、`adopted_error` の分母
-//! （全件 − 保留件数）に含まれる。評価器（[`crate::metrics::Outcome`]）へは
-//! `Outcome::Label(対象外 ID)` として渡すので、gold が対象外なら正解になる
-//! （`Outcome` に variant を足さず、評価契約・TASK-24.x へ波及させない）。
-//! 対象外ラベルを指定しない（`None`）場合は TASK-22.1 の挙動と完全に同じ。
-//! 指定 ID がラベル集合に無い場合は fail-closed でエラーにする。
-//!
-//! # coverage の記録（TASK-22.3）
-//!
-//! 評価データ適用時の coverage は [`AbstentionComparison::coverage`] に記録する
-//! （実装と定義は [`crate::coverage`]。対象外 argmax の行は答えた側に数える）。
-//!
-//! # 対象外（本モジュールが扱わないこと）
-//!
-//! - 定義ファイルで対象外ラベルを指定する方法（定義の `out_of_scope_label`。#478）。
-//!   評価器は `fandhe-edge-core::definition` に依存せず、ID を呼び出し側から受け取る
-//! - core の判定型 `out_of_scope` 状態・CLI への配線・終了コード 11 への写像
-//!   （core と cli の `infer`・`evaluate` が担う。#478）
-//! - REQ-22 正常系の 95% ブートストラップ信頼区間（PoC-12 は `n_boot=2000`・
-//!   `seed=12` の対応のあるブートストラップを使うが、本 issue の受入は
-//!   具体値での比較のみ。実装には乱数と依存の判断が要る）
-//!
-//! `infer` の保留判定（REQ-22・REQ-28・#497）は、配布パッケージの `calibration.json` の T・τ を
-//! [`decide_abstention_with_parameters`] へ渡し、本モジュールと同じ判定規則（`decide_row`）を通す
-//! （規則を CLI で再実装しない）。T・τ の永続化は CLI の `package` 工程が担う。
+//! [`OutOfScopeLabel`] を渡すと（PoC-12: 保留だけでは「対象外」を返せない）、argmax（同値は宣言順の先頭）が対象外ラベルなら τ と比べず
+//! [`AbstentionDecision::OutOfScope`]、他は `confidence >= τ` で採用・`<` で保留。対象外の行は `adopted_error` の分母に含まれ
+//! `Outcome::Label(対象外 ID)` として評価する（`Outcome` に variant を足さず REQ-17・TASK-24.x の評価契約へ波及させない）。`None` なら
+//! TASK-22.1 と同じ挙動で、指定 ID がラベル集合に無ければ fail-closed（TASK-22.2）。coverage は [`AbstentionComparison::coverage`]（TASK-22.3）。
+//! `infer` の保留判定は REQ-22・REQ-28、資源上限は REQ-39 が定める。
+//! 範囲外: 95% ブートストラップ信頼区間（REQ-22 正常系。PoC-12 は n_boot=2000・seed=12。未実装で、受入は具体値での比較のみ）。
 
 use crate::calibration::{self, Calibration, CalibrationError};
 use crate::coverage::CoverageReport;
@@ -80,13 +26,10 @@ use crate::significance;
 
 /// 1 行分の保留判定結果。
 ///
-/// `Adopt` は判定時点で解決したラベル ID（`label`）を保持する（codex/review
-/// 指摘・PR #246・REQ-17・REQ-27）。`calibration` を引数に取って毎回
-/// 解決し直す設計だと、`decide_abstention(&calibration_a, ...)` の結果を
-/// 誤って別の `calibration_b`（ラベル数は同じだが宣言順が異なる）へ渡して
-/// 変換したとき、範囲検査だけでは検出できず別のラベルを正常な予測として
-/// 返してしまう（取り違えの経路が残る）。`label` を判定結果自体に持たせる
-/// ことで、この取り違えの経路そのものを無くす。
+/// `Adopt` は判定時点で解決したラベル ID（`label`）を保持する（REQ-17・REQ-27）。
+/// `calibration` を取って毎回解決し直す設計だと、別の `calibration_b`（ラベル数は
+/// 同じで宣言順が異なる）へ渡して変換したとき、範囲検査では検出できず別のラベルを
+/// 正常な予測として返してしまう。`label` を判定結果自体に持たせて取り違えを無くす。
 #[derive(Debug, Clone, PartialEq)]
 pub enum AbstentionDecision {
     /// 採用（確信度が τ 以上）。
@@ -135,7 +78,7 @@ impl AbstentionDecision {
     /// 判定時点で解決済みの `label`（[`AbstentionDecision::Adopt::label`]）を
     /// そのまま使うだけで、`Calibration` を新たに受け取って解決し直すことは
     /// ない（構造上、別の校正結果のラベル集合と取り違えようがない。
-    /// codex/review 指摘・REQ-17・REQ-27）。解決に失敗する経路が無いため
+    /// REQ-17・REQ-27）。解決に失敗する経路が無いため
     /// 常に成功する（`Result` を返さない）。
     pub fn to_outcome(&self) -> Outcome {
         match self {
@@ -464,23 +407,19 @@ impl AbstentionComparison {
 /// 保留込み／保留なしの誤り率を比較する（REQ-22 正常系・TASK-22.1-2）。
 ///
 /// - `labels`: 宣言順のラベル ID（[`crate::metrics::evaluate_single_select`]・
-///   [`crate::calibration::calibrate`] と同じ規約）。`calibration` を計算した
-///   ときの `labels.len()` と一致しなければ
-///   [`CalibrationError::LabelCountMismatch`]、件数は一致しても宣言順の ID が
-///   一致しなければ [`CalibrationError::LabelMismatch`]（同数の別ラベル集合・
-///   並べ替えで検査を通過し、校正時とは異なる添字を予測ラベルとして解釈する
-///   ことを防ぐ。校正した対象と異なるラベル集合で評価データを走査しない。
-///   REQ-17・REQ-27）
-/// - `calibration`: [`crate::calibration::calibrate`] が返した T・τ。ここから
-///   **読むだけ**で、`records` から τ を選び直すことはない
-/// - `records`: 評価 1 件ずつの gold・ロジット（validation に限らず、最終
-///   test でもよい。ただし凍結した最終 test への適用は呼び出し側の責務で
-///   1 回限りにすること。REQ-27・`.claude/rules/evaluation-contract.md`）
+///   [`crate::calibration::calibrate`] と同じ規約）。校正時の `labels.len()` と
+///   一致しなければ [`CalibrationError::LabelCountMismatch`]、件数が一致しても
+///   宣言順の ID が一致しなければ [`CalibrationError::LabelMismatch`]
+///   （同数の別集合・並べ替えで校正時と異なる添字を解釈しないため。REQ-17・REQ-27）
+/// - `calibration`: [`crate::calibration::calibrate`] が返した T・τ。**読むだけ**で、
+///   `records` から τ を選び直すことはない
+/// - `records`: 評価 1 件ずつの gold・ロジット（最終 test でもよいが、凍結した
+///   最終 test への適用は呼び出し側の責務で 1 回限り。REQ-27・
+///   `.claude/rules/evaluation-contract.md`）
 ///
-/// 各行の判定はまずロジットだけで行い（[`decide_abstention_at`]。gold を
-/// 渡さない）、その後に gold と組にして評価器（[`crate::metrics`]）へ渡す
-/// （評価ロジックの再実装をしない。TASK-24.1 の 1 つだけに評価ロジックを
-/// 集約する方針。`lib.rs`）。
+/// 各行の判定はロジットだけで行い（[`decide_abstention_at`]。gold を渡さない）、
+/// その後 gold と組にして評価器（[`crate::metrics`]）へ渡す（評価ロジックは
+/// TASK-24.1 に集約し、ここで再実装しない。`lib.rs`）。
 pub fn compare_abstention(
     labels: &[&str],
     calibration: &Calibration,
@@ -514,9 +453,8 @@ pub fn compare_abstention_with_out_of_scope(
         });
     }
     // 件数一致だけでは、同数の別ラベル集合や宣言順を並べ替えた集合でも
-    // 検査を通過してしまい、校正時とは異なる添字を予測ラベルとして解釈し
-    // うる（codex/review 指摘・REQ-17・REQ-27）。宣言順で ID そのものの
-    // 同一性を確認する。
+    // 検査を通過し、校正時とは異なる添字を予測ラベルとして解釈しうる
+    // （REQ-17・REQ-27）。宣言順で ID そのものの同一性を確認する。
     for (index, (calibrated_label, &given_label)) in
         calibration.labels().iter().zip(labels.iter()).enumerate()
     {
@@ -1158,9 +1096,8 @@ mod tests {
         );
     }
 
-    /// 異常系: 件数は一致するがラベル ID を並べ替えた集合（REQ-17・REQ-27。
-    /// codex/review 指摘対応: 件数一致だけでは、校正時と異なる添字を予測
-    /// ラベルとして解釈しうる誤りを見逃す）。
+    /// 異常系: 件数は一致するがラベル ID を並べ替えた集合（REQ-17・REQ-27）。
+    /// 件数一致だけでは、校正時と異なる添字を予測ラベルとして解釈しうる誤りを見逃す。
     #[test]
     fn req27_compare_abstention_rejects_permuted_labels() {
         let validation_rows = c1_validation();
@@ -1419,7 +1356,7 @@ mod tests {
         assert!(matches!(err, CalibrationError::Internal { .. }));
     }
 
-    /// REQ-17・REQ-27（codex/review 指摘・PR #246 の 2 件目の P1）:
+    /// REQ-17・REQ-27:
     /// `decide_abstention(&calibration_a, logits)` の結果を、ラベル数は
     /// 同じだが宣言順が異なる `calibration_b` へ渡して変換する経路が
     /// 存在しないことを確認する。`to_outcome` は引数を取らず、判定時点で
