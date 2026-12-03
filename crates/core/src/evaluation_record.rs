@@ -525,7 +525,7 @@ mod tests {
     }
 
     /// REQ-39・#339・#488・#490: 最悪の大きさ（256 バイトの制御文字ラベル・全件数が `u64::MAX`・旧モデルとの比較と
-    /// 100 run の再現性を同時に持つ。2026-10-10 時点で 14,675 バイト）でも上限内。
+    /// 100 run の再現性を同時に持つ。実測 14,675 バイト）でも上限内。
     #[test]
     fn req39_issue339_record_fits_size_limit() {
         let record = EvaluationRecord {

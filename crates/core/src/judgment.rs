@@ -1,64 +1,24 @@
 //! ok 終了時の判定結果型（REQ-21 正常系・TASK-21.1-2）。
 //!
-//! CLI の `infer` 工程（単件・`--input-file` の一括。TASK-33.1-2・#136・#141）が単一選択の判定に
-//! 成功したときに stdout へ書く JSON 1 行の中身を表す。終了コード（`exitcode`
-//! モジュール）とは別モジュールに分けているのは、終了コード自体は 7 種の
-//! 状態を表す薄い型であるのに対し、判定結果は「どの選択肢が選ばれ、各選択
-//! 肢のスコアは何か」という値を持つ型で、検証すべき不変条件（選択肢数・
-//! 選択肢 ID の長さと合計長の上限・選択肢 ID の実在性・スコアの件数と範
-//! 囲と合計・`predicted_choice_id` が最高スコアの選択肢と厳密に一致する
-//! こと）が exitcode モジュールとは別だからである（PR #202 レビュー指摘
-//! で選択肢数の上限・合計・argmax 一致の検証を追加し、その後のレビュー
-//! 指摘で argmax 比較の許容差を除去し、選択肢 ID 長・合計長の上限検証を
-//! 追加。さらに後続のレビュー指摘（P1）で `JudgmentError::exit_code()` の
-//! 定義ファイル由来の不正〔`EmptyOptions`・`EmptyChoiceId`・
-//! `DuplicateChoiceId`〕を `RuntimeError` から `InvalidInput` へ修正した）。
+//! CLI の `infer` 工程（TASK-33.1-2）が単一選択の判定に成功したとき stdout へ書く JSON 1 行の中身。`exitcode` と分けるのは、
+//! 検証すべき不変条件（選択肢数・ID の長さと合計長の上限・ID の実在性・スコアの件数と範囲と合計・`predicted_choice_id` が
+//! 最高スコアと一致）を持つ値の型だから。`fandhe-edge-cli` の `infer_batch` が [`crate::definition::Definition::options`] と
+//! 推論ランタイムのスコア列から [`JudgmentResult::new`] で組み立て、`crates/cli/src/output.rs` の `write_ok_judgment` が
+//! [`JudgmentResult::to_json_line`] を書いて `ExitCode::Ok` を返す。
 //!
-//! # 呼び出し文脈
-//!
-//! - 呼び出し元: CLI の `infer` 工程（`fandhe-edge-cli` の `infer_batch`）。
-//!   [`crate::definition::Definition::options`] と、推論ランタイム
-//!   （`fandhe-edge-runtime`）が返すスコアの列から [`JudgmentResult::new`] を
-//!   呼んで組み立てる
-//! - 呼び出し先: `fandhe-edge-cli` の出力関数
-//!   （`crates/cli/src/output.rs` の `write_ok_judgment`）が [`JudgmentResult::to_json_line`] の
-//!   JSON を stdout へ書き、`ExitCode::Ok` を返す
-//!
-//! # スキーマ（本 TASK で確定。呼び出し側で変更しない）
-//!
+//! スキーマ（確定済み。呼び出し側で変更しない）:
 //! ```json
 //! {"id":"<入力の識別子>","status":"ok","predicted_label":"<Choice.id>","scores":{"<Choice.id>":<f64>,...}}
 //! ```
-//!
-//! - 基準は PoC-16 `PredictionRow`（`{id, status, predicted_label, scores}`）。
-//!   REQ-21 の受け入れ基準が「PoC-16 実測相当」のため、PoC-16 のキー名を維持する
-//! - `predicted_label` は定義ファイルの `Choice.id`（不変 ID）。`display_name` は
-//!   入れない
-//! - `scores` のキー順は定義ファイルの `options` の宣言順で固定する（PoC-9
-//!   追補 A-10 の majority タイブレークの根拠と同じ理由。`definition.rs` の
-//!   `Definition` ドキュメント参照）。`serde_json::Map`／`HashMap` はキー順を
-//!   保持しない（`preserve_order` 無しではソートされる）ため使わず、
-//!   `Vec<(String, f64)>` を保持して独自の `Serialize` で宣言順に書き出す
-//! - `id` には入力本文を入れない（security.md「データ本文を出力しない」）。
-//!   長さの上限は [`MAX_INPUT_ID_BYTES`]（暫定値）
-//! - 選択肢数の上限は [`MAX_OPTIONS`]（暫定値。REQ-39 資源の上限）
-//! - `scores` は確率の列として扱う。各値は `[0.0, 1.0]`・合計はおよそ 1.0
-//!   （許容差 [`SCORE_SUM_TOLERANCE`]。`1e-6`）であることを要求し、
-//!   `predicted_choice_id` は最高スコアの選択肢（タイブレークは宣言順）と
-//!   一致することを要求する
-//!
-//! `JudgmentStatus` の variant は `Ok`・`OutOfScope`（REQ-22・#478）・`Abstain`（REQ-22・#497）。
-//! `OutOfScope` は定義の `out_of_scope_label` が argmax のときに呼び出し側が
-//! [`JudgmentResult::into_out_of_scope`] で立てる（終了コード 11）。`Abstain` は配布パッケージの
-//! 校正（T・τ）で確信度が τ 未満のときに [`JudgmentResult::into_abstain`] で立てる（終了コード 12）。
-//! いずれも行の形は `Ok` と同じで `status` だけが違う。
-//!
-//! # 検証（fail-closed）
-//!
-//! [`JudgmentResult`] は `Deserialize` を実装しない。フィールドは非公開に
-//! し、検証を通る唯一の構築経路は [`JudgmentResult::new`] のみとする
-//! （`definition.rs` の `Definition`／`RawDefinition` の関係に倣う。ガード
-//! 層の迂回を防ぐ。security.md）。
+//! - 基準は PoC-16 `PredictionRow`（REQ-21 の受け入れ基準が「PoC-16 実測相当」のためキー名を維持）。`predicted_label` は
+//!   `Choice.id`（不変 ID）で、`display_name`・入力本文は入れない（security.md）
+//! - `scores` のキー順は `options` の宣言順（PoC-9 追補 A-10 の majority タイブレークと同じ理由。`definition.rs` の `Definition` 参照）。
+//!   `Map`／`HashMap` はキー順を保持しないため `Vec<(String, f64)>` を独自の `Serialize` で書き出す
+//! - `scores` は確率の列: 各値は `[0.0, 1.0]`・合計はおよそ 1.0（許容差 [`SCORE_SUM_TOLERANCE`]）で、`predicted_choice_id` は
+//!   最高スコアの選択肢（タイブレークは宣言順）と一致すること。上限は [`MAX_INPUT_ID_BYTES`]・[`MAX_OPTIONS`]（暫定値。REQ-39）
+//! - `JudgmentStatus` は `Ok`・`OutOfScope`（終了コード 11）・`Abstain`（終了コード 12）（REQ-22）。行の形は `Ok` と同じで `status` だけが違う
+//! - fail-closed: [`JudgmentResult`] は `Deserialize` を実装せず、フィールドは非公開で、唯一の構築経路は [`JudgmentResult::new`]
+//!   （`Definition`／`RawDefinition` に倣いガード層の迂回を防ぐ。security.md）
 
 use crate::definition::Choice;
 use crate::exitcode::ExitCode;
@@ -81,7 +41,7 @@ pub const MAX_OPTIONS: usize = 1024;
 
 /// 選択肢 ID 1 件あたりのバイト長上限（暫定値。REQ-39 資源の上限が正式に
 /// 決まり次第、値を見直す）。`Choice.id` は公開 `String` で
-/// `Definition::parse` も長さを制限しないため（PR #202 レビュー指摘・P0）、
+/// `Definition::parse` も長さを制限しないため、
 /// [`JudgmentResult::new`] が `pairs`／JSON `scores` へ複製する前にここで
 /// 長さを検証する。
 pub const MAX_CHOICE_ID_BYTES: usize = 256;
@@ -90,42 +50,27 @@ pub const MAX_CHOICE_ID_BYTES: usize = 256;
 /// 上限（暫定値。REQ-39 資源の上限）。`MAX_OPTIONS`・[`MAX_CHOICE_ID_BYTES`]
 /// のいずれか一方だけでも出力全体のサイズは間接的に上限がかかるが、将来
 /// どちらかの定数だけを緩めても出力サイズが際限なく増えないよう、合計値
-/// を独立した定数として明示的に検証する（PR #202 レビュー指摘・P0）。
+/// を独立した定数として明示的に検証する。
 pub const MAX_TOTAL_CHOICE_ID_BYTES: usize = 64 * 1024;
 
 /// 確率の列として扱うスコア合計が `1.0` から外れてよい許容差。
 ///
-/// `1e-6` は `crates/data/src/eval_input.rs` の `SCORE_SUM_TOLERANCE`
-/// （PoC-9 addendum A-4 が定めた値）と同じ値・同じ理由で揃えている。
-/// [`crate::judgment`] の `scores` は推論ランタイム（TASK-30.x/31.x。未実
-/// 装）が計算する確率の列で、float32 の ONNX 出力を f64 へ拡張した値が
-/// 典型的な入力になる想定である。float32 の softmax 出力を単純合計すると
-/// `1.0` から `1e-7`〜`1e-6` 程度ずれることは珍しくないため（`.claude/rules/coding-rust.md`
-/// が既定値として挙げる `1e-9` をそのまま使うと、この程度の float32 起因
-/// の丸め誤差だけで正常な確率列が `ScoreSumNotOne` として拒否され、
-/// `RuntimeError`（70）になってしまう。以前の実装は `1e-9` を採用してい
-/// たが、これは PR #202 レビュー指摘（Cursor Bugbot・Medium）で見つかった
-/// 誤りである）。[coding-rust](../../../.claude/rules/coding-rust.md) の
-/// `1e-9` は同一 seed・同一依存版での **予測ラベルの再現性比較**
-/// （[evaluation-contract](../../../.claude/rules/evaluation-contract.md)
-/// 「決定性」）に使う値で、本定数が検査する「float32 起源の確率列という
-/// 外部入力の妥当性」とは目的が異なるため、混同して両者を同じ値に揃えな
-/// い（`eval_input.rs` の `SCORE_SUM_TOLERANCE` のドキュメントコメントと
-/// 同じ区別）。
+/// `1e-6` は `crates/data/src/eval_input.rs` の `SCORE_SUM_TOLERANCE`（PoC-9 addendum A-4 が定めた値）と
+/// 同じ値・同じ理由で揃えている。`scores` は推論ランタイム（TASK-30.x/31.x）が計算する確率の列で、
+/// float32 の ONNX 出力を f64 へ拡張した値が典型的な入力になる。float32 の softmax 出力の単純合計は
+/// `1.0` から `1e-7`〜`1e-6` 程度ずれることが珍しくないため、`1e-9` では正常な確率列が
+/// `ScoreSumNotOne` として拒否され `RuntimeError`（70）になってしまう。
+/// [coding-rust](../../../.claude/rules/coding-rust.md) の `1e-9` は同一 seed・同一依存版での
+/// **予測ラベルの再現性比較**
+/// （[evaluation-contract](../../../.claude/rules/evaluation-contract.md)「決定性」）の値で、本定数が検査する
+/// 「float32 起源の確率列という外部入力の妥当性」とは目的が異なるため、同じ値に揃えない。
 ///
-/// `crates/data/src/eval_input.rs` の同名定数と値が重複しているが、
-/// `fandhe-edge-data` は `fandhe-edge-core` に依存しない設計
-/// （`crates/data/src/lib.rs`「層の境界」参照。issue #38 時点で共通コアの
-/// 定義ファイルスキーマが未実装だったための意図的な分離であり、本 PR の
-/// スコープで crate 間依存を新設しない）であるため、値を 1 箇所の定数へ
-/// 集約する代わりに共有 fixture
-/// `fixtures/score_tolerance/score_sum_tolerance.json` を単一真実源とし、
-/// 両 crate のテスト（本 crate の `tests/score_sum_tolerance_fixture.rs`・
-/// `fandhe-edge-data` の `tests/score_sum_tolerance_fixture.rs`）が同じ
-/// fixture を読み込んで自身の定数と照合する（`fixtures/exitcode/exit_codes.json`
-/// による終了コードの Rust／学習ワーカー間照合〔#179〕と同じパターン）。
-/// 片方だけを変更すると fixture との不一致でテストが失敗するため、値の
-/// 乖離は機械的に検出される（PR #202 レビュー指摘・P1 対応）。
+/// `fandhe-edge-data` は `fandhe-edge-core` に依存しない設計（`crates/data/src/lib.rs`「層の境界」参照）のため、
+/// `crates/data/src/eval_input.rs` の同名定数と値が重複している。値は共有 fixture
+/// `fixtures/score_tolerance/score_sum_tolerance.json` を単一真実源とし、両 crate のテスト
+/// （本 crate の `tests/score_sum_tolerance_fixture.rs`・`fandhe-edge-data` の同名テスト）が読み込んで
+/// 自身の定数と照合するため、乖離は機械的に検出される（`fixtures/exitcode/exit_codes.json` による
+/// 終了コードの照合と同じパターン）。
 pub const SCORE_SUM_TOLERANCE: f64 = 1e-6;
 
 /// 判定結果の状態。`Ok`（正常終了）・`OutOfScope`（対象外ラベルが argmax。REQ-22・#478）・
@@ -181,8 +126,8 @@ pub enum JudgmentError {
     /// 資源の上限）。未知の ID（`seen_ids` に存在しない）の場合、
     /// [`JudgmentError::UnknownPredictedChoice`] へ複製する前にここで拒否
     /// する。極端に長い値をそのまま複製・エラー文へ含めると、追加のメモ
-    /// リ確保と巨大なエラー出力が発生するため（PR #202 レビュー指摘・
-    /// P0）、`ChoiceIdTooLong` と同様に長さのみを保持し値自体は含めない。
+    /// リ確保と巨大なエラー出力が発生するため、`ChoiceIdTooLong` と同様に
+    /// 長さのみを保持し値自体は含めない。
     PredictedChoiceIdTooLong { len: usize, limit: usize },
     /// `predicted_choice_id` が選択肢一覧に存在しない。
     UnknownPredictedChoice { id: String },
@@ -266,10 +211,7 @@ impl fmt::Display for JudgmentError {
 impl std::error::Error for JudgmentError {}
 
 impl JudgmentError {
-    /// REQ-21 の終了コードへの写像。3 分類に従う（PR #202 レビュー指摘・
-    /// P1。旧実装は定義ファイル由来の不正〔`EmptyOptions`・
-    /// `EmptyChoiceId`・`DuplicateChoiceId`〕を `RuntimeError` に誤分類し
-    /// ていた）。
+    /// REQ-21 の終了コードへの写像。3 分類に従う。
     ///
     /// 1. 利用者が直せる外部入力（定義ファイル・入力 ID）の不正 →
     ///    `InvalidInput`（64）。[`crate::definition::DefinitionError::exit_code`]
@@ -345,8 +287,8 @@ impl JudgmentResult {
         }
         // 資源の上限（REQ-39）: `Vec::with_capacity(options.len())` を伴う
         // アロケーション・以降の重複検査の前に選択肢数を検証する
-        // （PR #202 レビュー指摘。上限検証を後回しにすると、上限超過の入
-        // 力に対しても検証前にメモリを確保してしまう）。
+        // （上限検証を後回しにすると、上限超過の入力に対しても検証前にメモリを
+        // 確保してしまう）。
         if options.len() > MAX_OPTIONS {
             return Err(JudgmentError::TooManyOptions {
                 len: options.len(),
@@ -361,11 +303,9 @@ impl JudgmentResult {
         }
 
         // `id.to_string()` によるアロケーションより前に、借用した `&str`
-        // のまま空・上限超過を検証する（PR #202 レビュー指摘・P0。旧実装
-        // は `impl Into<String>` を受けて検証前に `.into()` していたため、
-        // 上限超過の巨大な外部入力に対しても検証前にメモリを確保してい
-        // た。coding-rust.md「サイズ・件数を上限検証してからアロケーショ
-        // ンに使う」）。
+        // のまま空・上限超過を検証する（上限超過の巨大な外部入力に対して検証前に
+        // メモリを確保しないため。coding-rust.md「サイズ・件数を上限検証してから
+        // アロケーションに使う」）。
         if id.is_empty() {
             return Err(JudgmentError::EmptyInputId);
         }
@@ -380,8 +320,8 @@ impl JudgmentResult {
         // 選択肢 ID の重複検査は `HashSet::insert` による線形時間（`O(n)`）
         // で行う。呼び出し側が渡す `options` は未検証の外部入力（定義ファ
         // イル由来）であり、`Vec::contains` の線形探索を選択肢ごとに繰り
-        // 返すと選択肢数に対して二乗時間になる（PR #202 レビュー指摘。
-        // security.md「ガード層: 資源の上限」）。
+        // 返すと選択肢数に対して二乗時間になる
+        // （security.md「ガード層: 資源の上限」）。
         let mut seen_ids: HashSet<&str> = HashSet::with_capacity(options.len());
         let mut pairs: Vec<(String, f64)> = Vec::with_capacity(options.len());
         // 最高スコアの選択肢（タイブレークは宣言順。`definition.rs` の
@@ -390,7 +330,7 @@ impl JudgmentResult {
         let mut best: Option<(&str, f64)> = None;
         let mut sum = 0.0_f64;
         // 選択肢 ID の合計バイト長（REQ-39 資源の上限。`pairs`／JSON
-        // `scores` へ複製する前に検証する。PR #202 レビュー指摘・P0）。
+        // `scores` へ複製する前に検証する）。
         let mut total_choice_id_bytes: usize = 0;
         for (choice, score) in options.iter().zip(scores.iter()) {
             if choice.id.is_empty() {
@@ -435,8 +375,7 @@ impl JudgmentResult {
             // `predicted_choice_id` と最高スコアの一致という API 契約が
             // 破れる（例: 先頭 0.4999999997・次点 0.5000000003 のように
             // 差が許容差 1e-9 以下でも後者が真の最高値である場合、許容差
-            // 比較では先頭が argmax のまま残ってしまう。PR #202 レビュー
-            // 指摘・P1）。スコアの合計検証（`SCORE_SUM_TOLERANCE`）とは
+            // 比較では先頭が argmax のまま残ってしまう）。スコアの合計検証（`SCORE_SUM_TOLERANCE`）とは
             // 目的が異なるため、ここでは許容差を用いない。
             let is_new_best = match best {
                 None => true,
@@ -451,16 +390,15 @@ impl JudgmentResult {
 
         // API 契約「確率の列」（モジュール冒頭ドキュメント）を満たすことを
         // 検証する。個々のスコアが `[0.0, 1.0]` に収まっていても合計が 1
-        // からずれる列（例: `[0.9, 0.9]`）は確率列として扱えない
-        // （PR #202 レビュー指摘）。
+        // からずれる列（例: `[0.9, 0.9]`）は確率列として扱えない。
         if (sum - 1.0).abs() > SCORE_SUM_TOLERANCE {
             return Err(JudgmentError::ScoreSumNotOne { sum });
         }
 
         // `predicted_choice_id` は公開 API の入力で、`seen_ids` に実在し
         // ない未知の値になりうる。未知の場合に下で `to_string()` して
-        // `UnknownPredictedChoice` へ複製する前に長さを検証する（codex
-        // レビュー指摘・P0。REQ-39 資源の上限）。実在する ID は `options`
+        // `UnknownPredictedChoice` へ複製する前に長さを検証する
+        // （REQ-39 資源の上限）。実在する ID は `options`
         // のループで既に `MAX_CHOICE_ID_BYTES` 以下であることを検証済み
         // のため、ここでの検証対象は実質的に未知の値のみである。
         if predicted_choice_id.len() > MAX_CHOICE_ID_BYTES {
@@ -478,8 +416,7 @@ impl JudgmentResult {
 
         // `predicted_choice_id` は選択肢一覧に実在するだけでなく、最高ス
         // コアの選択肢（宣言順タイブレーク）と一致することを検証する
-        // （PR #202 レビュー指摘。矛盾する ID を `status:"ok"` として通さ
-        // ない）。
+        // （矛盾する ID を `status:"ok"` として通さない）。
         if let Some((expected_id, _)) = best
             && expected_id != predicted_choice_id
         {
@@ -752,8 +689,7 @@ mod tests {
 
     /// REQ-39: 未知の `predicted_choice_id` が [`MAX_CHOICE_ID_BYTES`] を
     /// 超える場合、`UnknownPredictedChoice` へ複製する前に長さ超過として
-    /// 拒否する（codex レビュー指摘・P0。エラーは長さのみ保持し値そのも
-    /// のは含めない）。
+    /// 拒否する（エラーは長さのみ保持し値そのものは含めない）。
     #[test]
     fn req39_rejects_predicted_choice_id_exceeding_length_limit() {
         let options = [choice("a"), choice("b")];
@@ -847,9 +783,8 @@ mod tests {
 
     /// REQ-21・REQ-39: `exit_code()` の 3 分類写像（定義・入力 ID の不正
     /// → 64、資源の上限超過 → 20、推論出力の不整合・内部エラー → 70）。
-    /// PR #202 レビュー指摘（P1）: `EmptyOptions`・`EmptyChoiceId`・
-    /// `DuplicateChoiceId` は定義ファイル由来の不正のため `InvalidInput`
-    /// に分類する（旧実装は `RuntimeError` に誤分類していた）。
+    /// `EmptyOptions`・`EmptyChoiceId`・`DuplicateChoiceId` は定義ファイル由来の
+    /// 不正のため `InvalidInput` に分類する。
     #[test]
     fn req21_error_exit_code_mapping() {
         // 1. 利用者が直せる外部入力（定義ファイル・入力 ID）の不正 → 64。
@@ -966,7 +901,7 @@ mod tests {
         );
     }
 
-    /// REQ-39・PR #202 レビュー指摘（P0）: 選択肢数が [`MAX_OPTIONS`] を
+    /// REQ-39: 選択肢数が [`MAX_OPTIONS`] を
     /// 超える場合は重複検査に入る前に拒否する。
     #[test]
     fn req39_rejects_options_exceeding_max_options() {
@@ -984,7 +919,7 @@ mod tests {
         );
     }
 
-    /// PR #202 レビュー指摘（P0）: 選択肢 ID の重複検査は選択肢数に対して
+    /// REQ-39: 選択肢 ID の重複検査は選択肢数に対して
     /// 線形時間（`HashSet` ベース）であること。二乗時間だと本テストの
     /// 件数でも極端に遅くなるため、実行時間そのものを検証する代わりに
     /// [`MAX_OPTIONS`] 件のユニーク ID が実際に受理される（重複検査で誤検
@@ -1001,7 +936,7 @@ mod tests {
         assert!(result.is_ok());
     }
 
-    /// REQ-21・PR #202 レビュー指摘（P1）: 各スコアは `[0.0, 1.0]` に収ま
+    /// REQ-21: 各スコアは `[0.0, 1.0]` に収ま
     /// るが合計が 1 を超える列（確率列として不正）を拒否する。
     #[test]
     fn req21_rejects_score_sum_greater_than_one() {
@@ -1032,11 +967,9 @@ mod tests {
         assert!(result.is_ok());
     }
 
-    /// PR #202 レビュー指摘（Cursor Bugbot・Medium）: float32 の ONNX 推論
-    /// 出力を f64 へ拡張した典型的な合計ずれ（3 択の softmax で `1e-7` 台）
-    /// を許容差内として受理する。旧実装（許容差 `1e-9`）ではこのケースが
-    /// `ScoreSumNotOne` として拒否され、正常な推論結果が `RuntimeError`
-    /// （70）になっていた。
+    /// REQ-21: float32 の ONNX 推論出力を f64 へ拡張した典型的な合計ずれ
+    /// （3 択の softmax で `1e-7` 台）を許容差内として受理する
+    /// （`1e-9` では `ScoreSumNotOne` となり、正常な推論結果が `RuntimeError`〔70〕になる）。
     #[test]
     fn req21_accepts_typical_float32_softmax_rounding_error() {
         let options = [choice("a"), choice("b"), choice("c")];
@@ -1086,7 +1019,7 @@ mod tests {
         );
     }
 
-    /// REQ-21・PR #202 レビュー指摘（P1）: 最高スコアと矛盾する
+    /// REQ-21: 最高スコアと矛盾する
     /// `predicted_choice_id`（選択肢一覧には存在する）を拒否する。
     #[test]
     fn req21_rejects_predicted_choice_not_matching_argmax() {
@@ -1118,7 +1051,7 @@ mod tests {
         );
     }
 
-    /// REQ-21・PR #202 レビュー指摘（P1）: argmax の追跡は許容差なしの厳密
+    /// REQ-21: argmax の追跡は許容差なしの厳密
     /// な大小比較で行う。差が 1e-9 未満でも、より高いスコアの選択肢を
     /// argmax として扱う（先頭 0.4999999997・次点 0.5000000003 のように差
     /// が 1e-9 未満でも後者が真の最高値であるケース）。
@@ -1140,7 +1073,7 @@ mod tests {
         );
     }
 
-    /// REQ-39・PR #202 レビュー指摘（P0）: 選択肢 ID の長さ境界値
+    /// REQ-39: 選択肢 ID の長さ境界値
     /// （[`MAX_CHOICE_ID_BYTES`] は受理、それを 1 バイト超えると拒否）。
     #[test]
     fn req39_choice_id_length_boundary() {
@@ -1159,7 +1092,7 @@ mod tests {
         );
     }
 
-    /// REQ-39・PR #202 レビュー指摘（P0）: 個々の選択肢 ID は
+    /// REQ-39: 個々の選択肢 ID は
     /// [`MAX_CHOICE_ID_BYTES`] 以下でも、選択肢 ID の合計バイト長が
     /// [`MAX_TOTAL_CHOICE_ID_BYTES`] を超える場合は `pairs`／JSON
     /// `scores` へ複製する前に拒否する（巨大な定義ファイルからの過大メモ

@@ -1,63 +1,23 @@
 //! 定義ファイル（[`crate::definition::Definition`]）の正準化と、それに基づく
 //! 2 種類の比較用の値を提供する（REQ-15・TASK-15.5）。
 //!
-//! # 2 つの型の違い（棚卸し追記 2026-09-27。issue #36）
+//! - [`DefinitionIdentity`]: 選択肢 ID の集合と `judgment_type` だけから作る**同一性**。表示名・説明・`name`・
+//!   `version`・宣言順は含めない（`io` は現状 `Bytes` のみ）。TASK-20.2 の「表示名・説明だけの変更は作り直し不要」判定に使う
+//! - [`DefinitionHash`]: 表示名・説明を含む定義全体を正準化した sha256。記録・改ざんの検知と、
+//!   TASK-20.3 の「定義全体のハッシュが完全一致したら変更なし」判定に使う
 //!
-//! - [`DefinitionIdentity`]: 選択肢 ID の集合と `judgment_type` だけから作る
-//!   **同一性**。表示名・説明・`name`・`version`・選択肢の宣言順は含めない。
-//!   TASK-20.2（#92）の「表示名・説明だけの変更は作り直し不要」判定はこちらを使う
-//! - [`DefinitionHash`]: 表示名・説明を含む定義全体を正準化した sha256。
-//!   記録・改ざんの検知、TASK-20.3（#93）の「定義全体のハッシュが完全一致したら
-//!   変更なし」判定に使う
+//! 別の型にするのは取り違えをコンパイルエラーにするため（真偽値だけを返す `is_same(...)` は作らない。
+//! `.claude/rules/coding-rust.md`「公開 API・型設計」）。[`crate::hash`]（評価データの凍結〔REQ-17・TASK-17.2-1〕向けの
+//! 生バイト列の sha256）とは独立で、sha256 の実装だけを `hash` に集約する。
 //!
-//! 2 つを別の型にしているのは、「同一性が同じ」と「ハッシュが完全一致」を
-//! 取り違えて比べる誤用をコンパイルエラーで防ぐため（`PartialEq` は同じ型
-//! 同士でしか比較できない）。真偽値だけを返す `is_same(...)` は作らない
-//! （`.claude/rules/coding-rust.md`「公開 API・型設計」）。
-//!
-//! [`crate::hash`]（評価データの凍結〔REQ-17〕向けの生バイト列の sha256。
-//! TASK-17.2-1）とは用途が異なる。あちらは既に読み込んだバイト列をそのまま
-//! ハッシュするが、こちらは `Definition` を正準化 JSON へ変換してからハッシュ
-//! する。両者は独立したユーティリティで、片方をもう片方に依存させない
-//! （本モジュールの [`sha256_hex_bytes`] は `hash::sha256_hex_bytes` へ委譲し、
-//! sha256 の実装だけを 1 か所〔`hash` モジュール〕にまとめる）。
-//!
-//! # 正準化の規則（1 箇所に集約。REQ-15）
-//!
-//! PoC-19（`03-poc/model-lifecycle/scripts/catalog.py`）の `canon_hash` と
-//! 同じバイト列になるようにする。あちらは Python の
-//! `json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)`
-//! を使うため、ここでも次を満たす:
-//!
-//! - オブジェクト: キーを **明示的に** バイト順（＝ UTF-8 のバイト順で、
-//!   Unicode 符号位置順・Python の `sort_keys` と一致する）でソートしてから
-//!   `{"k":v,...}` の形で書く。区切りは `,` と `:` のみで空白を入れない。
-//!   `serde_json::Map` は既定で `BTreeMap`（挿入順ではなくキー順）だが、
-//!   workspace 内のどこかの crate が `preserve_order` feature を有効にすると
-//!   （Cargo の feature unification で workspace 全体に効く）挿入順の
-//!   `IndexMap` に変わる。この落とし穴に暗黙に頼らず、ここで明示的にソートする
-//! - 配列: 要素の順序を保つ。`options` の宣言順は PoC-9 追補 A-10
-//!   （`docs/spec/03-poc/evaluation-contract/README.md`）の majority
-//!   タイブレークに効くため意味を持つ設計判断であり、選択肢を並べ替えると
-//!   `DefinitionHash` は変わる（`DefinitionIdentity` は変わらない）
-//! - 文字列: `serde_json::to_string(&str)` でエスケープする（`"`・`\`・制御
-//!   文字のみをエスケープし、非 ASCII は UTF-8 のまま。Python の
-//!   `ensure_ascii=False` と同じ）
-//! - 数値: 整数はそのまま 10 進で書く。浮動小数は現状の `Definition` に存在
-//!   しないため `CanonicalError::UnsupportedNumber` で拒否する（fail-closed。
-//!   数値表現の揺れを持ち込まない）
-//! - 真偽値・null: `true`・`false`・`null`
-//!
-//! `Definition` の型付きフィールドへ一度パースしてから `serde_json::to_value`
-//! で再シリアライズするため、キー順・空白・数値表現（`1` と `1.0` と `"1"` の
-//! 混在等）の揺れは `Definition::parse` の時点で吸収済みになる。
-//!
-//! # 将来の拡張
-//!
-//! `Definition::io`（[`crate::definition::IoSchema`]）は現状 `Bytes` の
-//! 1 バリアントしかないため同一性に含めていない。将来 `io` にバリアントが
-//! 増えたら、同一性に含めるかどうかを改めて検討する（本 TASK では範囲を
-//! 広げない）。
+//! 正準化の規則（REQ-15）: PoC-19（`03-poc/model-lifecycle/scripts/catalog.py`）の `canon_hash`
+//! （`json.dumps(sort_keys=True, separators=(",", ":"), ensure_ascii=False)`）と同じバイト列にする。
+//! - オブジェクト: キーを UTF-8 バイト順で**明示的に**ソートし、空白なしの `{"k":v,...}` で書く
+//!   （`preserve_order` feature の有効化で挿入順になるため、暗黙のキー順に頼らない）
+//! - 配列: 順序を保つ。`options` の宣言順は PoC-9 追補 A-10（`docs/spec/03-poc/evaluation-contract/README.md`）の
+//!   majority タイブレークに効くため、並べ替えると `DefinitionHash` は変わる（`DefinitionIdentity` は変わらない）
+//! - 文字列は `serde_json::to_string(&str)` でエスケープ。整数は 10 進で書き、浮動小数は
+//!   `CanonicalError::UnsupportedNumber` で拒否する（fail-closed）。真偽値・null は `true`・`false`・`null`
 
 use crate::definition::{Definition, JudgmentType};
 use std::collections::BTreeSet;
@@ -290,17 +250,11 @@ pub(crate) fn sha256_hex_bytes(bytes: &[u8]) -> [u8; 32] {
 ///
 /// # 呼び出し文脈
 ///
-/// データ契約層（`crates/data`。TASK-17.1-2・issue #45）の分割記録
-/// （`split_record` モジュール想定）が、各 split に属するレコード ID 集合
-/// （`Vec<String>` を正準化 JSON にしたもの）のハッシュを計算するために使う。
-/// `Definition` の正準化ハッシュ（[`DefinitionHash`]・[`DefinitionIdentity`]）
-/// とは独立した用途であり、本関数はどちらの型にも依存しない汎用ユーティリティ
-/// として `canonical.rs` に置く（正準化ハッシュの規則を 1 箇所に集約する。REQ-15）。
-///
-/// [`crate::hash::Sha256Digest::of_bytes`]（生バイト列の sha256。評価データの
-/// 凍結〔REQ-17〕向け）・[`crate::fs::sha256_file_bounded`]（ストリーミング
-/// sha256）とは別物であり、本関数は必ず [`canonical_json`] を経由した値の
-/// みを対象にする。
+/// データ契約層（`crates/data`。TASK-17.1-2）の分割記録が、各 split に属するレコード ID 集合の
+/// 正準化 JSON のハッシュを計算するために使う。`Definition` のハッシュ
+/// （[`DefinitionHash`]・[`DefinitionIdentity`]）には依存しない汎用ユーティリティ。
+/// 生バイト列向けの [`crate::hash::Sha256Digest::of_bytes`]（評価データの凍結〔REQ-17〕）・
+/// [`crate::fs::sha256_file_bounded`] とは別物で、必ず [`canonical_json`] を経由した値だけを対象にする。
 ///
 /// # エラー
 ///

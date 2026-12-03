@@ -1,24 +1,16 @@
-//! 常駐プロセス（`fandhe-edge serve`）と CLI（`infer`）の間の 1 行 JSON プロトコル（issue #708・#709）。
+//! 常駐プロセス（`fandhe-edge serve`）と CLI（`infer`）の間の 1 行 JSON プロトコル。
 //!
 //! cli の `serve`（要求の解析・応答の生成）と `infer` の委ねる処理（要求の生成・応答の解析）が使う。
-//! 常駐の親と、モデルを持つ worker 子の間（パイプ）も同じ 1 行 JSON を使う（#709。[`ServeResponse::Ready`] は
-//! worker 子から親への最初の 1 行専用）。
-//! cli は `serde_json` に依存しない方針のため、JSON の読み書きはこのモジュールに閉じる。
+//! 常駐の親と、モデルを持つ worker 子の間（パイプ）も同じ 1 行 JSON を使う（[`ServeResponse::Ready`] は
+//! worker 子から親への最初の 1 行専用）。cli は `serde_json` に依存しない方針のため、JSON の読み書きはここに閉じる。
+//! 操作アダプター専用の型で、推論・学習の層からは参照しない。
 //!
-//! # 版の照合（#709）
-//!
-//! 要求は [`PROTOCOL_VERSION`] と CLI の版（`cli_version`）を名乗る。[`decode_request`] はまずこの 2 欄だけを
-//! 未知の欄を許して読み、食い違えば [`ProtocolError::VersionMismatch`] を返す（将来の版が欄を増やしても
-//! 「不正な要求」ではなく「版の食い違い」として断り、CLI が単独へ戻れるようにする）。一致したときだけ厳密に読む。
-//!
-//! # 停止要求（#728）
-//!
-//! `serve --stop` は `{"protocol":1,"op":"stop"}` の 1 行を送る。`cli_version` は含めない（CLI を更新した後でも
-//! 古い版の常駐を止められるようにするため）。形は [`is_stop_request`] が厳密に判定し、常駐は通常の要求より先に
-//! これを見る。受け付けた常駐は [`ServeResponse::Stopped`] を返して終わる。パス・pid・コマンドは運ばない（REQ-39）。
-//!
-//! 操作アダプター（cli の `serve` と `infer` の委ねる処理）専用の型で、推論・学習の層からは参照しない。
-//!
+//! - 版の照合: 要求は [`PROTOCOL_VERSION`] と CLI の版（`cli_version`）を名乗る。[`decode_request`] はまずこの 2 欄だけを
+//!   未知の欄を許して読み、食い違えば [`ProtocolError::VersionMismatch`] を返す（将来の版が欄を増やしても
+//!   「不正な要求」ではなく「版の食い違い」として断り、CLI が単独へ戻れるようにする）。一致したときだけ厳密に読む
+//! - 停止要求: `serve --stop` は `{"protocol":1,"op":"stop"}` の 1 行を送る。`cli_version` は含めない
+//!   （CLI 更新後でも古い版の常駐を止められるようにするため）。形は [`is_stop_request`] が厳密に判定し、
+//!   常駐は通常の要求より先にこれを見て [`ServeResponse::Stopped`] を返して終わる。パス・pid・コマンドは運ばない（REQ-39）
 //! - REQ-21・REQ-33: 応答の `stdout` は加工せずそのまま運び、単独実行と stdout のバイト列・終了コードを同一にする
 //! - REQ-38: 通信はローカルの Unix ソケットだけ。このモジュールはバイト列の変換のみで I/O を持たない
 //! - REQ-39: 要求・応答 1 行の大きさ、`id` の長さ、shard の件数を上限検証してから受理する

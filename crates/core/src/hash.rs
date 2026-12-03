@@ -1,42 +1,23 @@
 //! 生バイト列の sha256 ダイジェスト型（REQ-17・REQ-27）。
 //!
-//! [`crate::canonical::DefinitionHash`] は `Definition` を正準化 JSON へ
-//! 変換してからハッシュする専用型だが、こちらは既に読み込んだ・受け取った
-//! バイト列をそのままハッシュする汎用型で、評価データの凍結（REQ-17。
-//! TASK-17.2-1・issue #47）やモデルパッケージの評価前後比較（REQ-27。
-//! TASK-27.1-1・issue #69）など、「正準化を経ない生バイト列の同一性」を
-//! 扱う上位層から使われる。
+//! [`crate::canonical::DefinitionHash`] は `Definition` を正準化 JSON へ変換してからハッシュする専用型で、
+//! こちらは受け取ったバイト列をそのままハッシュする汎用型。評価データの凍結（REQ-17・TASK-17.2-1）や
+//! モデルパッケージの評価前後比較（REQ-27・TASK-27.1-1）など、正準化を経ない同一性に使う。
+//! 別の型にするのは、両者の取り違えをコンパイルエラーにするため（[`crate::canonical`] と同じ理由）。
 //!
-//! 2 つを別の型にしているのは [`crate::canonical`] の doc と同じ理由で、
-//! 「正準化済みハッシュ」と「生バイト列ハッシュ」を取り違えて比較する誤用を
-//! コンパイルエラーで防ぐため（`PartialEq` は同じ型同士でしか比較できない）。
-//!
-//! # 呼び出し文脈
-//!
-//! データ契約層（`fandhe-edge-data`）の評価データ凍結（REQ-17・TASK-17.2-1）が
-//! [`Sha256Digest::of_bytes`] を使って評価データ本体の sha256 を記録する
-//! （`crates/data/src/eval_freeze.rs` の `FreezeRecord`）。評価器（REQ-27・
-//! TASK-27.1-1）は [`crate::fs::sha256_file_bounded`] がストリームで計算した
-//! 結果を [`Sha256Digest::from_array`] 経由で本型へ変換する。
+//! - データ契約層（`fandhe-edge-data`）の評価データ凍結が [`Sha256Digest::of_bytes`] で本体の sha256 を
+//!   記録する（`crates/data/src/eval_freeze.rs` の `FreezeRecord`）
+//! - 評価器は [`crate::fs::sha256_file_bounded`] のストリーム計算結果を [`Sha256Digest::from_array`] で変換する
 //!
 //! # 外部入力としての扱い（fail-closed。REQ-39）
 //!
-//! [`Sha256Digest`] の `Display`・[`Sha256Digest::to_hex`] は小文字 16 進 64 桁
-//! を返す。記録（JSON）から読み戻す [`std::str::FromStr`] 実装・
-//! [`serde::Deserialize`] 実装は、この形式に厳密に一致する文字列だけを
-//! 受け付け、それ以外は `Err` にする
-//! （`.claude/rules/evaluation-contract.md`「データの分割と凍結」）。
-//!
-//! [`Sha256Digest`] の `Deserialize` は `deserialize_str`（`String::deserialize`
-//! を経由しない）で 64 文字ちょうどの検査を最初に行うことで、64 文字を
-//! 大幅に超える文字列に対する `Sha256Digest` 単体の変換コストを長さ検査の
-//! 時点で打ち切る。ただし、JSON デシリアライザ（`serde_json`）はエスケープを
-//! 含む文字列を走査してからでないと `visit_str` を呼べないため、
-//! **この型だけでは JSON ドキュメント全体の読み込みサイズを制限できない**。
-//! 外部から来た JSON 全体（凍結記録ファイル等）を読み込む呼び出し側は、
-//! パース前に [`crate::fs::read_bounded`] 等でバイト長を確認してから
-//! `serde_json` へ渡すこと（`crates/data/src/eval_freeze.rs` の
-//! `FreezeRecord` 読み込み口を参照。REQ-39・REQ-17）。
+//! `Display`・[`Sha256Digest::to_hex`] は小文字 16 進 64 桁を返す。[`std::str::FromStr`]・
+//! [`serde::Deserialize`] はこの形式に厳密に一致する文字列だけを受け付け、それ以外は `Err`
+//! （`.claude/rules/evaluation-contract.md`「データの分割と凍結」）。`Deserialize` は 64 文字ちょうどの
+//! 検査を最初に行うが、`serde_json` はエスケープを含む文字列を走査してからでないと `visit_str` を
+//! 呼べないため、**この型だけでは JSON 全体の読み込みサイズを制限できない**。外部から来た JSON 全体を
+//! 読む呼び出し側は、パース前に [`crate::fs::read_bounded`] 等でバイト長を確認すること
+//! （`FreezeRecord` の読み込み口を参照。REQ-39・REQ-17）。
 
 use std::fmt;
 use std::str::FromStr;
@@ -249,25 +230,14 @@ impl<'de> serde::Deserialize<'de> for Sha256Digest {
     /// [`FromStr`] を通して検証する（外部から来た記録は fail-closed。
     /// `.claude/rules/evaluation-contract.md`）。
     ///
-    /// `String::deserialize` は経由しない。`String::deserialize` は入力長に
-    /// 比例したオーナー付き `String` を必ず確保してから返すため、64 文字の
-    /// 長さ検査（[`FromStr`] 実装の先頭）より先に、外部入力（巨大な文字列）に
-    /// 比例するメモリを消費してしまう
-    /// （`.claude/rules/security.md`「ガード層: 資源の上限」・REQ-39）。
-    /// 代わりに [`serde::de::Visitor`] で `&str` を直接受け取り、確保せずに
-    /// [`Sha256Digest::from_str`] へ渡す（`from_str` は長さ検査を最初に行う）。
+    /// `String::deserialize` は入力長に比例した `String` を 64 文字の長さ検査より先に確保してしまうため
+    /// 経由せず、[`serde::de::Visitor`] で `&str` を直接受け取って [`Sha256Digest::from_str`]
+    /// （先頭で長さ検査）へ渡す（`.claude/rules/security.md`「ガード層: 資源の上限」・REQ-39）。
     ///
-    /// **残存リスク（このデシリアライザだけでは閉じない。REQ-39）**:
-    /// `serde_json` はエスケープ（`\"` 等）を含まない文字列であれば入力
-    /// バッファを借用したまま `visit_str` を呼べるが、エスケープを含む
-    /// 文字列は展開後の内容を保持する `String` を先に確保してから
-    /// `visit_str` を呼ぶ。したがって、この `Visitor` 自体は追加の確保を
-    /// 行わないものの、`serde_json` 側が展開のために確保するバッファの
-    /// 大きさは、この実装の 64 文字検査より前に決まってしまう
-    /// （巨大なエスケープ済み JSON 文字列を防げない）。この残存リスクは、
-    /// **JSON ドキュメント全体を読み込む呼び出し側**が
-    /// [`crate::fs::read_bounded`] 等でパース前にバイト長を制限すること
-    /// で閉じる契約とする（`crates/data/src/eval_freeze.rs` の
+    /// **残存リスク（このデシリアライザだけでは閉じない。REQ-39）**: `serde_json` はエスケープを含む
+    /// 文字列を展開後の `String` として先に確保してから `visit_str` を呼ぶため、そのバッファの大きさは
+    /// 64 文字検査より前に決まる。JSON ドキュメント全体を読み込む呼び出し側が [`crate::fs::read_bounded`]
+    /// 等でパース前にバイト長を制限する契約で閉じる（`crates/data/src/eval_freeze.rs` の
     /// `FreezeRecord` 読み込み関数を参照）。
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where

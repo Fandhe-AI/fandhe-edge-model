@@ -1,39 +1,21 @@
-//! 正常系（exit 0）の工程結果 JSON の型と直列化（REQ-21・REQ-33・TASK-33.2-2・#139）。
+//! 正常系（exit 0）の工程結果 JSON の型と直列化（REQ-21・REQ-33・TASK-33.2-2）。
 //!
-//! # 呼び出し文脈
+//! CLI の各工程（`register → … → infer`）が exit 0 で終わるとき stdout へ出す、工程ごとの結果フィールドを持つ
+//! JSON オブジェクトの型。異常系（exit ≠ 0）の `{"code","message"}` は [`crate::exitcode::ErrorReport`] が担う。
+//! cli crate は `serde_json` に依存しないため、直列化を core 側に閉じる（`.claude/rules/dependency-policy.md`）。I/O は行わない。
 //!
-//! CLI の各工程（`register → … → infer`）が exit 0 で終わるとき、stdout へ出す
-//! 「工程ごとの結果フィールドを持つ JSON オブジェクト」の型をここに置く。異常系
-//! （exit ≠ 0）の `{"code","message"}` は [`crate::exitcode::ErrorReport`] が担い、
-//! 本モジュールはそれを変更しない。cli crate は `serde_json` に依存しないため、
-//! 直列化を core 側に閉じる（`ErrorReport::to_json_line` と同じ理由。
-//! `.claude/rules/dependency-policy.md`）。I/O は行わない。
-//!
-//! # 現状（実装済みの範囲）
-//!
-//! `package` 工程の [`PackageReport`] のほか、TASK-33.1-2（#136）で `register`・`inspect`・
-//! `train`・`select` の完了結果（[`RegisterReport`]・[`InspectStageReport`]・[`TrainReport`]・
-//! [`SelectReport`]。件数・固定語彙のみでパス・本文を含まない）を追加した。`train --all`（探索予算内の
-//! 全候補の学習。#482・#483）の結果は [`TrainAllReport`]。
-//!
-//! `package` 工程の [`PackageReport`] のフィールドは PoC-16 の package 工程の
-//! 出力名（`step`・`status`・`judgment`・`acceptance_defined`）に、容量内訳と p95 の計測値
-//! （`capacity`・`infer_p95`。#340・REQ-30・REQ-31）と、exit 0・10・12 では記録した版（`version`。
-//! [`PackageVersion`]・#491・REQ-39）を末尾へ足した集合で、載せるのは整数・
-//! bool・固定キーだけ（パス・データ本文は載せない。security.md）。加えて `evaluate` 工程の評価データ
-//! 未定義時の [`EvaluateReport`]（`status:"skipped"`。TASK-33.3・#140）と、評価データありで
-//! 評価が完了したときの [`EvaluateCompletedReport`]（正解率・Macro-F1。#314）を持つ。
-//! 後者の JSON スキーマは 2026-09-30 オーナー承認済み。正解率の Wilson 区間・McNemar / Holm は
-//! 出力に含めない（McNemar の下限基準比較は評価記録にだけ残す。#339）。診断（REQ-29）は
-//! 末尾の `diagnostics`（[`EvaluateDiagnostics`]。#492）に出し、評価記録には入れない。
-//!
-//! [`PackageReport`]（exit 0）は `pass` と基準未定義のみを表す。`fail`（exit 10）・判定不能
-//! （exit 12）は合否基準が定義されているときにだけ生じ、判定項目つきの
-//! [`PackageJudgedReport`] で返す（#328・REQ-21・REQ-33。exit 0 の型に `fail` を載せられない
-//! ことを型で保証する）。`limit_exceeded`（exit 20）は [`PackageLimitExceededReport`]
-//! （`{"code","message","step","capacity","infer_p95"}`。どの上限を超えたかは各 `exceeded` で区別。#340）で返す。
-//! 計測値の値型（[`PackageCapacity`]・[`InferP95`]）は runtime に依存しない整数・bool の型で、
-//! 境界規則（`>`）は runtime の `LimitBreach` が唯一の実装であり、ここでは比較しない。
+//! - `register`・`inspect`・`train`・`select`（TASK-33.1-2）: [`RegisterReport`]・[`InspectStageReport`]・[`TrainReport`]・
+//!   [`SelectReport`]。件数・固定語彙のみでパス・本文を含まない。`train --all` の結果は [`TrainAllReport`]
+//! - `package`: [`PackageReport`]（exit 0）は `pass` と基準未定義のみ。`fail`（exit 10）・判定不能（exit 12）は
+//!   [`PackageJudgedReport`]（exit 0 の型に `fail` を載せられないことを型で保証）、`limit_exceeded`（exit 20）は
+//!   [`PackageLimitExceededReport`]（超えた上限は各 `exceeded` で区別）。PoC-16 の出力名（`step`・`status`・`judgment`・
+//!   `acceptance_defined`）に、容量内訳・p95 の計測値（`capacity`・`infer_p95`。REQ-30・REQ-31）と記録した版
+//!   （`version`。[`PackageVersion`]・REQ-39）を足し、整数・bool・固定キーだけを載せる（security.md）。計測値の値型は
+//!   runtime に依存せず、境界規則（`>`）は runtime の `LimitBreach` が唯一の実装
+//! - `evaluate`: 評価データ未定義は [`EvaluateReport`]（`status:"skipped"`。TASK-33.3）、完了は [`EvaluateCompletedReport`]
+//!   （正解率・Macro-F1。JSON スキーマは 2026-09-30 オーナー承認済み）。Wilson 区間・McNemar / Holm は出力に含めない
+//!   （McNemar の下限基準比較は評価記録にだけ残す）。診断（REQ-29）は末尾の `diagnostics`（[`EvaluateDiagnostics`]）に
+//!   出し、評価記録には入れない
 
 use std::collections::BTreeSet;
 
@@ -357,7 +339,7 @@ pub const REPRODUCIBILITY_MIN_RUNS: usize = 3;
 pub const REPRODUCIBILITY_MAX_RUNS: usize = 100;
 
 impl EvaluateReproducibility {
-    /// 構造的に整合しているか（[`EvaluateCompletedReport::completed`] の検査用。PR #516 指摘）。
+    /// 構造的に整合しているか（[`EvaluateCompletedReport::completed`] の検査用）。
     ///
     /// - run 数が [`REPRODUCIBILITY_MIN_RUNS`]`..=`[`REPRODUCIBILITY_MAX_RUNS`]
     /// - seed が狭義の昇順（重複なし）

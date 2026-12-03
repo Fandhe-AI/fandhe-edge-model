@@ -1,31 +1,20 @@
 //! 終了コード契約（REQ-21・TASK-21.1）。
 //!
-//! CLI の 7 工程（`register → inspect → train → evaluate → select → package
-//! → infer`）・推論経路すべてが共有する、固定 7 種の終了コードを表す型と、
-//! 機械可読な `code` / `message` の JSON エラー型を提供する
-//! （`.claude/rules/coding-rust.md`「エラーは 7 種の終了コードと機械可読な
-//! `code` / `message` の JSON に揃える」）。
+//! CLI の 7 工程（`register → inspect → train → evaluate → select → package → infer`）・推論経路が
+//! 共有する、固定 7 種の終了コードの型と、機械可読な `code` / `message` の JSON エラー型を提供する
+//! （`.claude/rules/coding-rust.md`「エラーは 7 種の終了コードと機械可読な `code` / `message` の JSON に揃える」）。
+//! 壊れた値を表現できないよう、定数ではなく `enum` で表す（同ルール）。出典は PoC-16 の
+//! `docs/spec/03-poc/core-cli-vertical-slice/core/src/exitcode.rs`。
 //!
-//! 出典は PoC-16 の `core/src/exitcode.rs`
-//! （`docs/spec/03-poc/core-cli-vertical-slice/core/src/exitcode.rs`）だが、
-//! PoC-16 は `i32` 定数 + `name()` に `_ => "unknown"` を許す実装であり、
-//! 「判定結果・終了コード・状態は enum で表し、壊れた値を表現できない型に
-//! する」（`.claude/rules/coding-rust.md`）に反するため、そのまま移植せず
-//! `enum` として作り直している。
+//! # スコープ
 //!
-//! # 本モジュールのスコープ
-//!
-//! ここで定義するのは終了コードの型と最小の JSON エラー型のみ。CLI の各工
-//! 程が `ok` 時に実際に出す判定結果 JSON（選択肢 ID・スコア等）の型は
-//! `judgment` モジュール（TASK-21.1-2）が持つ。CLI バイナリへの実配線は
-//! TASK-33.1・TASK-33.2 の対象で、いずれも本モジュールには含めない。PoC-16 の
-//! `fail()` が出していた `step` / `status` / `exit_code_name` / `error` と
-//! いった CLI 工程ごとの出力契約もここでは踏襲しない。
+//! 終了コードの型と最小の JSON エラー型のみ。`ok` 時の判定結果 JSON（選択肢 ID・スコア等）の型は
+//! `judgment` モジュール（TASK-21.1-2）が持ち、CLI バイナリへの実配線は TASK-33.1・TASK-33.2 の対象。
 //!
 //! # セキュリティ上の注意
 //!
-//! [`ErrorReport::message`] は英語の人が読むための文字列で、資格情報・学習
-//! / 評価データ本文などの生データを含めない（`.claude/rules/security.md`）。
+//! [`ErrorReport::message`] は英語の人が読むための文字列で、資格情報・学習 / 評価データ本文などの
+//! 生データを含めない（`.claude/rules/security.md`）。
 
 use std::fmt;
 

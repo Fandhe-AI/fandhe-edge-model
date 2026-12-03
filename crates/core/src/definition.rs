@@ -1,77 +1,23 @@
-//! 定義ファイル（選択肢〔ラベル〕一覧・判定型・入出力構造）のスキーマとパーサ（REQ-15）。
+//! 定義ファイル（選択肢〔ラベル〕一覧・判定型・入出力構造）のスキーマとパーサ（REQ-15）。フィールド構成は PoC-19
+//! （`03-poc/model-lifecycle/definitions/catalog_*.json`）に合わせる（PoC-16 の `data`・`selection` は TASK-16.x 以降の関心事）。
 //!
-//! # 対応 TASK
-//! - TASK-15.3-1（本ファイル）: 型定義と正常系パーサ。加えて PR #187 のセキュリティ
-//!   レビュー（P0/P1）指摘に基づき、ガード層としての完全性検証（`schema` の照合・
-//!   選択肢の整合性検証）とサイズ上限の TOCTOU 対策を先行実装する
-//!   （security.md「ガード層」）。`version` フィールドはカタログ形式のドキュメント
-//!   バージョン（`name` と並ぶ台帳上のメタ情報）であり、形式・版の識別は既に
-//!   `schema`/`SCHEMA_ID`（例: `.../v1` の版数を含む）が担うため、`version` を
-//!   第二のスキーマ固定値として拒否条件には使わない（PR #187 レビュー指摘）。
-//!   さらに同 PR の追加レビュー指摘に基づき、`Definition` を `Deserialize` させず
-//!   `parse` 限定の未検証中間型（`RawDefinition`）を経由させることでガード層の
-//!   迂回を防ぐ。`load` の通常ファイル判定・サイズ上限・FIFO 等の特殊ファイルに
-//!   対する無期限停止の回避（`NotRegularFile`。Linux・macOS では `O_NONBLOCK` で
-//!   開く）は [`crate::fs`] モジュールへ集約済み（issue #214 codex/review 指摘:
-//!   評価器〔`crates/eval`〕が同じ防御を個別複製していた状態を解消し、両者が
-//!   [`crate::fs::read_bounded`] を共有する）
-//! - TASK-15.3-2（本ファイル + `diagnose` サブモジュール）: `RawDefinition` への
-//!   型付きデシリアライズが `serde_json::Error::classify()` で `Data`（構文
-//!   エラーではない）に分類される失敗を、`diagnose` モジュールで
-//!   `serde_json::Value` として再走査し、必須項目欠落・型不整合・未知キー・
-//!   enum 外の値を型付きの `DefinitionError` バリアントで返す。`name` の
-//!   空文字列は `EmptyName` として拒否する
-//! - TASK-15.4（本ファイル + `diagnose` サブモジュール）: `options` キーが
-//!   同梱されていない定義入力を、既定のラベル集合へ補完せず
-//!   `DefinitionError::MissingLabels`（`reason_code() == "missing_labels"`）
-//!   で拒否する（REQ-15 異常系。根拠は PoC-9 追補 v1.1 A-6）
-//! - TASK-15.5（本ファイル + `canonical` モジュール）: 定義の同一性
-//!   （`DefinitionIdentity`。選択肢 ID の集合＋`judgment_type`）と、定義全体の
-//!   正準化ハッシュ（`DefinitionHash`）を提供する。正準化の規則・sha256 計算は
-//!   `canonical` モジュールに集約し（REQ-15「正準化の規則を1箇所に集約する」）、
-//!   本ファイルには薄いアクセサ（[`Definition::identity`]・
-//!   [`Definition::canonical_json`]・[`Definition::canonical_hash`]）のみを置く。
-//!   作り直し要否の判定そのもの（TASK-20.1〜20.3）は本 TASK の対象外
+//! - TASK-15.3-1: 型定義と正常系パーサ。ガード層の完全性検証（`schema` 照合・選択肢の整合性）とサイズ上限の TOCTOU 対策。
+//!   `Definition` は `Deserialize` を実装せず、未検証中間型 `RawDefinition` を `parse` 経由でのみ使いガード層の迂回を防ぐ
+//!   （security.md「ガード層」）。`version` は台帳上のメタ情報で、版の識別は `schema`/`SCHEMA_ID` が担うため拒否条件に使わない
+//! - TASK-15.3-2（`diagnose`）: 必須項目欠落・型不整合・未知キー・enum 外の値・空の `name`（`EmptyName`）を型付きの `DefinitionError` で返す
+//! - TASK-15.4（`diagnose`）: `options` 無しは補完せず `MissingLabels`（`reason_code() == "missing_labels"`）で拒否（REQ-15 異常系。PoC-9 追補 v1.1 A-6）
+//! - TASK-15.5（`canonical`）: 同一性（`DefinitionIdentity`）と正準化ハッシュ（`DefinitionHash`）。本ファイルは薄いアクセサ
+//!   （[`Definition::identity`]・[`Definition::canonical_json`]・[`Definition::canonical_hash`]）のみ。作り直し判定（TASK-20.1〜20.3）は対象外
 //!
-//! # 出典
-//! フィールド構成は PoC-19（`03-poc/model-lifecycle/definitions/catalog_*.json`）の
-//! カタログ形式に合わせる（TASK-15.5 での再利用のため）。PoC-16 の
-//! `core-cli-vertical-slice/core/src/definition.rs` は選択口（学習・選定）の
-//! 入口契約であり `data`・`selection`・`acceptance` を含むが、`data`・`selection` は
-//! データ契約・学習ワーカー層（TASK-16.x 以降）の関心事のためここには持ち込まない
-//! （`acceptance` は下記のとおり `min_accuracy_bp` だけを取り込む）。
-//!
-//! # 合否基準（#328・REQ-15・REQ-24・REQ-33）
-//! `acceptance` のうち `min_accuracy_bp`（正解率の下限。1 万分率の整数）だけを
-//! 省略可能な欄として取り込む。`package` の合否判定（judgment）が参照する基準で、
-//! 欄が無い定義は従来どおり「基準未定義」であり、正準化ハッシュも変わらない
-//! （`Definition.acceptance` は `None` のとき直列化しない）。
-//!
-//! # 上限（#338・REQ-30・REQ-31・REQ-21）
-//! - `limits`（`max_infer_p95_us`・`max_package_bytes`。いずれも省略可能）は
-//!   `package` が推論待ち時間 p95 と容量を照合する上限で、`acceptance`（合否。
-//!   exit 10/12）とは別の欄である。超過は exit 20 で、合否と区別する
-//! - `None` のときは直列化しないので、`limits` の無い定義の正準化ハッシュは変わらない
-//! - 値は定義の正準化ハッシュに含まれるため、`evaluate` の後に変えると `package` が
-//!   評価記録の照合で止まる（意図した挙動。REQ-27）
-//!
-//! # 下限基準比較の事前登録（#339・REQ-25・REQ-27）
-//! - `baseline_comparison`（`assumed_p_b_bp`・`assumed_p_c_bp`・`power_bp`。3 つとも必須の
-//!   1 万分率の整数）は、`evaluate` が下限基準（majority）との McNemar 比較で必要件数を
-//!   事前に計算するための仮定である。省略時は比較しない
-//! - 有意水準 α は 0.05 に固定し（評価器の `SIGNIFICANCE_ALPHA`）、欄には持たせない
-//! - `None` のときは直列化しないので、欄の無い定義の正準化ハッシュは変わらない。作り直し判定は
-//!   `NotRequired` である
-//! - 値は正準化ハッシュに含まれるため、評価データを見た後に仮定を変えると `package` が止める
-//!
-//! # ベースモデルの同一性（#628・REQ-41・REQ-40）
-//! - `base_model`（`name`・`sha256`〔ファイル名 → sha256〕・任意の `license`・`origin`）は、追加学習の
-//!   種類（`qwen2_lora`）が使うベースモデルの同一性と来歴である。場所（ディレクトリ）は機械ごとに違うため
-//!   定義には持たせず、`train --base-model-dir` で受ける
-//! - `None` のときは直列化しないので、欄の無い定義の正準化ハッシュは変わらない。ベースモデルを替えると
-//!   `definition_sha256` が変わり、評価記録・選定記録・配布パッケージの照合が別定義として扱う
-//! - 検証規則は学習ワーカー（`qwen2_model._check_expected`・`qwen2_lora._check_provenance_text`）と
-//!   データ契約層の来歴（`provenance::base_model`）に合わせる（core は data に依存しないため値を複製する）
+//! 省略可能な欄は `None` なら直列化せず、欄の無い定義の正準化ハッシュは変わらない。値は正準化ハッシュに含まれるため、
+//! `evaluate` の後に変えると `package` が評価記録の照合で止まる（意図した挙動。REQ-27）:
+//! - `acceptance.min_accuracy_bp`（正解率の下限。1 万分率。REQ-24・REQ-33）: `package` の合否判定の基準。無ければ「基準未定義」
+//! - `limits`（`max_infer_p95_us`・`max_package_bytes`。REQ-30・REQ-31・REQ-21）: p95 と容量の上限。合否（exit 10/12）とは別で、超過は exit 20
+//! - `baseline_comparison`（`assumed_p_b_bp`・`assumed_p_c_bp`・`power_bp`。3 つとも必須。REQ-25・REQ-27）: majority との McNemar 比較で
+//!   必要件数を事前計算する仮定。省略時は比較しない。α は 0.05 固定（`SIGNIFICANCE_ALPHA`）
+//! - `base_model`（`name`・`sha256`・任意の `license`・`origin`。REQ-41・REQ-40）: `qwen2_lora` が使うベースモデルの同一性と来歴。
+//!   場所は機械ごとに違うため `train --base-model-dir` で受ける。替えると `definition_sha256` が変わり、評価記録・選定記録・
+//!   配布パッケージの照合が別定義として扱う。検証規則は学習ワーカー・データ契約層（`provenance::base_model`）と同じ値を複製する
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -91,8 +37,7 @@ pub const SCHEMA_ID: &str = "fandhe-edge-model-definition/v1";
 /// スキーマ形式・版の識別は `schema`/`SCHEMA_ID` の一致検査で行い、この定数は
 /// `Definition::version`（カタログ上のドキュメントバージョン。`name` と並ぶ
 /// メタ情報であり、スキーマ固定値ではない）とは照合しない
-/// （security.md「ガード層: 完全性と版」。PR #187 レビュー指摘で `version` の
-/// 拒否条件化を撤回）。
+/// （security.md「ガード層: 完全性と版」）。
 #[allow(dead_code)]
 pub const DEFINITION_SCHEMA_VERSION: u32 = 1;
 
@@ -455,7 +400,7 @@ pub struct IoSchema {
 /// `schema` の不一致・空や重複した `options` を持つ値を `Definition { .. }`
 /// で直接構築でき、`parse`/`load` が行うガード層の検証（`schema` 照合・
 /// 選択肢の整合性・サイズ上限）を丸ごと迂回できてしまう（security.md
-/// 「ガード層の迂回」。PR #187 レビュー指摘）。検証済みの値を作る経路は
+/// 「ガード層の迂回」）。検証済みの値を作る経路は
 /// `parse`（`load` も内部で `parse` を呼ぶ）に限定し、値の参照は下記の
 /// 読み取り専用アクセサ経由に限る（フィールドへの代入による事後改変も防ぐ）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -492,7 +437,7 @@ pub struct Definition {
 /// `serde_json::from_str::<Definition>(text)` のように `Definition::parse` を
 /// 経由しない直接デシリアライズが可能になり、`parse` が担うガード層の検証
 /// （サイズ上限・`schema` 照合・選択肢の整合性）を丸ごと迂回できてしまう
-/// （security.md「ガード層の迂回」。PR #187 レビュー指摘）。
+/// （security.md「ガード層の迂回」）。
 /// この中間型は `parse` の内部でのみ使い、検証を経ないまま外部へ返さない。
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -703,13 +648,10 @@ impl std::fmt::Display for JsonType {
 
 /// 定義ファイルの読み込み・パース時のエラー。
 ///
-/// 本 TASK（TASK-15.3-1）は正常系のみを対象とするが、PR #187 のセキュリティ
-/// レビュー（P0/P1）指摘に基づき、ガード層としての完全性検証
-/// （`UnsupportedSchema`・選択肢の整合性）とサイズ上限（`TooLarge`。
-/// `Definition::parse` からも到達する。同レビュー指摘）を先行実装する。
-/// これ以外の必須項目欠落等の詳細な検証バリアントは TASK-15.3-2 が追加し、
-/// `missing_labels` 相当の判定（`MissingLabels`）は TASK-15.4 が追加した
-/// （`#[non_exhaustive]`）。
+/// ガード層としての完全性検証（`UnsupportedSchema`・選択肢の整合性）とサイズ上限
+/// （`TooLarge`。`Definition::parse` からも到達する）を持つ（TASK-15.3-1）。
+/// 必須項目欠落等の詳細な検証バリアントは TASK-15.3-2、`missing_labels` 相当の判定
+/// （`MissingLabels`）は TASK-15.4 が受け持つ（`#[non_exhaustive]`）。
 #[non_exhaustive]
 pub enum DefinitionError {
     Read {
@@ -719,8 +661,7 @@ pub enum DefinitionError {
     /// サイズ上限超過（REQ-39）。`Definition::load` 経由ではファイルパスを
     /// 持つが、`Definition::parse` に文字列を直接渡す呼び出し（パスを
     /// 持たない公開 API 経由）でも同じ上限を適用するため `path` は `None` を
-    /// 取りうる（PR #187 レビュー指摘: 公開パース API にも入力サイズ上限を
-    /// 適用する）。
+    /// 取りうる。
     TooLarge {
         path: Option<PathBuf>,
         size: u64,
@@ -743,7 +684,7 @@ pub enum DefinitionError {
     DuplicateOptionId { id: String },
     /// パス先が通常ファイルではない（FIFO・ソケット・キャラクタデバイス等）。
     /// これらを許すと `File::open`/`read_to_end` が書き手を待って無期限に
-    /// 停止しうる（security.md「ガード層: 資源の上限」。PR #187 レビュー指摘）。
+    /// 停止しうる（security.md「ガード層: 資源の上限」）。
     NotRegularFile { path: PathBuf },
     /// 必須フィールドが欠落している（TASK-15.3-2）。`options` キー自体の
     /// 欠落は TASK-15.4 で `MissingLabels` へ切り出したため、ここには含まれ
@@ -769,7 +710,7 @@ pub enum DefinitionError {
     /// `name`（利用者が任意に指定できるキー名）は秘密情報やデータ本文を
     /// 含みうるため `Display` にも `Debug`（`{:?}` によるログ出力を含む）
     /// にも一切出さず、親フィールドのパスと `reason_code()`（`unknown_field`）
-    /// のみで表す（security.md「秘密情報の混入防止」。PR #197 レビュー指摘。
+    /// のみで表す（security.md「秘密情報の混入防止」。
     /// `DefinitionError` は `#[derive(Debug)]` を使わず本ファイル末尾で
     /// `Debug` を手書き実装し、`name` を redacted 表示に固定している）。
     /// `name` はプログラム的な照合（テスト・診断）のためにのみ保持する。
@@ -853,7 +794,7 @@ impl std::fmt::Display for DefinitionError {
 /// `Debug`（`{:?}`）を手書きする。`#[derive(Debug)]` は `UnknownField.name`
 /// （利用者が任意に指定できる未知キー名。秘密情報やデータ本文を含みうる）を
 /// そのまま出力してしまい、`Display` 側でキー名を伏せていてもログ等で
-/// 露出しうる（security.md「秘密情報の混入防止」。PR #197 レビュー指摘）。
+/// 露出しうる（security.md「秘密情報の混入防止」）。
 /// 他のバリアントは `derive(Debug)` と同等の出力形式にし、`UnknownField` の
 /// `name` だけ固定の redacted 表示に置き換える。
 impl std::fmt::Debug for DefinitionError {
@@ -940,7 +881,7 @@ impl std::error::Error for DefinitionError {
 
 impl DefinitionError {
     /// CLI／MCP の JSON 出力（`ErrorReport.message`）へそのまま載せてよい、
-    /// バリアントごとの固定の公開メッセージ（PR #217 レビュー指摘・P0）。
+    /// バリアントごとの固定の公開メッセージ。
     ///
     /// [`std::fmt::Display`] 実装はパス（`Read`・`TooLarge`・`NotRegularFile`）
     /// や利用者指定値（`UnsupportedSchema.schema`・`DuplicateOptionId.id`）を
@@ -1063,8 +1004,7 @@ impl Definition {
     /// あり、`Definition::load` が担うファイル経由のサイズ検証（REQ-39）を
     /// 経由しない呼び出し（文字列を直接渡す呼び出し）もありうるため、
     /// `serde_json::from_str` へ渡す前に入力バイト数を `MAX_DEFINITION_FILE_BYTES`
-    /// と照合する（PR #187 レビュー指摘: 公開パース API にも入力サイズ上限を
-    /// 適用する。無制限のメモリ消費を防ぐ）。
+    /// と照合する（無制限のメモリ消費を防ぐ）。
     /// 必須項目欠落等のこれ以外の詳細検証は TASK-15.3-2 で追加する。
     pub fn parse(text: &str) -> Result<Self, DefinitionError> {
         let size = text.len() as u64;
@@ -1104,7 +1044,7 @@ impl Definition {
         // 定義をそのまま正常な `Definition` として後続処理へ渡さない。`version`
         // フィールドはカタログ上のドキュメントバージョン（`name` と並ぶメタ情報）
         // であり、形式・版の識別を担う第二のスキーマ固定値としては扱わない
-        // （PR #187 レビュー指摘。有効な定義の後続版を誤って拒否しないため）。
+        // （有効な定義の後続版を誤って拒否しないため）。
         if raw.schema != SCHEMA_ID {
             return Err(DefinitionError::UnsupportedSchema { schema: raw.schema });
         }
@@ -1262,10 +1202,8 @@ impl Definition {
     /// 通常ファイル判定・TOCTOU 対策（`std::fs::metadata` でのサイズ確認後に
     /// ファイルが拡大・差し替えられても無制限に読み込まない）・FIFO 等での
     /// 無期限停止の回避（Linux・macOS では `O_NONBLOCK` で開く）は
-    /// [`crate::fs::read_bounded`] へ集約済み。以前はこの防御を本モジュールと
-    /// 評価器（`fandhe-edge-eval` の `invariance` モジュール）が個別に複製して
-    /// おり、一方だけを直すと他方が古いままになりうる状態だった
-    /// （issue #214 codex/review 指摘）。
+    /// [`crate::fs::read_bounded`] を共有する（評価器〔`fandhe-edge-eval` の
+    /// `invariance` モジュール〕と同じ防御を 1 箇所に保つ）。
     ///
     /// 経路の閉じ込め（`../` 等の拒否）は操作アダプターのガード層（TASK-39.x）の
     /// 責務であり、ここでは行わない。
@@ -1466,7 +1404,7 @@ mod tests {
         ));
     }
 
-    /// PR #187 レビュー指摘: `version` はカタログ上のドキュメントバージョン
+    /// REQ-15: `version` はカタログ上のドキュメントバージョン
     /// （`name` と並ぶメタ情報）であり、`schema`/`SCHEMA_ID` とは独立した
     /// 第二のスキーマ固定値として扱わない。`schema` が一致する限り、
     /// `DEFINITION_SCHEMA_VERSION`（1）と異なる `version`（将来のドキュメント
@@ -1541,10 +1479,10 @@ mod tests {
         ));
     }
 
-    /// PR #187 レビュー指摘（P0）: 公開パース API `Definition::parse` は
+    /// REQ-39: 公開パース API `Definition::parse` は
     /// `Definition::load` のファイル経由サイズ検証を経由しない呼び出し
     /// （文字列を直接渡す呼び出し）でも、`serde_json::from_str` へ渡す前に
-    /// `MAX_DEFINITION_FILE_BYTES` 超の入力を拒否することを確認する（REQ-39）。
+    /// `MAX_DEFINITION_FILE_BYTES` 超の入力を拒否することを確認する。
     /// `path` を持たない呼び出しのため `TooLarge.path` は `None` になる。
     #[test]
     fn req39_parse_rejects_oversized_input_without_path() {
@@ -2011,8 +1949,7 @@ mod tests {
         assert!(!err.to_string().contains("12345"));
     }
 
-    /// PR #197 レビュー指摘（P0）: 未知キーの「名前」自体も利用者が任意に
-    /// 指定できる入力であり、秘密情報やデータ本文が入りうるため、
+    /// 未知キーの「名前」自体も利用者が任意に指定できる入力であり、秘密情報やデータ本文が入りうるため、
     /// `Display` に一切出さない（security.md「秘密情報の混入防止」）。
     #[test]
     fn req15_display_does_not_leak_unknown_field_name() {
@@ -2024,8 +1961,7 @@ mod tests {
         assert_eq!(err.reason_code(), "unknown_field");
     }
 
-    /// PR #197 レビュー指摘（P0・codex/review 再指摘）: `Display` だけでなく
-    /// `{:?}`（`Debug`）でも未知キー名を出さないことを確認する。
+    /// `Display` だけでなく `{:?}`（`Debug`）でも未知キー名を出さないことを確認する。
     /// `DefinitionError` は `#[derive(Debug)]` を使わず手書きの `Debug` 実装
     /// （本ファイルの `impl std::fmt::Debug for DefinitionError`）を持つため、
     /// ログ等が誤って `{:?}` でエラーを出力してもキー名は露出しない。

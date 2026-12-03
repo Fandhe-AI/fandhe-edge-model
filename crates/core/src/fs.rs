@@ -1,44 +1,23 @@
 //! サイズ上限付きの安全な通常ファイル読み込み（REQ-39）。
 //!
-//! [`definition::Definition::load`](crate::definition::Definition::load)
-//! （定義ファイル。REQ-15）と評価器のモデルパッケージ読み込み
-//! （REQ-27・`crates/eval` の `invariance` モジュール）は、どちらも
-//! 「通常ファイルであることの確認・サイズ上限付きの読み込み・FIFO 等での
-//! 無期限停止の回避」という同じ防御を必要とする。以前はこの防御を
-//! `definition` モジュールと `fandhe-edge-eval` の両方に個別実装しており、
-//! 一方だけを直しても他方が古いままになりうる複製状態だった
-//! （issue #214 codex/review 指摘）。本モジュールへ集約し、両者が同じ関数を
-//! 呼ぶことで防御を 1 箇所に保つ。
-//!
-//! # 提供する API
+//! [`definition::Definition::load`](crate::definition::Definition::load)（定義ファイル。REQ-15）と
+//! 評価器のモデルパッケージ読み込み（REQ-27・`crates/eval` の `invariance` モジュール）が共有する防御を 1 箇所に集約する。
 //!
 //! - [`open_regular_file_for_read`][]: 通常ファイルであることを検証しつつ開く
 //! - [`read_bounded`][]: `limit` バイトまでの上限付きでファイル全体を読み込む
-//!   （[`definition::Definition::load`](crate::definition::Definition::load) が使う）
-//! - [`sha256_file_bounded`][]: `limit` バイトまでの上限付きでファイルの sha256 を
-//!   ストリームで計算する（読み込んだバイト列全体を保持しない。評価器の
-//!   モデルパッケージ評価前後比較〔REQ-27〕が使う想定。構成要素 1 件あたりの
-//!   バイト列を保持し続けないことで、構成要素数に比例したメモリ消費を避ける）
+//! - [`sha256_file_bounded`][]: `limit` バイトまでの上限付きでファイルの sha256 をストリームで計算する
+//!   （全体を保持しないので、構成要素数に比例したメモリ消費を避けられる。評価前後比較〔REQ-27〕が使う想定）
 //!
-//! # 防御の内容（呼び出し元で共通）
+//! 防御の内容:
+//! - 通常ファイル判定: 開く前に `std::fs::metadata` で種別を確認し、通常ファイル以外（FIFO・ソケット・
+//!   キャラクタデバイス・ディレクトリ等）は [`FsError::NotRegularFile`] で拒否する
+//! - Linux・macOS では `O_NONBLOCK` 付きで開き、確認から open までの間（TOCTOU）に FIFO へ差し替えられても
+//!   無期限に停止しない。開いた後に同一ハンドルで再確認する（他 OS は事前チェックのみ。Windows は M10 時点で対象外。
+//!   coding-rust.md「クロスプラットフォーム」）
+//! - サイズ上限: metadata のサイズと実際に読んだバイト数の両方を `limit` と照合し、読み込み量を上限近傍で頭打ちにする
+//!   （`take(limit + 1)` で超過を検出。ストリームハッシュは固定長バッファで累計を照合する）
 //!
-//! - 通常ファイル判定: 開く前に `std::fs::metadata` で種別を確認し、通常
-//!   ファイル以外（FIFO・ソケット・キャラクタデバイス・ディレクトリ等）は
-//!   [`FsError::NotRegularFile`] として拒否する
-//! - Linux・macOS では `O_NONBLOCK` 付きで開くことで、上の確認から実際に
-//!   開くまでの間（TOCTOU）にパスが FIFO へ差し替えられても無期限に
-//!   停止しない。開いた後に同一ハンドルで再度種別を確認し、通常ファイル
-//!   以外を同じエラーで拒否する（両 OS 以外〔Windows 等〕では `O_NONBLOCK`
-//!   相当を持たないが、開く前の事前チェックはどの OS でも効く。Windows は
-//!   M10 時点で対象外。coding-rust.md「クロスプラットフォーム」）
-//! - サイズ上限: `std::fs::metadata` で報告されたサイズと、実際に読み込んだ
-//!   バイト数の両方を `limit` と照合する。メタデータ取得後にファイルが
-//!   拡大・差し替えられても、読み込み量自体を上限近傍で頭打ちにする
-//!   （`take(limit + 1)` で `limit` 超過を検出する。ストリームハッシュでは
-//!   固定長バッファで読み進めながら累計を照合する）
-//!
-//! 経路の閉じ込め（`../` 等の拒否）・形式の許可リストは、本モジュールの
-//! 対象外で呼び出し側のガード層（REQ-39・パス未確定）の責務とする。
+//! 経路の閉じ込め（`../` 等の拒否）・形式の許可リストは対象外で、呼び出し側のガード層（REQ-39）の責務。
 
 use crate::hash::Sha256Digest;
 use std::fmt;
@@ -194,8 +173,7 @@ pub fn open_regular_file_for_read(path: &Path) -> Result<File, FsError> {
 /// バイト数の両方を `limit` と照合する。
 ///
 /// [`definition::Definition::load`](crate::definition::Definition::load)・
-/// `fandhe_edge_eval::invariance` の両方がこの関数を使う
-/// （issue #214 codex/review 指摘: 防御ロジックの複製を解消する）。
+/// `fandhe_edge_eval::invariance` の両方がこの関数を使う（防御ロジックを複製しない）。
 pub fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, FsError> {
     let (file, metadata) = open_regular_file_with_metadata(path)?;
     read_bounded_from_file(file, &metadata, path, limit)
@@ -264,8 +242,7 @@ fn read_bounded_from_file(
 /// 保持するのは最終的な [`Sha256Digest`]（32 バイト）だけにする。評価器が
 /// モデルパッケージの評価前後比較（REQ-27）で構成要素ごとに呼ぶと、
 /// 評価前・評価後のスナップショットを同時に保持しても、構成要素の生
-/// バイト列（最大で構成要素数 × `limit`）を二重に持たずに済む
-/// （issue #214 codex/review 指摘）。
+/// バイト列（最大で構成要素数 × `limit`）を二重に持たずに済む。
 ///
 /// サイズ上限は、報告されたファイルサイズ（開いた直後のメタデータ）と、
 /// 実際に読み進めた累計バイト数の両方で判定する。報告サイズが上限内でも、
@@ -527,8 +504,7 @@ mod tests {
     fn req27_sha256_file_bounded_matches_of_bytes_known_vector() {
         // ストリームで計算したハッシュが `Sha256Digest::of_bytes` と一致する
         // ことを、独立に検証可能な具体値（NIST 標準の sha256 "abc"）で確かめる
-        // （issue #214 codex/review 指摘: ストリーム計算経路自体の正しさを
-        // 既存のメモリ上バイト列ハッシュと同じ既知ベクタで確認する）。
+        // （ストリーム計算経路自体の正しさを、メモリ上バイト列ハッシュと同じ既知ベクタで確認する）。
         let guard = write_unique_temp_file("stream-hash-abc", b"abc");
         let digest = sha256_file_bounded(&guard.0, 1_024).expect("上限内は成功するはず");
         assert_eq!(

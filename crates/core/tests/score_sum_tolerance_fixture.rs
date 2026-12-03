@@ -1,14 +1,12 @@
-//! PR #202 レビュー指摘（P1）: `crates/core/src/judgment.rs` の
-//! `SCORE_SUM_TOLERANCE` と `crates/data/src/eval_input.rs` の同名定数が
-//! 値を重複定義しており、片方だけが変更されると乖離しうる、という指摘への
-//! 対応。`fandhe-edge-data` は `fandhe-edge-core` に依存しない設計
-//! （`crates/data/src/lib.rs`「層の境界」参照）のため、値を 1 箇所の
+//! `crates/core/src/judgment.rs` の `SCORE_SUM_TOLERANCE` と `crates/data/src/eval_input.rs` の
+//! 同名定数は値を重複定義しており、片方だけが変更されると乖離しうる。`fandhe-edge-data` は
+//! `fandhe-edge-core` に依存しない設計（`crates/data/src/lib.rs`「層の境界」参照）のため、値を 1 箇所の
 //! 定数へ集約する代わりに共有 fixture
 //! `fixtures/score_tolerance/score_sum_tolerance.json` を単一真実源とし、
 //! 本ファイルと `fandhe-edge-data` 側の同名テスト
 //! （`crates/data/tests/score_sum_tolerance_fixture.rs`）の双方が同じ
 //! fixture を読み込んで自身の定数と照合する（`fixtures/exitcode/exit_codes.json`
-//! による終了コードの Rust／学習ワーカー間照合〔#179〕と同じパターン）。
+//! による終了コードの Rust／学習ワーカー間照合と同じパターン）。
 //!
 //! 本テストは共通コア（core）の範囲に閉じており、他層（data・CLI 等）の
 //! コードには依存しない。`docs/spec` も参照しない（本リポの CI は
@@ -57,7 +55,7 @@ fn load_fixture() -> Fixture {
         .unwrap_or_else(|e| panic!("failed to parse score tolerance fixture {path:?}: {e}"))
 }
 
-/// PR #202 レビュー指摘・P1: `fandhe_edge_core::judgment::SCORE_SUM_TOLERANCE`
+/// `fandhe_edge_core::judgment::SCORE_SUM_TOLERANCE`
 /// が共有 fixture の値と厳密に一致すること（`crates/data` 側の同名定数との
 /// 乖離を、値そのものの直接比較ではなく共有 fixture 経由で検出する）。
 #[test]

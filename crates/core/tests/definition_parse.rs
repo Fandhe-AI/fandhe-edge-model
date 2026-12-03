@@ -76,7 +76,7 @@ fn req39_load_rejects_file_larger_than_size_limit() {
 
 /// FIFO（名前付きパイプ）を指すパスを `Definition::load` に渡すと、書き手が
 /// 現れなくても即座に拒否されること（無期限に停止しない）を確認する
-/// （REQ-39・security.md「ガード層: 資源の上限」。PR #187 レビュー指摘）。
+/// （REQ-39・security.md「ガード層: 資源の上限」）。
 /// テストが実際に無期限停止した場合は harness のタイムアウトで検出される。
 /// `O_NONBLOCK` で開くのは Linux・macOS だけ（`Definition::open_for_read`）で、
 /// 他の Unix では書き手のいない FIFO を開く時点で停止するため、対象 OS を揃える。

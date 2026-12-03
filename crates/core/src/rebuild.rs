@@ -1,123 +1,22 @@
-//! 新旧の定義ファイル（[`crate::definition::Definition`]）を比較し、
-//! モデルの作り直しが「必要／不要／変更なし」のどれかを判定する（REQ-20）。
+//! 新旧の定義ファイル（[`crate::definition::Definition`]）を比較し、モデルの作り直しが「必要／不要／変更なし」の
+//! どれかを判定する（REQ-20。TASK-20.1-1・20.1-2・20.2・20.3）。学習ワーカー層（`crates/train`・`trainer/`。REQ-18〜20）が
+//! 定義ファイルの更新を検知した際に使う想定。spec の 6 層表（`05-tasks.md`）では学習ワーカーの行だが、定義ファイルと
+//! 正準化ハッシュ（REQ-15・TASK-15.5）を直接扱うため共通コアに置く。JSON 入出力契約への接続は CLI 側 TASK-33.x の対象。
 //!
-//! # 呼び出し文脈
-//!
-//! 学習ワーカー層（`crates/train`・`trainer/`。REQ-18〜20）が、定義ファイル
-//! の更新を検知した際にモデルの作り直し要否を判断するために使う想定。
-//! 本モジュールは共通コア（`fandhe-edge-core`）に置くため、`Definition`・
-//! [`crate::canonical::DefinitionIdentity`]・[`crate::canonical::DefinitionHash`]
-//! の内部表現に直接アクセスできる（学習ワーカー層は本 crate を経由してのみ
-//! これらの型を扱う。層の境界は破らない）。
-//!
-//! spec の 6 層表（`05-tasks.md`）では TASK-20.x は学習ワーカーの行にあるが、
-//! 本モジュールは定義ファイルと正準化ハッシュ（REQ-15・TASK-15.5）を直接
-//! 扱うため、issue #89 の判断に従い共通コア（`crates/core/`）に置く。
-//!
-//! # 出典・移植方針
-//!
-//! PoC-19（`03-poc/model-lifecycle/scripts/catalog.py` の `need_rebuild`）の
-//! 判定規則を移植する（`docs/spec` は参照せず、規則のみを本ファイルへ書き出す。
-//! spec-reference の「ビルド独立方針」）。規則は次の 3 つ:
-//!
+//! 判定規則は PoC-19（`03-poc/model-lifecycle/scripts/catalog.py` の `need_rebuild`）から移植する（`docs/spec` は参照せず規則のみ書く）:
 //! 1. 選択肢 ID の集合が変わったら「必要」（追加・削除・統合）
 //! 2. `judgment_type` が変わったら「必要」
 //! 3. それ以外（表示名・説明だけの差、または差なし）は「不要／変更なし」
 //!
-//! # TASK-20.1-2（issue #91）で追加した内容
-//!
-//! #90（TASK-20.1-1）が残した「PoC-19 の 5 パターンの網羅的な具体値テスト」
-//! 「統合を独立の理由として区別するかの判断」の 2 点を本 issue で解決する。
-//!
-//! ## 2.1 統合は独立の理由にしない（`OptionIdsChanged` のまま）
-//!
-//! 本番の定義ファイルスキーマ（`fandhe-edge-model-definition/v1`。
-//! [`crate::definition::RawDefinition`] は `deny_unknown_fields`）には
-//! PoC-19 の `merges` 欄が無い。`merges` の追加は定義ファイルスキーマの変更
-//! （ユーザー承認事項）にあたるため行わない。ID 集合（削除 2・追加 1 等）
-//! から統合を推定するのも不確実（「削除＋無関係な追加」と区別できない）。
-//! よって統合パターン（fixture: `v3_8merge.json`）は
-//! `OptionIdsChanged { added, removed }` の `added`・`removed` が両方
-//! 非空の形で現れることをテストで固定する。`RebuildReason` は
-//! `#[non_exhaustive]` のため、将来スキーマに `merges` 相当の情報が入った
-//! 時点で独立の理由を追加できる。
-//!
-//! ## 2.2 判定型変更（P5）の扱い
-//!
-//! 本番の [`crate::definition::JudgmentType`] は `SingleSelect` の 1
-//! バリアントのみで、`Definition::parse`/`load` は `"multi_select"` を
-//! `DefinitionError::UnsupportedValue { field: FieldPath::JudgmentType }`
-//! で拒否する（`definition.rs` の既存テストで固定済み）。本番バリアントへ
-//! `multi_select` 等を追加することは判定型スキーマの変更（NR-2 は REQ-15
-//! 対象外）であり、ユーザー承認事項として本 issue では行わない。
-//!
-//! 代わりに `JudgmentType` の `#[cfg(test)]` 限定バリアント
-//! `TestOnlyAlternate` を経路確認の seam として使う（`definition.rs` の
-//! doc を参照）。`#[cfg(test)]` は本 crate のユニットテストビルドにしか
-//! 効かず、依存 crate（`crates/train`・`crates/data`・`crates/eval`・
-//! `crates/cli` 等）の非 test ビルドには現れないため、それらの網羅
-//! `match`（例: `crates/train/src/request.rs` の判定型分岐）に影響しない。
-//! したがって `Required(JudgmentTypeChanged)` の具体値テストは本ファイルの
-//! `mod tests`（unit test）に置く（`crates/core/tests/` の結合テストからは
-//! この seam は見えない）。結合テスト側では PoC-19 の P5 相当の入力
-//! （`judgment_type: "multi_select"`）が `Definition::load` の時点で拒否
-//! されることを確認し、本番の観測挙動（学習へ進まない＝PoC-19 の
-//! 「必要（案内のみ）」と整合）を示す。
-//!
-//! ## 2.3 PoC との意図的な差
-//!
-//! PoC-19 の `need_rebuild` は選択肢 ID 集合の変化を見つけた時点で早期
-//! return する（理由は常に 1 件）。本モジュールの `classify_change` は
-//! ID 集合 → 判定型の固定順で両方の理由を集める（理由が複数件になりうる）。
-//! PoC-19 の 5 パターンはいずれか一方しか変えないため、結果には影響しない。
-//!
-//! # TASK-20.2（issue #92）で追加した内容
-//!
-//! `RebuildDecision::NotRequired` に差分詳細（[`NotRequiredRebuild`]）を追加した。
-//! PoC-19（`need_rebuild`）は表示名・説明の変化を見つけた時点で「変更あり」の
-//! 選択肢 ID を返すが、変化が無ければ何も返さず「変更なし」を表す
-//! （本モジュールの `NotRequired` 1 本と等価）。本実装は PoC と異なり、
-//! 表示名・説明どちらの変化かを型で区別した 2 つの ID 集合として返す
-//! （出典: `fixtures/rebuild/poc19/PROVENANCE.md`）。
-//!
-//! 保持するのは選択肢 ID のみで、旧・新の表示名・説明の文字列は持たない
-//! （データ本文をログ等へ持ち出さない方針。security.md「秘密情報の混入防止」）。
-//! `name`・`version`・選択肢の宣言順のみが原因で `NotRequired` になる場合は
-//! 両集合が空になる（`classify_display_only_change` の doc を参照）。
-//!
-//! ## 破壊的変更（BREAKING CHANGE）
-//!
-//! `RebuildDecision::NotRequired` は TASK-20.1-1（#237）時点では単位
-//! バリアント（`NotRequired,`）だったが、本 TASK-20.2 で
-//! `NotRequired(NotRequiredRebuild)` へ変更した。`RebuildDecision` に
-//! `#[non_exhaustive]` は付けていない（3 バリアントで固定する設計意図。
-//! 本ファイル冒頭のドキュメンテーションコメントを参照）ため、この型を
-//! 網羅的にパターンマッチしていた既存呼び出し元は本変更でコンパイル不能に
-//! なる。移行は `RebuildDecision::NotRequired(_)`（詳細が不要な場合）また
-//! は `RebuildDecision::NotRequired(detail)`（[`NotRequiredRebuild`] の
-//! アクセサ `display_name_changed`/`description_changed` を使う場合）へ
-//! パターンを書き換える。
-//!
-//! # 引き続き範囲外（各担当 TASK で追加する）
-//!
-//! - JSON 入出力契約（`serde::Serialize` の配線・CLI 出力）への接続
-//!   （CLI 側 TASK-33.x の対象。本 issue では Rust 型の追加に留める）
-//!
-//! 判定型変更（`JudgmentTypeChanged`）経路のテスト方針は上記 2.2 節を参照。
-//!
-//! # TASK-20.3（issue #93）で追加した内容
-//!
-//! ハッシュ完全一致時に以降の比較処理（[`DefinitionIdentity`] の算出・
-//! 選択肢の表示名／説明比較を含む）を一切実行しないことを保証する。
-//! [`decide_rebuild`] を、ハッシュ判定のみを行う private seam
-//! [`decide_rebuild_with`] と、ハッシュ不一致時にのみ呼ばれる比較本体
-//! [`compare_definitions`] へ分割した。`decide_rebuild_with` はハッシュが
-//! 一致すれば `compare` 引数を一度も呼ばずに `Unchanged` を返すため、
-//! テストからクロージャの呼び出し回数を数える・panic するクロージャを
-//! 渡すことで「比較処理を実行しない」ことを機械照合できる
-//! （`mod tests` の `req20_task20_3_*`）。`decide_rebuild_with`・
-//! `compare_definitions` はいずれも private のため、外部 crate から比較
-//! 関数を注入したり判定結果を偽造したりできない。
+//! - 統合は独立の理由にしない（`OptionIdsChanged { added, removed }` の両方が非空で現れる）。本番スキーマ
+//!   （`fandhe-edge-model-definition/v1`。[`crate::definition::RawDefinition`] は `deny_unknown_fields`）に PoC-19 の `merges` 欄が無く、
+//!   追加はスキーマ変更（ユーザー承認事項）のため
+//! - 理由は複数件になりうる（`classify_change` は ID 集合 → 判定型の固定順で集める）。判定型変更の具体値テストは `#[cfg(test)]` 限定の
+//!   `TestOnlyAlternate`（`definition.rs` の doc 参照）で `mod tests` に置く（本番の `JudgmentType` は `SingleSelect` のみ）
+//! - `NotRequired` は表示名・説明のどちらが変わったかを 2 つの ID 集合で返す（[`NotRequiredRebuild`]。出典:
+//!   `fixtures/rebuild/poc19/PROVENANCE.md`）。ID のみを持ち文字列は持たない（security.md「秘密情報の混入防止」）
+//! - ハッシュ完全一致時は比較処理を一切実行しない。ハッシュ判定だけの private seam [`decide_rebuild_with`] と不一致時だけ
+//!   呼ばれる [`compare_definitions`] に分け、テストが呼び出し回数で機械照合する（`mod tests` の `req20_task20_3_*`）
 
 use crate::canonical::{CanonicalError, DefinitionHash};
 use crate::definition::{Choice, Definition, JudgmentType};
@@ -222,7 +121,7 @@ impl NotRequiredRebuild {
 pub enum RebuildReason {
     /// 選択肢 ID 集合の変化（追加・削除）。統合は `added`・`removed` の
     /// 双方が非空の値として現れる（独立の理由にしない判断はモジュール doc
-    /// 2.1 節・TASK-20.1-2・#91 を参照）。
+    /// の「判定規則」節・TASK-20.1-2 を参照）。
     OptionIdsChanged {
         added: BTreeSet<String>,
         removed: BTreeSet<String>,
@@ -241,32 +140,22 @@ pub enum RebuildReason {
     InstructionChanged,
 }
 
-/// 新旧定義を比較し、作り直しの要否を判定する
-/// （REQ-20・TASK-20.1-1・TASK-20.3・#93）。
+/// 新旧定義を比較し、作り直しの要否を判定する（REQ-20・TASK-20.1-1・TASK-20.3）。
 ///
 /// 処理順:
-/// 1. 新旧の定義全体の正準化ハッシュ（[`Definition::canonical_hash`]）が
-///    一致すれば、比較処理（[`DefinitionIdentity`] の算出を含む）を一切
-///    実行せずに [`RebuildDecision::Unchanged`] を返す（[`decide_rebuild_with`]
-///    の seam で機械照合済み。TASK-20.3）
-/// 2. 一致しなければ、同一性（[`DefinitionIdentity`]）を比較し、選択肢 ID
-///    集合・判定型の差から理由を集める（[`compare_definitions`]）
-/// 3. 理由が 1 件以上なら [`RebuildDecision::Required`]、0 件なら
-///    [`RebuildDecision::NotRequired`] を返す
+/// 1. 新旧の定義全体の正準化ハッシュ（[`Definition::canonical_hash`]）が一致すれば、比較処理
+///    （[`DefinitionIdentity`] の算出を含む）を一切実行せず [`RebuildDecision::Unchanged`] を返す
+///    （[`decide_rebuild_with`] の seam で機械照合済み。TASK-20.3）
+/// 2. 一致しなければ同一性を比較し、選択肢 ID 集合・判定型の差から理由を集める（[`compare_definitions`]）
+/// 3. 理由が 1 件以上なら [`RebuildDecision::Required`]、0 件なら [`RebuildDecision::NotRequired`]
 ///
 /// # エラー
 ///
-/// 正準化ハッシュの計算に失敗した場合（[`crate::canonical::CanonicalError`]）
-/// はそのまま伝播する。`Definition` は検証済みの型付きフィールドのみを
-/// 持つため実質的には起こらないが、ライブラリコードとして panic させず
-/// `Result` を返す（coding-rust.md）。
+/// 正準化ハッシュの計算失敗（[`crate::canonical::CanonicalError`]）はそのまま伝播する。検証済みの型付き
+/// フィールドのみを持つため実質的には起こらないが、panic させず `Result` を返す（coding-rust.md）。
 ///
-/// # 呼び出し例
-///
-/// 学習ワーカー層（`trainer/`・`crates/train/`）が定義ファイルの更新を検知した際、
-/// 新旧の [`Definition`] を読み込んで `decide_rebuild` に渡し、3 通りの判定結果を
-/// 次のように扱う想定（TASK-20.1-1 の範囲は型と比較骨格のみで、学習ワーカー側の
-/// 実際の呼び出しは CLI `register --previous-project-dir` が行う（#487））。
+/// 呼び出し例: 学習ワーカー層が定義ファイルの更新を検知した際、新旧の [`Definition`] を `decide_rebuild` に渡し、
+/// 3 通りの判定結果を次のように扱う想定（実際の呼び出しは CLI `register --previous-project-dir`）。
 ///
 /// ```
 /// use fandhe_edge_core::definition::Definition;
@@ -318,9 +207,8 @@ pub enum RebuildReason {
 /// }
 /// ```
 ///
-/// 上記の例では選択肢が 1 件追加されているため `Required` に分岐し、
-/// `reasons()` から `RebuildReason::OptionIdsChanged { added: {"maybe"}, .. }` が
-/// 得られる。
+/// 上の例は選択肢が 1 件追加されているため `Required` に分岐し、`reasons()` から
+/// `RebuildReason::OptionIdsChanged { added: {"maybe"}, .. }` が得られる。
 pub fn decide_rebuild(
     old: &Definition,
     new: &Definition,
@@ -635,8 +523,7 @@ mod tests {
     /// P3（統合）: `v1_9.json` → `v3_8merge.json` で `tier-l__medium` +
     /// `tier-l__high` が `tier-l__midhigh` へ統合され、`added`・`removed` の
     /// 双方が非空の `OptionIdsChanged` 1 件になる（統合を独立の理由に
-    /// しない判断はモジュール doc 2.1 節を参照。REQ-20・TASK-20.1-2・
-    /// issue #91）。
+    /// しない判断はモジュール doc の「判定規則」節を参照。REQ-20・TASK-20.1-2）。
     #[test]
     fn req20_task20_1_2_poc19_p3_merged_options_require_rebuild() {
         let old = Definition::parse(POC19_V1_9).expect("固定 fixture は valid なはず");
@@ -699,7 +586,7 @@ mod tests {
     /// 変更すると、`Required` の理由が `JudgmentTypeChanged` の 1 件のみに
     /// なる。本番の `JudgmentType` は `SingleSelect` の 1 バリアントしか
     /// 持たないため、`#[cfg(test)]` 限定の `TestOnlyAlternate`（モジュール
-    /// doc 2.2 節）を経路確認の seam として使う。この seam は本 crate の
+    /// doc の「判定規則」節）を経路確認の seam として使う。この seam は本 crate の
     /// ユニットテストビルドにしか存在せず、`crates/core/tests/` の結合
     /// テストからは見えない（PoC-19 の P5 相当・本番の観測挙動〔`multi_select`
     /// の拒否〕は `crates/core/tests/rebuild_decision.rs` で確認する。
