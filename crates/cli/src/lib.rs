@@ -1,7 +1,7 @@
 //! 操作アダプター層の CLI（`fandhe-edge-cli`）ライブラリターゲット。
 //!
 //! PoC-16（`core-cli-vertical-slice`）と同様に lib/bin を分離し、業務ロジックを持たない薄いアダプター関数（出力配線等）をここに置いて
-//! テストハーネスから直接呼べるようにする（`main.rs` の `[[bin]]` は結合テストからバイナリとしてしか叩けないため）。
+//! テストハーネスから直接呼べるようにする（`main.rs` の `[[bin]]` は `CARGO_BIN_EXE_fandhe-edge` としてしか結合テストから叩けないため）。
 //!
 //! - [`output`]: `JudgmentResult` / `ErrorReport` を JSON 1 行として書く（TASK-21.1-2・TASK-21.2）。容量内訳の
 //!   `output::package_capacity_json`・`write_package_capacity`・`capacity_error_report` も含む（TASK-30.1-2）。

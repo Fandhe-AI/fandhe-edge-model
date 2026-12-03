@@ -7,7 +7,7 @@
 //!   1. 旧の `selection_record.json` → 選定候補 `i` → `candidates/i/evaluation_record.json`（上限 `MAX_EVALUATION_RECORD_BYTES`。無ければ評価未完了として拒否）。
 //!   2. 記録の束縛: `predictions_sha256` 必須、`definition_sha256` が旧の定義の正準化と一致、旧の凍結記録と評価データが一致（`load_frozen_evaluation`）し記録とも一致、
 //!      予測ファイル（上限 `MAX_PROJECT_FILE_BYTES`）の sha256 が一致、行数 = `total`。
-//!   3. 比較対象: 旧の `evaluation_sha256` が新の凍結 sha256 と同じなら `same`、異なれば `common_subset`。どちらも id・input・正解ラベルがすべて一致するレコードを共通レコードとする。
+//!   3. 比較対象: 旧の `evaluation_sha256` が新の凍結 sha256 と同じなら `same`、異なれば `common_subset`。どちらも id・input・正解ラベルがすべて一致するレコードを共通レコードとする（同じバイト列なら全件）。
 //!   4. 正誤は評価器の `significance::correctness` で各側のラベル空間で求め、`regression::regression_report` で 2×2 と前提を得る（`n_common == 0` は件数 `null`、前提は `compare_label_sets`）。
 //!      `merges` の写像は実装しない。
 //! - 違反は `invalid_input`、上限超過は `limit_exceeded`（いずれも適用権を取る前）。比較は記録・報告のみで、終了コード・合否・`package` の照合に使わず、p 値・有意性判定は出さない。

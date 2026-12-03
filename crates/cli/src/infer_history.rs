@@ -1,16 +1,16 @@
 //! `infer --text` の判定履歴を手元の `history.jsonl` へ追記する（REQ-33・REQ-38・REQ-39）。
 //!
 //! `infer_supervisor::run`（利用者が起動した一番外側の `infer` プロセス）が呼ぶ。書くのはここ 1 か所だけで、監督下の worker・常駐
-//! プロセス（`serve`）では書かない（worker には有効化の環境変数を渡さない）。結果を stdout へ出し終えた後に書くので 1 件 1 行になる。
+//! プロセス（`serve`）では書かない（worker には有効化の環境変数を渡さない）。結果を stdout へ出し終えた後に書くので、結果の出どころ（常駐へ委ねた・単独・監督が worker を止めた）に関わらず 1 件 1 行になる（止めた場合は外側が出した `limit_exceeded` の行が残る）。
 //!
 //! - 既定は無効。環境変数 `FANDHE_EDGE_HISTORY` が `"1"` と完全一致するときだけ有効で、それ以外はファイルもディレクトリも作らない。
-//!   **有効にすると入力の全文が手元のファイルに残る**。対象は `infer --text` のみ（`--input-file` は件数が多いため対象外）。
-//! - 置き場所は `serve::serve_dir()`。無ければ 0700 で作り、symlink でない 0700 の実ディレクトリで所有者が自分のときだけ使う（root で
-//!   他人の置き場所を指した場合は書かない）。ファイルは 0600。`history.jsonl` が通常ファイルでない・group / other の権限がある・
-//!   所有者が自分でないなら書かない。開く・回す処理は guard の `private_file`（fd 起点の `openat`・`renameat`。`O_NOFOLLOW | O_NONBLOCK`）。
+//!   **有効にすると入力の全文が手元のファイルに残る**。対象は `infer --text` のみ（`--id` 付きを含む。`--input-file` は件数が多いため対象外）。
+//! - 置き場所は `serve::serve_dir()`（既定 `$HOME/Library/Application Support/fandhe-edge/`、`FANDHE_EDGE_SERVE_DIR` で変わる）。無ければ 0700 で作り（作った後にパス指定で権限を直さない）、symlink でない 0700 の実ディレクトリで所有者が自分のときだけ使う（root で
+//!   他人の置き場所を指した場合は書かない。自分の uid は置き場所に新規作成してすぐ消す空ファイルの所有者から得る）。ファイルは 0600。`history.jsonl` が通常ファイルでない・group / other の権限がある・
+//!   所有者が自分でないなら書かない。開く・回す処理は guard の `private_file`（fd 起点の `openat`・`renameat`。`O_NOFOLLOW | O_NONBLOCK`。fd の `fstat` で通常ファイル・`mode & 0o077 == 0`・所有者が自分を確かめ、検査と open の間に symlink・FIFO へ差し替えても追わず止まらない。検査の後はパスを引き直さない）。
 //! - 1 行は [`fandhe_edge_core::infer_history`] の形で、`output` は stdout へ出した JSON の先頭 64 KiB までを読み直した控え
 //!   （キーの順・数値の表記は stdout のバイト列と一致しないことがある）。
-//! - 追記は `history.lock` の排他の下で、`history.jsonl` を開いて検査し、長さが [`MAX_HISTORY_BYTES`] を超えていたら `history.jsonl.1` へ
+//! - 追記は `history.lock` の排他（空くまで待つが [`SAVE_LIMIT`] で打ち切る）の下で、`history.jsonl` を開いて検査し、長さが [`MAX_HISTORY_BYTES`] を超えていたら `history.jsonl.1` へ
 //!   回して開き直し、`O_APPEND` の 1 回の `write_all` で書く。検査に落ちたファイルは回さず触らない。書き込みが途中で失敗したら元の長さへ戻し、
 //!   回し（rename）に失敗したら書かない。
 //! - 保存は監督の時間・RSS の上限の外で独立した上限 [`SAVE_LIMIT`] を持ち、別スレッドで書いて間に合わなければ待たずに戻る。保存が停滞しても

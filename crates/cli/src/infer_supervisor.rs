@@ -10,14 +10,14 @@
 //! 警告区間が無く、`infer` の出力は 1 呼び出し 1 JSON のまま中継する契約のため）。
 //!
 //! 結果の写像:
-//! - 7 種の終了コードで stdout が空でなく切り詰めもない: stdout を中継し同じコードで終える。stdout が空なら [`ErrorReport`] を 1 行補う。
+//! - 7 種の終了コードで stdout が空でなく切り詰めもない: stdout を中継し同じコードで終える。7 種の終了コードで stdout が空なら [`ErrorReport`] を 1 行補う（1 呼び出し 1 JSON）。
 //! - 切り詰め・シグナル終了・未知の終了コード: 子の出力を捨てて `runtime_error`（70。fail-closed）。
-//! - 時間・RSS 超過: `limit_exceeded`（20。message で区別）。監督自体の失敗: `runtime_error`（70）。message は固定語彙でパス・pid・入力本文・観測 RSS を含めない。
+//! - 時間・RSS 超過: `limit_exceeded`（20。message で区別）。監督自体の失敗（起動・待機・計測）: `runtime_error`（70）。message は固定語彙でパス・pid・入力本文・観測 RSS を含めない。
 //!
-//! 限界（証拠種別: テストハーネス・模擬）: RSS は約 50 ms のポーリングで間の超過がありうる。監視するのは直接の子だけ（macOS の `pti_resident_size` は圧縮メモリを含まない）。終了処理中は観測できない。
-//! [`WORKER_ENV`] を外から付けると監視を外せる（暴走止めで、呼び出し元を信頼しない境界ではない）。親の stdout 中継は最大 `MAX_OUTPUT_CAP` のバッファを持ち、書き込み停止は `OutputWatchdog` で回収する。親が kill すると `--out` の OUT が途中まで残りうる。
+//! 限界（証拠種別: テストハーネス・模擬）: RSS は約 50 ms のポーリングで間の超過がありうる。監視するのは直接の子だけで子孫プロセスは見ない（macOS の `pti_resident_size` は圧縮メモリを含まない）。終了処理中は観測できない。
+//! [`WORKER_ENV`] を外から付けると監視を外せる（暴走止めで、呼び出し元を信頼しない境界ではない。worker 内の協調的な期限と見張りはその場合も効く）。親の stdout 中継は最大 `MAX_OUTPUT_CAP` のバッファを持ち、書き込み停止は `OutputWatchdog` で回収する。親が kill すると `--out` の OUT が途中まで残りうる。
 //! 上限値は [`supervisor_config`] に集約し、種類ごとの安全上限（`safety_limits_for_kind`）は `kind` を [`peek_checked_kind`] で先読みして選ぶ。先読みと worker の
-//! 読み取りの間に差し替わると変わるのは上限の選択だけ（緩い側へ誘導されうる）で、`kind` を読めない・許可外なら厳しい上限（10 秒・2 GiB）に落とす。
+//! 読み取りの間に差し替わると変わるのは上限の選択だけ（緩い側へ誘導されうる。worker のガード検査と協調的な期限は実際の `kind` で効く）で、`kind` を読めない・許可外なら厳しい上限（10 秒・2 GiB）に落とす。
 
 use crate::args::{EvaluateArgs, InferArgs, InferSource, PackageArgs};
 use crate::error_report::default_message;

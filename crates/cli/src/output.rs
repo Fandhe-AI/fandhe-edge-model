@@ -14,9 +14,9 @@
 //!   `definition_error_report` は各層のエラー型を `ErrorReport` へ変換するだけで、`message` の生成規則は各エラー型に委ねる（`InferInputError`／
 //!   `JudgmentError` は `Display`、`DefinitionError` はパス・利用者指定値を含まない `public_message`）。
 //! - 容量内訳（TASK-30.1-2）: [`package_capacity_json`]・[`write_package_capacity`] は容量計測の内訳を JSON へ出す単独の部品で、`package` 工程の
-//!   `capacity` は `stage_output` が組み立てるため工程からは呼ばれない（テストと examples のみ）。`status`・`judgment` は TASK-33.x・TASK-30.2 の責務。
-//! - 除外記録（TASK-32.2）: [`export_exclusions_json`] は配布候補から外した構成と理由（`export_exclusion`）を JSON へ出す部品で、除外対象が無いため
-//!   未配線（2026-10-12 オーナー判断。REQ-41 の TASK-41.6 で再利用予定）。`package` 出力への埋め込みは配線 TASK の責務。
+//!   `capacity` は `stage_output` が組み立てるため工程からは呼ばれない（テストと examples のみ）。`status`・`judgment` は TASK-33.x・TASK-30.2 の責務で、ここでは出さない。
+//! - 除外記録（TASK-32.2）: [`export_exclusions_json`] は配布候補から外した構成と理由（`export_exclusion`）を `package`・`select` 工程の JSON へ出す部品で、現行の候補には除外対象が無いため
+//!   未配線（2026-10-12 オーナー判断。REQ-41 の TASK-41.6 で再利用予定）。入出力契約は変えず、`package` 出力への埋め込みは配線 TASK の責務。
 
 use fandhe_edge_core::definition::DefinitionError;
 use fandhe_edge_core::exitcode::{ErrorReport, ExitCode};

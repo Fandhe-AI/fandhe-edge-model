@@ -1,23 +1,20 @@
 //! `evaluate` 工程（REQ-17・REQ-21・REQ-24・REQ-27・REQ-33・TASK-33.1-2）。
 //!
-//! - 手順: 最初に評価データの状態を判定する（[`load_frozen_evaluation`]。候補が学習済みかの確認より前）。未定義は `status:"skipped"`・exit 0（評価済みを装わない。REQ-17）。あれば凍結記録とのハッシュ一致を確認し
-//!   （不一致は `invalid_input`。fail-closed）、評価器（`fandhe-edge-eval`）の [`fandhe_edge_eval::final_test_once::apply_once`] で凍結データへ **1 回だけ** 適用する。指標は評価器の
-//!   [`fandhe_edge_eval::metrics::evaluate_single_select`] で求め、CLI では再実装しない（REQ-24）。
-//! - 評価の独立性（REQ-27）: 推論関数へ渡すのは `input` の列だけ。評価データの結果は `select` に使わない（選定は validation のみ。`select` の記録が無い・再計算と不一致・対象が選定候補でないなら `invalid_input`）。
-//!   最終 test の台帳 `final_test_ledger/` は **最初の `evaluate` がその時点の学習済み候補をすべて事前登録する**（代表構成 ID は `"<candidate_id>:seed<seed>"`。暫定・オーナー確認事項）ので、
-//!   全候補を学習し `select` で選定してから選定候補だけを評価すること（後から学習した候補は `candidate is not registered for evaluation`）。`train --smoke` の候補は評価できない。
-//! - 適用権を消費した後はやり直せない: `apply_once` がロックを取った後の失敗では、その候補は二度と評価できない（fail-closed）。そのため失敗しうる処理（成果物の検証・バックエンドの試し組み立て・評価データの事前検査・
-//!   下限基準 majority と必要件数の確定・台帳の用意と事前登録・記録ファイルの不在確認）は `apply_once` の前に済ませる。1 件でも推論に失敗したら評価全体を失敗とし、完了記録を書かない。
-//! - 記録: 成功時に `candidates/<N>/evaluation_record.json`（[`EvaluationRecord`]）を新規に書く（`package` が記録・モデル・評価データ・定義のハッシュの一致と台帳の適用完了を確認してから公開する。記録ファイル自体は書き込める主体なら
-//!   作り直せるので外部台帳 #168・TASK-39.3-2 の代替ではない）。記録は台帳へ完了を記録する前（[`fandhe_edge_eval::final_test_once::apply_once_then`] の `finish`）に書き、失敗しても記録の無い完了を作らない。評価器へ渡すモデル・評価データは
-//!   閉じ込めつきで読み検証したバイト列を私用の一時ディレクトリ（0700）へ複製したパスだけで（REQ-39）、台帳は保持 fd 起点の [`crate::held_ledger_dir::HeldLedgerDir`]・[`super::ledger::HeldLedger`] 越しに読み書きする。
-//! - 予測と結果の保存（REQ-27・REQ-41・REQ-33・REQ-35）: 同じ候補ディレクトリへ `evaluation_predictions.jsonl`（`{id,status,predicted_label,scores}`。[`PredictionLine`]。PoC-26 の `fandhe-edge-score` が読む）を新規に書き
-//!   （既存なら適用権を取る前に `invalid_input`）、成功（`status:"ok"`）時のみ stdout と同一バイト列を `evaluation_report.json` へ保存する（凍結 test は 1 回限りで出し直せないため）。
-//! - 診断（REQ-29・TASK-29.1）: stdout 末尾の `diagnostics`（[`super::diagnostics`]）に基礎統計・混同しやすい組（上位 10）・ラベル数の変化の注記（`--previous-project-dir` のときだけ）・データ量水準を出す。基礎統計は適用権を取る前に求め、混同しやすい組は同じ 1 回の適用の混同行列から求める。評価記録・終了コード・合否には使わない。
-//! - 校正（REQ-22・REQ-27）: 温度 T・保留しきい値 τ は **validation 分割だけ** から決め（[`calibrate_on_validation`]）、凍結 test の結果は影響せず、適用権を取る前に確定する。`calibration:null` は validation が 0 件のときだけ。
-//!   校正の失敗は `runtime_error`（`calibration failed`。適用権は消費しない。オーナー決定 2026-10-09）。最小件数は設けず件数は `n_validation` で示す（REQ-22 に基準なし。オーナー判断 2026-10-09）。
-//! - 保留と対象外（REQ-22・REQ-27）: 校正があるとき、凍結 test の各行に T・τ を適用して保留・対象外を数え、`abstention` と評価記録へ出す（[`count_abstention`]）。対象外は定義の `out_of_scope_label` で判定し「答えた」側に数える
-//!   （`out_of_scope` は `answered` の内数。`answered + abstained` が評価件数、`coverage = answered / total`。80% は参考値）。校正が `null` なら `abstention` も `null`。
+//! - 手順: 最初に評価データの状態を判定する（[`load_frozen_evaluation`]。候補が学習済みかの確認より前）。未定義は `status:"skipped"`・exit 0（評価済みを装わない。REQ-17）。あれば凍結記録とのハッシュ一致を確認し（不一致は `invalid_input`。fail-closed）、評価器（`fandhe-edge-eval`）の [`fandhe_edge_eval::final_test_once::apply_once`] で凍結データへ **1 回だけ** 適用する。
+//!   指標（正解率・Macro-F1）は評価器の [`fandhe_edge_eval::metrics::evaluate_single_select`] で求め、CLI では再実装しない（REQ-24）。正解率の Wilson 区間は評価記録・結果 JSON に含めず、合否基準の照合で `package` 工程が使う（再現性の seed ごとの区間だけは `reproducibility` に出す）。
+//! - 評価の独立性（REQ-27）: 推論関数へ渡すのは `input` の列だけ（正解ラベルは評価器側に残る）。評価データの結果は `select` に使わない（選定は validation のみ。`select` の記録 `selection_record.json` が無い・再計算と不一致・対象が選定候補でないなら `invalid_input`）。評価の前後でモデル（重み）と評価データのハッシュが一致することは `apply_once` が検証する。
+//!   最終 test の台帳 `final_test_ledger/` は **最初の `evaluate` がその時点の学習済み候補をすべて事前登録する**（代表構成 ID は `"<candidate_id>:seed<seed>"`。暫定・オーナー確認事項）ので、最初の `evaluate` の後に学習した候補は `invalid_input`（`candidate is not registered for evaluation`）。全候補を学習し `select` で選定してから選定候補だけを評価すること。`train --smoke` の候補は評価できない（検証専用モデルが本番候補の構成ロックを使い切らないため）。
+//! - 適用権を消費した後はやり直せない: `apply_once` がロックを取った後の失敗（推論の時間超過・記録の書き込み失敗など）では、その候補は二度と評価できない（fail-closed）。そのため適用権が要らない失敗しうる処理（成果物の検証・バックエンドの試し組み立て・評価データの事前検査・下限基準 majority と必要件数の確定・台帳の用意と事前登録・記録ファイルの不在確認）は `apply_once` の前に済ませる。
+//!   1 件でも推論または判定への変換に失敗したら評価全体を失敗（`runtime_error` / `limit_exceeded`）とし、完了記録を書かない（成功 JSON・配布許可を作らない。REQ-27）。
+//! - 記録: 成功時に `candidates/<N>/evaluation_record.json`（[`EvaluationRecord`]）を新規に書く（`package` は記録とモデル・`artifact.json`・評価データ・定義のハッシュの一致と、最終 test の台帳での適用完了を確認してから公開する。記録ファイル自体はプロジェクトに書き込める主体なら作り直せる。外部台帳は #168・TASK-39.3-2 で、本工程は検証済みとしない）。
+//!   指標の算出・結果の検証・記録の書き込みは台帳へ完了を記録する前（[`fandhe_edge_eval::final_test_once::apply_once_then`] の `finish`）に行い、失敗しても台帳は完了状態にならず（適用権のロックのみが残る）、記録の無い完了を作らない。評価器へ渡すモデル・評価データは閉じ込めつきで読み検証したバイト列を私用の一時ディレクトリ（0700）へ複製したパスだけ（プロジェクト内のパスを渡さない。REQ-39）。台帳は保持 fd 起点の [`crate::held_ledger_dir::HeldLedgerDir`]・[`super::ledger::HeldLedger`] 越しに読み書きする（パスへ戻る経路なし）。
+//! - 予測と結果の保存（REQ-27・REQ-41・REQ-33・REQ-35）: 同じ候補ディレクトリへ `evaluation_predictions.jsonl`（評価データの行順。`{id,status,predicted_label,scores}`。[`PredictionLine`]。PoC-26 の `fandhe-edge-score` が読む）を新規に書き（既存なら適用権を取る前に `invalid_input`）、成功（`status:"ok"`）時のみ stdout と同一バイト列を `evaluation_report.json` へ保存する（skipped では書かない。凍結 test は 1 回限りで出し直せないため）。
+//!   どちらも書き込み位置と失敗時の扱いは評価記録と同じ（台帳への完了記録の前）で、stdout の JSON・[`EvaluationRecord`] のスキーマには影響しない。
+//! - 診断（REQ-29・TASK-29.1〜29.3）: stdout 末尾の `diagnostics`（[`super::diagnostics`]）に train 分割と凍結評価データの基礎統計・混同しやすい組（上位 10）・ラベル数の変化の注記（`--previous-project-dir` のときだけ）・データ量水準を出す。基礎統計は適用権を取る前に求め、混同しやすい組は同じ 1 回の適用の混同行列から求める。評価記録には入れず、終了コード・合否・`package` の照合に使わない。
+//! - 校正（REQ-22・REQ-27）: 温度 T・保留しきい値 τ は **validation 分割だけ** から決め（[`calibrate_on_validation`]。候補の ONNX を validation の `input` だけに当て、確率 p からロジット `ln(p)` を得て評価器の `calibrate` に渡す。正解ラベルは `calibrate` にだけ渡る）、凍結 test の結果は影響せず、適用権を取る前に確定する。`calibration:null` は validation が 0 件のときだけ（0 や 1 で埋めない）。
+//!   校正の計算が失敗したら握りつぶさず `runtime_error`（`calibration failed`）で止める（適用権は消費しない。オーナー決定 2026-10-09）。最小件数は設けず少件数でも T・τ が確定し、件数は `n_validation` で示す（REQ-22 に基準なし。オーナー判断 2026-10-09）。T・τ を決める口は定義にも CLI 引数にも無い。
+//! - 保留と対象外（REQ-22・REQ-27）: 校正があるとき、凍結 test の各行のスコア `ln(p)` に validation で決めた T・τ を適用して保留・対象外を数え、`abstention` と評価記録へ出す（[`count_abstention`]。評価器の `compare_abstention_with_out_of_scope` を呼ぶだけ。T・τ を test から決め直さない）。
+//!   対象外は τ ではなく定義の `out_of_scope_label` で判定し「答えた」側に数える（`out_of_scope` は `answered` の内数。`answered + abstained` が評価件数、`coverage = answered / total`。80% は参考値で合否条件にしない）。校正が `null` なら `abstention` も `null`。
 
 //! # 旧モデルとの比較（REQ-26・REQ-27・#488・#489）
 //!

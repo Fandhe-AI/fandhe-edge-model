@@ -15,7 +15,7 @@
 //!   計算成功が確定してから `O_EXCL` で作る。上書きはしない。バイナリ経由では、親が本経路を worker 子プロセスで実行し、時間・RSS の安全上限を子プロセス境界で強制する（[`crate::infer_supervisor`]。REQ-39・TASK-39.5-3）。`qwen2_lora` の読み込みも
 //!   worker の内側で走り、時間・RSS 上限（超過は exit 20）の下に入る（`tests/infer_qwen2_load_limits.rs`。REQ-39）。
 //! - 未検証: `--version-ledger L [--version-id V]` を指定したときだけ、`artifact.json` を版管理台帳の model 版と照合する（前版復帰。ガードの [`check_infer_path_and_format`] が
-//!   `kind_version` の後・ONNX を開く前に行う。REQ-39・TASK-39.6）。`package/` は変えない。指定しなければ sha256 照合はパッケージ自身が記す値との一致だけで、台帳ファイル自体の改変は検出しない。
+//!   `kind_version` の後・ONNX を開く前に行う。REQ-39・TASK-39.6）。`package/` は変えない（物理コピー・現在版ポインタなし）。指定しなければ、ここで行う sha256 照合はパッケージ自身が記す値との一致だけで、台帳ファイル自体の改変は検出しない。
 //!   `kind_version` は許可リスト（[`ALLOWED_KIND_VERSIONS`]）で検証し、未許可の版は `invalid_input`（REQ-39）。したがって台帳なしでは、`artifact.json` ごと差し替えた
 //!   自己整合な偽パッケージは検出できない。配布物の真正性が要る場面は `--version-ledger` を指定する。
 

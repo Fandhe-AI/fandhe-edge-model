@@ -5,11 +5,11 @@
 //! [`Delegation::NotInUse`]（ソケットが無い。無言）を返し、呼び出し側が今までの経路（監督つきの子 worker）へ進む。
 //!
 //! - 委ねる条件: 置き場所が 0700 でソケットがある・`--text` のみ（`--id`・`--input-file`・`--out`・`--version-ledger` なし）・`FANDHE_EDGE_NO_SERVE` 未設定・
-//!   ソケットにつながり、軽い検査（[`check_infer_path_and_format`]。重い shard の検証は常駐の起動時に済み）を通り、`artifact.json` の記録が実体の ONNX と一致する。
-//!   同一性は `artifact.json`・`definition.json`・校正ファイルの sha256 も含む。軽い検査の失敗は委ねずに単独へ戻す（エラーの出し方を単独と同じに保つ）。
+//!   ソケットにつながり、軽い検査（[`check_infer_path_and_format`]。閉じ込め・`artifact.json`・形式・`kind_version`。重い shard の検証は常駐の起動時に済み）を通り、`artifact.json` の記録が実体の ONNX と一致する。
+//!   同一性は `artifact.json`・`definition.json`・校正ファイルのバイト列の sha256 も含む。軽い検査の失敗は委ねずに単独へ戻す（エラーの出し方を単独と同じに保つ）。
 //!   ソケットのファイル名は 1 行 JSON の形の版ごとに分かれ（`serve::SOCKET_FILE`）、版の違う常駐のソケットは見ない（無言で単独へ）。
 //! - つながった後: 要求に `PROTOCOL_VERSION` と `CARGO_PKG_VERSION` を入れる。常駐が判定した後は単独へ戻らない（7B の読み込み直しで負荷が二重になるため）。
-//!   時間切れは `limit_exceeded`（20）、応答の不正・切断は `runtime_error`（70）を単独と同じ形のエラー JSON で出す。期限は監督の親の上限より `SUPERVISOR_GRACE` 短い。
+//!   時間切れは `limit_exceeded`（20）、応答の不正・時間切れ以外の I/O 失敗は `runtime_error`（70）を単独と同じ形のエラー JSON で出す（応答の前に常駐が終わった場合は次項のとおり単独へ戻る）。期限は監督の親の上限より `SUPERVISOR_GRACE` 短い。
 //!   応答の `stdout` は加工せず流し、`exit_code` で終える。
 //! - 単独へ戻るのは、常駐が判定していないと分かる場合だけ: `package_mismatch`・`version_mismatch`・応答の前に常駐が終わった（EOF・切断）・要求を送り切れず応答も読めなかった。
 //!   要求の書き込みが時間切れ以外で失敗しても応答の 1 行が読めればそれを使う（接続数の上限で常駐が要求を読まずに `limit_exceeded` を返して閉じた場合）。
