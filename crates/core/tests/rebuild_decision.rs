@@ -1,26 +1,19 @@
 //! `rebuild::decide_rebuild`（公開 API）の結合テスト
-//! （REQ-20・TASK-20.1-1・issue #90／TASK-20.1-2・issue #91／
-//! TASK-20.2・issue #92／TASK-20.3・issue #93）。
+//! （REQ-20・TASK-20.1-1・TASK-20.1-2・TASK-20.2・TASK-20.3）。
 //!
-//! - AC1（#90）: 同一の定義ファイルを 2 つ渡すと「変更なし」を表す値が
-//!   返ることを、公開 API 経由の具体値で確認する（ファイル I/O は使わない）
-//! - PoC-19 の 5 パターンのうち P1〜P4（#91・P4 の差分詳細は #92）:
-//!   `fixtures/rebuild/poc19/`（出典・変換規則は同ディレクトリの
-//!   `PROVENANCE.md` を参照）を `Definition::load` 経由で読み込み、
-//!   公開 API のみで判定結果を確認する
-//! - P5（判定型変更）: 本番の `Definition::load` は `judgment_type:
-//!   "multi_select"` を `DefinitionError::UnsupportedValue` で拒否する。
-//!   これは本番の観測挙動（学習へ進まない）で、PoC-19 P5 の「必要
-//!   （案内のみ）」と整合する。`RebuildDecision::Required(JudgmentTypeChanged)`
-//!   の具体値は `#[cfg(test)]` 限定の seam を使う都合上、結合テストからは
-//!   見えない `crates/core/src/rebuild.rs` の unit test で確認する
-//!   （`rebuild.rs` モジュール doc 2.2 節を参照）。
-//! - ハッシュ完全一致時に比較処理を実行しないことの保証（#93）:
-//!   `decide_rebuild_with` の seam を使った呼び出し回数の機械照合は private
-//!   関数を扱うため `rebuild.rs` の unit test（`req20_task20_3_*`）で行う。
-//!   本ファイルでは公開 API（`Definition::load`）経由でファイルから読み込んだ
-//!   同一の定義ファイルが `Unchanged` になり、そのハッシュが両者の
-//!   `canonical_hash()` と一致することを確認する。
+//! - 同一の定義ファイルを 2 つ渡すと「変更なし」を表す値が返ることを、公開 API 経由の具体値で確認する
+//!   （ファイル I/O は使わない）
+//! - PoC-19 の 5 パターンのうち P1〜P4: `fixtures/rebuild/poc19/`（出典・変換規則は `PROVENANCE.md`）を
+//!   `Definition::load` 経由で読み込み、公開 API のみで判定結果を確認する
+//! - P5（判定型変更）: 本番の `Definition::load` は `judgment_type: "multi_select"` を
+//!   `DefinitionError::UnsupportedValue` で拒否する。これは本番の観測挙動（学習へ進まない）で、PoC-19 P5 の
+//!   「必要（案内のみ）」と整合する。`Required(JudgmentTypeChanged)` の具体値は `#[cfg(test)]` 限定の seam を
+//!   使う都合上、結合テストからは見えない `crates/core/src/rebuild.rs` の unit test で確認する
+//!   （`rebuild.rs` モジュール doc の「判定規則」節を参照）
+//! - ハッシュ完全一致時に比較処理を実行しないことの保証（`decide_rebuild_with` の seam による呼び出し回数の
+//!   機械照合）は private 関数を扱うため `rebuild.rs` の unit test（`req20_task20_3_*`）で行う。本ファイルでは
+//!   `Definition::load` 経由で読み込んだ同一の定義ファイルが `Unchanged` になり、そのハッシュが両者の
+//!   `canonical_hash()` と一致することを確認する
 
 use fandhe_edge_core::definition::{Definition, DefinitionError, FieldPath};
 use fandhe_edge_core::rebuild::{RebuildDecision, RebuildReason, decide_rebuild};
@@ -127,8 +120,7 @@ fn req20_task20_1_2_public_api_poc19_p2_removed_option_requires_rebuild() {
 /// P3（統合）: `v1_9.json` → `v3_8merge.json`。`tier-l__medium` +
 /// `tier-l__high` が `tier-l__midhigh` へ統合され、`added`・`removed` の
 /// 双方が非空の `OptionIdsChanged` 1 件になる（統合を独立の理由にしない
-/// 判断は `rebuild.rs` モジュール doc 2.1 節を参照。REQ-20・TASK-20.1-2・
-/// issue #91）。
+/// 判断は `rebuild.rs` モジュール doc の「判定規則」節を参照。REQ-20・TASK-20.1-2）。
 #[test]
 fn req20_task20_1_2_public_api_poc19_p3_merged_options_require_rebuild() {
     let old = load_poc19_fixture("v1_9.json");

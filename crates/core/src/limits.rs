@@ -11,7 +11,7 @@ use std::time::Duration;
 
 /// 推論 1 件の実行時間の暫定上限（REQ-39）。
 ///
-/// 性能の 3 層（REQ-30・REQ-31・REQ-39 の 2026-10-16 注記、TASK-41.9・#579）のうち**安全上限**
+/// 性能の 3 層（REQ-30・REQ-31・REQ-39 の注記、TASK-41.9）のうち**安全上限**
 /// （暴走止め。超えたら停止して終了コード 20）。目標（p95 250ms。警告のみ）・利用者設定の上限
 /// （`limits.max_infer_p95_us`）とは別の契約。
 pub const INFER_TIME_LIMIT: Duration = Duration::from_secs(10);

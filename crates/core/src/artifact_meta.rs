@@ -1,41 +1,19 @@
 //! 配布パッケージのメタデータ `artifact.json` から `onnx_file` 参照と `kind` だけを取り出す
-//! 暫定の最小リーダー（REQ-39・TASK-39.4-2・#159・TASK-39.2-4・#156）。
+//! 暫定の最小リーダー（REQ-39・TASK-39.4-2・TASK-39.2-4）。
 //!
-//! # 位置づけ
-//!
-//! CLI の `infer` が、ガード層で閉じ込めて開いた `artifact.json` のバイト列を渡し、
-//! ONNX ファイルの相対パス（経路検証の対象）を得るために使う。**配布パッケージ形式の
-//! 確定は TASK-28・TASK-32 の担当**であり、本モジュールはスキーマを確定したものではない。
-//! `onnx_file` と `kind` 以外のフィールドは解釈せず無視する（将来のフィールド追加を妨げない）。
-//! `kind` は**必須**（欠落・文字列以外は拒否）。省略を許すと許可リスト検査の迂回路になるため。
-//! `kind` の内容（空・構文違反・許可リスト外）は本モジュールでは判定せず、ガード層の
-//! `KindAllowlist` に一本化する（core は guard に依存しない。判定規則の集約）。
-//!
-//! # 移行（破壊的変更。#156）
-//!
-//! `kind` を持たない既存の `artifact.json` は `infer` で `invalid_input`（64）になる。
-//! 移行手順は、既存の `artifact.json` に `"kind": "<c1|c3|autoregressive>"` を追加すること
-//! （学習ワーカーが出力する `artifact.json` は常に `kind` を持つ）。
-//!
-//! # 後方互換（#174）
-//!
-//! `kind_version` は後方互換のため**省略可**。省略時は版管理導入前のパッケージとみなして
-//! [`LEGACY_KIND_VERSION`]（1）を返す。`kind_version` を持つ場合は `u32` の範囲の整数のみを受理し、
-//! 文字列・負数・小数・`null`・範囲外は拒否する（省略と不正値は区別する）。値の内容（許可リスト外か）は
-//! 本モジュールでは判定せず、省略時の 1 も含めてガード層の `KindVersionAllowlist` で検査する
-//! （許可リストに 1 が無くなれば、旧形式のパッケージも拒否される）。
-//!
-//! # 後方互換（入力表現の宣言。REQ-41・TASK-41.3-1・#402）
-//!
-//! `input_representation`（`byte`｜`tokenizer`）は**省略可**で、省略時は [`PackageInputRepresentation::Byte`]。
-//! `null`・未知の値（`"bytes"`・大文字違い等）は [`ArtifactMetaError::Malformed`]。簡易リーダー
-//! [`ArtifactOnnxRef`] は他の欄と同じく無視する。
-//!
-//! # 信頼境界
-//!
-//! 入力は信頼できないデータ。値の妥当性（ルート配下か）は本モジュールでは判定せず、
-//! 呼び出し側が `fandhe-edge-guard` の経路検証を必ず通す。エラーの `Display` は入力値・
-//! 本文を含めない（`.claude/rules/security.md`）。
+//! - 位置づけ: CLI の `infer` が、ガード層で閉じ込めて開いた `artifact.json` のバイト列を渡し、
+//!   ONNX ファイルの相対パス（経路検証の対象）を得る。配布パッケージ形式の確定は TASK-28・TASK-32 の
+//!   担当で、スキーマを確定したものではない。`onnx_file`・`kind` 以外のフィールドは無視する
+//! - `kind`: **必須**（欠落・文字列以外は拒否。省略を許すと許可リスト検査の迂回路になる）。
+//!   `kind` の無い `artifact.json` は `infer` で `invalid_input`（64）になる。内容の判定は core が guard に
+//!   依存しないため、ガード層の `KindAllowlist` に一本化する
+//! - `kind_version`: 省略可で、省略時は [`LEGACY_KIND_VERSION`]（1）。指定時は `u32` の範囲の整数のみ受理し、
+//!   文字列・負数・小数・`null`・範囲外は拒否する。値の判定は省略時の 1 も含めて `KindVersionAllowlist`
+//! - `input_representation`（`byte`｜`tokenizer`。REQ-41・TASK-41.3-1）: 省略可で、省略時は
+//!   [`PackageInputRepresentation::Byte`]。`null`・未知の値は [`ArtifactMetaError::Malformed`]。
+//!   簡易リーダー [`ArtifactOnnxRef`] は無視する
+//! - 信頼境界: 入力は信頼できないデータ。ルート配下かの判定は呼び出し側が `fandhe-edge-guard` の
+//!   経路検証で必ず行う。エラーの `Display` は入力値・本文を含めない（`.claude/rules/security.md`）
 
 use crate::hash::Sha256Digest;
 use crate::limits::{MAX_EXTERNAL_DATA_SHARDS, MAX_LORA_SEQ_LENGTH, MIN_LORA_SEQ_LENGTH};

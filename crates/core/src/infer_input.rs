@@ -1,47 +1,22 @@
 //! 推論入力レコードの検証（REQ-21 異常系・REQ-39・TASK-21.2）。
 //!
-//! # 呼び出し文脈
+//! - 呼び出し元: CLI の `infer` 工程（`fandhe-edge-cli` の `infer_batch`）が `--text`／`--input-file`（1 行 1 JSON）から
+//!   読んだ 1 件分の文字列を [`InferInput::parse`] へ渡す。ファイル I/O・argv 解析は行わない
+//!   （`.claude/rules/coding-rust.md`「操作アダプターは薄く保ち、業務ロジックは下位層に置く」）。
+//!   argv の非 UTF-8（`OsString`）の扱いは TASK-33.1 の対象
+//! - 呼び出し先: 検証を通った [`InferInput`] は推論ランタイム（`fandhe-edge-runtime`）へ `input()` のみを渡す
+//!   （評価契約「推論関数には `input` だけを渡す」。`.claude/rules/evaluation-contract.md`）
 //!
-//! 呼び出し元: CLI の `infer` 工程（`fandhe-edge-cli` の `infer_batch`。#136・#141）が
-//! `--text`／`--input-file`（1 行 1 JSON）から読んだ 1 件分の文字列を
-//! [`InferInput::parse`] へ渡す。本モジュール自体はファイル I/O・argv 解析
-//! を行わない（層の境界を保つ。`.claude/rules/coding-rust.md`「操作アダプ
-//! ターは薄く保ち、業務ロジックは下位層に置く」）。argv の非 UTF-8
-//! （`OsString`）の扱いは引数解析と一体のため TASK-33.1 の対象とし、本
-//! モジュールでは扱わない。
-//!
-//! 呼び出し先: 検証を通った [`InferInput`] は推論ランタイム
-//! （`fandhe-edge-runtime`）へ `input()` のみを渡す（評価契約
-//! 「推論関数には `input` だけを渡す」。`.claude/rules/evaluation-contract.md`）。
-//!
-//! # 「未知の入力形式・型不正」の解釈
-//!
-//! 入力表現は byte のみ（README「実装方針（要点）」）で、バイトエンコーダ
-//! は 0〜255 の全値を扱うためバイト語彙の未知（OOV）は発生しない。した
-//! がって本モジュールが検出する「未知の入力形式」はレコード／リクエスト
-//! の水準（JSON として不正・ルートが object でない・必須フィールドの欠
-//! 落・未知フィールド・型不一致）で解釈する。
-//!
-//! 空・空白のみの `input` は**有効な入力**として扱う（拒否しない）。
-//! TASK-23.2（#212）で正規化後に空になる `input` はバイト列 `[0]` へエン
-//! コードされる契約が既に確定しているため、本モジュールがそれを矛盾させ
-//! ない。
-//!
-//! # PoC-16 との違い（回帰防止）
-//!
-//! PoC-16 の CLI は `row["input"].as_str().unwrap_or("")` で入力を読んで
-//! いたため、型が不正な入力（数値・配列・object 等）が黙って空文字列へ
-//! 変換されて推論されていた。これは評価契約「型の正しさと意味の正しさは
-//! 別々に数える」（`type_meaning_quadrant`）に反する。本モジュールは型不
-//! 正を [`InferInputError::TypeMismatch`] として明示的に拒否し、黙った変
-//! 換をしない。
+//! 入力表現は byte のみ（README「実装方針（要点）」）で全バイト値（0〜255）を扱うため、語彙の未知（OOV）は発生しない。
+//! 「未知の入力形式」はレコード／リクエストの水準（JSON として不正・ルートが object でない・必須フィールドの欠落・
+//! 未知フィールド・型不一致）で検出し、型不正は黙って空文字列へ変換せず [`InferInputError::TypeMismatch`] で拒否する
+//! （評価契約「型の正しさと意味の正しさは別々に数える」）。空・空白のみの `input` は**有効な入力**（正規化後に空になる
+//! `input` をバイト列 `[0]` へエンコードする契約〔TASK-23.2〕と矛盾させないため）。
 //!
 //! # 検証（fail-closed）
 //!
-//! [`InferInput`] は `Deserialize` を実装せず、フィールドを非公開にし、
-//! 唯一の構築経路を [`InferInput::parse`] に限定する（`definition.rs` の
-//! `Definition`／`RawDefinition` と同じ設計。security.md「ガード層の迂
-//! 回」）。
+//! [`InferInput`] は `Deserialize` を実装せず、フィールドを非公開にし、唯一の構築経路を [`InferInput::parse`] に限定する
+//! （`definition.rs` の `Definition`／`RawDefinition` と同じ設計。security.md「ガード層の迂回」）。
 
 use crate::definition::{InputRepresentation, IoSchema};
 use crate::judgment::MAX_INPUT_ID_BYTES;
@@ -90,7 +65,7 @@ impl fmt::Display for InferInputField {
 /// `Debug` は `#[derive]` せず手書きする。`input`（推論データ本文）・`id`
 /// はいずれも利用者入力で個人情報・機密情報を含みうるため、`{:?}` による
 /// 診断表示（ログ等）でそのまま転記されないよう値を伏せる
-/// （security.md「秘密情報の混入防止（P0）」。PR #217 レビュー指摘）。
+/// （security.md「秘密情報の混入防止（P0）」）。
 #[derive(Clone, PartialEq, Eq)]
 pub struct InferInput {
     id: String,
@@ -732,9 +707,8 @@ mod tests {
     }
 
     /// security.md「秘密情報の混入防止（P0）」: `InferInput` の `Debug`
-    /// （`{:?}`）に `id`・`input` の実値が含まれないこと（PR #217 レビュー
-    /// 指摘。`#[derive(Debug)]` は非公開フィールドをそのまま出力してしま
-    /// い、診断表示〔ログ等〕で推論データ本文が転記されうる）。
+    /// （`{:?}`）に `id`・`input` の実値が含まれないこと（`#[derive(Debug)]` は
+    /// 非公開フィールドをそのまま出力し、診断表示〔ログ等〕で推論データ本文が転記されうる）。
     #[test]
     fn req21_debug_never_contains_id_or_input_body() {
         let secret_id = "row-secret-id-marker";
