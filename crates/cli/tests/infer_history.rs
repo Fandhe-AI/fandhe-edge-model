@@ -15,7 +15,7 @@ use std::hash::BuildHasher;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -66,6 +66,54 @@ fn remove_root(dir: &Path) {
 fn dir_for(tag: &str) -> PathBuf {
     // 置き場所そのものは作らず、排他的に作った root の下の未作成の経路を返す（CLI が 0700 で作る）。
     fresh_root(Path::new("/tmp"), &format!("fe-hs-{tag}")).join("d")
+}
+
+/// 持つディレクトリを Drop で消す（アサーションが失敗しても残さない）。中身はこのテストが作ったものに限る。
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `child` の終了を `limit` まで待つ。待つ間は `tick` を繰り返し呼ぶ。
+/// - 戻り値: 終了した状態。期限を超えたら kill・wait で回収して `None`
+fn wait_until(child: &mut Child, limit: Duration, mut tick: impl FnMut()) -> Option<ExitStatus> {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        tick();
+        if let Some(status) = child.try_wait().expect("wait") {
+            return Some(status);
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    None
+}
+
+/// #808: 期限を超えた子プロセスは `None` で返り、回収済みになる。止まる `infer` の代わりに `sleep` を使う。
+#[test]
+fn issue808_wait_until_kills_and_reaps_on_timeout() {
+    let mut child = Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .expect("spawn sleep");
+    let mut ticks = 0;
+    let started = Instant::now();
+    assert_eq!(
+        wait_until(&mut child, Duration::from_millis(200), || ticks += 1),
+        None
+    );
+    assert!(started.elapsed() < Duration::from_secs(30));
+    assert!(ticks > 0);
+    // 回収済みなら終了状態（kill のシグナル 9）が手元に残る。
+    let status = child.try_wait().expect("try_wait").expect("reaped");
+    assert_eq!(
+        std::os::unix::process::ExitStatusExt::signal(&status),
+        Some(9)
+    );
 }
 
 struct Server {
@@ -256,9 +304,9 @@ fn infer_launcher(via_script: bool) -> Command {
 /// （起動の間に張られた接続は、終わった後も待ち行列に残る）。
 #[test]
 fn issue806_isolate_does_not_connect_to_inherited_serve() {
-    let ws = workspace("iso-srv");
-    let home = fresh_root(Path::new("/tmp"), "fe-hh");
-    let dir = home.join("Library/Application Support/fandhe-edge");
+    let ws = TempDir(workspace("iso-srv"));
+    let home = TempDir(fresh_root(Path::new("/tmp"), "fe-hh"));
+    let dir = home.0.join("Library/Application Support/fandhe-edge");
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -280,7 +328,7 @@ fn issue806_isolate_does_not_connect_to_inherited_serve() {
     };
     let run = |isolated: bool, via_script: bool| {
         let mut cmd = infer_launcher(via_script);
-        cmd.env("HOME", &home)
+        cmd.env("HOME", &home.0)
             .env("FANDHE_EDGE_SERVE_DIR", &dir)
             .env_remove("FANDHE_EDGE_NO_SERVE")
             .env_remove("FANDHE_EDGE_HISTORY");
@@ -289,7 +337,7 @@ fn issue806_isolate_does_not_connect_to_inherited_serve() {
         }
         let mut child = cmd
             .args(["--package", "c", "--text", "hello"])
-            .current_dir(&ws)
+            .current_dir(&ws.0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -297,13 +345,10 @@ fn issue806_isolate_does_not_connect_to_inherited_serve() {
             .expect("spawn");
         // 接続した側が応答を待って止まらないよう、起動の間も受け付けては閉じる。
         let mut accepted = 0;
-        let status = loop {
-            accepted += drain();
-            if let Some(status) = child.try_wait().expect("wait") {
-                break status;
-            }
-            thread::sleep(Duration::from_millis(10));
-        };
+        let status = wait_until(&mut child, Duration::from_secs(60), || accepted += drain())
+            .unwrap_or_else(|| {
+                panic!("infer did not exit: isolated={isolated} via_script={via_script}")
+            });
         assert_eq!(status.code(), Some(0), "via_script={via_script}");
         accepted + drain()
     };
@@ -311,9 +356,6 @@ fn issue806_isolate_does_not_connect_to_inherited_serve() {
         assert_eq!(run(true, via_script), 0, "via_script={via_script}");
         assert!(run(false, via_script) > 0, "via_script={via_script}");
     }
-    drop(listener);
-    let _ = fs::remove_dir_all(&home);
-    let _ = fs::remove_dir_all(&ws);
 }
 
 /// #787・#796: cli の結合テストは `fandhe-edge` を `cli_env::fandhe_edge()`（スクリプト経由は `cli_env::isolate`）で
