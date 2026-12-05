@@ -1118,54 +1118,52 @@ fn req39_worker_rss_over_limit_at_startup_exits_without_socket() {
 #[test]
 fn req39_connection_limit_returns_limit_exceeded_for_large_request() {
     let (ws, dir) = (workspace("conn"), serve_dir("conn"));
-    let _server = Server::start(&ws, &dir, "c", &[]);
+    // 塞いだ接続が読み取りの期限で閉じて枠が空かないよう、期限を試験の長さより十分に延ばす。
+    let _server = Server::start(
+        &ws,
+        &dir,
+        "c",
+        &[("FANDHE_EDGE_SERVE_TEST_READ_MS", "120000")],
+    );
     // 引数 1 つの長さの上限（Linux は 128 KiB）に収まり、ソケットのバッファ（macOS は 8 KiB）より大きい入力。
     let text = "a".repeat(120_000);
-    // 何も送らない接続は、常駐が読み取りの期限（10 秒）で閉じて枠を空ける。負荷で `infer` の起動が遅れると
-    // 枠が空いた後に届いて委ねられてしまうので、塞ぎ直して数回まで試す（上限に達した状態で届いた 1 回を見る）。
-    let mut run = None;
-    let mut held = Vec::new();
-    for _ in 0..3 {
-        // 前の回の接続を閉じる。常駐の側で枠が空くのは接続スレッドが抜けた後なので、すぐ足した接続は
-        // 断られうる。そのため 64 本を足した後も、上限に達するまで接続を足していく（#750）。
-        held.clear();
-        // 読み取りの期限（10 秒）は常駐が受け付けた時点から数えるので、経過は塞ぎ始めた時点から測る（#750）。
-        let filled = Instant::now();
-        let connect = || UnixStream::connect(dir.join(SOCKET_FILE)).expect("connect");
-        held.extend((0..64).map(|_| connect()));
-        // 常駐が上限まで受け付けて数えるまで待つ: 何も送らない追加の接続に、読まずに `limit_exceeded` が
-        // 返ってくれば上限に達している。達していなければ、その接続は受け付けられて枠を 1 つ占めているので、
-        // 閉じずに塞ぐ側へ回し（閉じると枠が空いて次の確認が同じ枠を取り続ける）、断られた分を補うため
-        // 8 本足して確かめ直す（#750）。
-        let deadline = Instant::now() + Duration::from_secs(8);
-        loop {
-            let mut probe = connect();
-            probe
-                .set_read_timeout(Some(Duration::from_millis(200)))
-                .expect("timeout");
-            let mut buf = Vec::new();
-            let _ = probe.read_to_end(&mut buf);
-            if buf.starts_with(b"{\"status\":\"ok\",\"exit_code\":20,") {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the connection limit was not reached"
-            );
-            held.push(probe);
-            held.extend((0..8).map(|_| connect()));
+    let connect = || UnixStream::connect(dir.join(SOCKET_FILE)).expect("connect");
+    // 塞いだ 64 本すべてが受け付けられてから `infer` を送る（`wait_ready` の閉じた接続が枠を占めたままだと、
+    // 塞いだ側が断られ、後でその枠が空く）。常駐は来た順に受け付けて断るので、追加の 1 本が断られた時点で、
+    // それより前の接続は受け付けられたか断る応答を受け取っている。断られた分を足し直して確かめ直す。
+    let mut held: Vec<UnixStream> = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "the connection limit was not reached"
+        );
+        while held.len() < 64 {
+            held.push(connect());
         }
-        let got = infer(&ws, &dir, "c", false, &text);
-        // 塞いでから 5 秒以内に終わっていれば、枠はまだ空いていない（読み取りの期限 10 秒の半分）。
-        // 上限の確認（最大 8 秒）に時間がかかった回は 5 秒を超えるので、委ねられていれば塞ぎ直す。
-        let in_time = filled.elapsed() < Duration::from_secs(5);
-        let limited = got.code == Some(20);
-        run = Some(got);
-        if in_time || limited {
+        let mut probe = connect();
+        probe
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .expect("timeout");
+        let mut buf = Vec::new();
+        let _ = probe.read_to_end(&mut buf);
+        if !buf.starts_with(b"{\"status\":\"ok\",\"exit_code\":20,") {
+            // まだ受け付けの途中か、枠を取った。どちらでも塞ぐ側に回して確かめ直す。
+            held.push(probe);
+            continue;
+        }
+        let before = held.len();
+        held.retain(|s| {
+            s.set_nonblocking(true).expect("nonblocking");
+            // 断られた接続には応答が届いている。受け付けられた接続は何も届かず読めない。
+            let mut r: &UnixStream = s;
+            matches!(r.read(&mut [0u8; 1]), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+        });
+        if held.len() == before {
             break;
         }
     }
-    assert_limit_exceeded(&run.expect("at least one attempt"));
+    assert_limit_exceeded(&infer(&ws, &dir, "c", false, &text));
     drop(held);
     // 接続が空けば委ねられる（接続スレッドが抜けるまでの間は `limit_exceeded` が返りうるので、上限つきで待つ）。
     let deadline = Instant::now() + Duration::from_secs(10);

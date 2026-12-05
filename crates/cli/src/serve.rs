@@ -213,6 +213,10 @@ const TEST_STARTUP_ENV: &str = "FANDHE_EDGE_SERVE_TEST_STARTUP_MS";
 /// 親が worker に使う RSS の上限をこの値（バイト）に縮める（デバッグビルド限定）。
 #[cfg(debug_assertions)]
 const TEST_RSS_LIMIT_ENV: &str = "FANDHE_EDGE_SERVE_TEST_RSS_LIMIT_BYTES";
+/// 要求 1 行の読み取りの期限をこの値（ms）にする（デバッグビルド限定。接続数の上限の試験で、塞いだ接続が
+/// 期限で閉じて枠が空かないようにする）。
+#[cfg(debug_assertions)]
+const TEST_READ_ENV: &str = "FANDHE_EDGE_SERVE_TEST_READ_MS";
 
 /// 置き場所のディレクトリ。既定は macOS の慣習をそのまま使う（Linux は検証対象外）。環境変数があればそれ（絶対パスのみ）、無ければ `$HOME` 配下の既定。
 #[must_use]
@@ -517,6 +521,15 @@ fn job_budget(limits: SafetyLimits) -> Duration {
         return Duration::from_millis(ms);
     }
     limits.time().get().saturating_add(SINGLE_HARD_LIMIT_GRACE)
+}
+
+/// 要求 1 行を読み切るまでの期限。
+fn request_read_timeout() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = test_env_u64(TEST_READ_ENV) {
+        return Duration::from_millis(ms);
+    }
+    REQUEST_READ_TIMEOUT
 }
 
 /// 親の起動（待ち受けの開始まで）に許す時間（種類別の時間の上限と同じ値）。
@@ -1335,7 +1348,7 @@ fn reply(mut stream: UnixStream, response: &ServeResponse) {
 
 /// 1 接続: 要求を読み、版とパッケージを照合し、判定スレッドへ渡して応答を返す。
 fn handle(mut stream: UnixStream, identity: &PackageIdentity, tx: &SyncSender<Job>) {
-    let deadline = Instant::now() + REQUEST_READ_TIMEOUT;
+    let deadline = Instant::now() + request_read_timeout();
     let Ok(line) = read_line_bounded(&mut stream, MAX_REQUEST_LINE_BYTES, deadline) else {
         reply(stream, &error_response(&invalid("invalid serve request")));
         return;
