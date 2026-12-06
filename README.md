@@ -9,7 +9,7 @@
 
 ## ステータス
 
-実装は進行中です（CLI 7 工程は結線済み。進捗は Issue で管理します）。要件は spec リポの [`04-requirements.md`](https://github.com/Fandhe-AI/fandhe-edge-model-spec/blob/main/04-requirements.md)（REQ-15〜41）、タスク定義は [`05-tasks.md`](https://github.com/Fandhe-AI/fandhe-edge-model-spec/blob/main/05-tasks.md)（TASK-15.1〜41.12）、マイルストーンは [`06-roadmap.md`](https://github.com/Fandhe-AI/fandhe-edge-model-spec/blob/main/06-roadmap.md)（M6〜M12。初期スコープは M6〜M10、その後に M12〔REQ-41・公開モデルの追加学習〕）を参照してください。
+実装は進行中です（CLI 7 工程は結線済み。進捗は Issue で管理します）。ビヘイビア定義は spec リポの [`04-behavior/`](https://github.com/Fandhe-AI/fandhe-edge-model-spec/blob/main/04-behavior/README.md)（旧要件 REQ-15〜41 を移行済み。旧要件定義は [`archive/`](https://github.com/Fandhe-AI/fandhe-edge-model-spec/blob/main/archive/README.md) に保存）、タスク定義は [`05-tasks.md`](https://github.com/Fandhe-AI/fandhe-edge-model-spec/blob/main/05-tasks.md)（TASK-15.1〜41.12）、マイルストーンは [`06-roadmap.md`](https://github.com/Fandhe-AI/fandhe-edge-model-spec/blob/main/06-roadmap.md)（M6〜M12。初期スコープは M6〜M10、その後に M12〔REQ-41・公開モデルの追加学習〕）を参照してください。
 
 ## 実装方針（要点）
 
@@ -22,7 +22,7 @@
 - **ローカル完結**: 推論・学習・評価はローカルで完結させます
 - **実装言語の境界**: 共通コアを Rust 中心とする案を暫定で推奨しています。学習側をどこまで Rust に寄せるかは未決です
 
-詳細な要件は spec リポの [`04-requirements.md`](https://github.com/Fandhe-AI/fandhe-edge-model-spec/blob/main/04-requirements.md) を唯一の正（SSOT）とします。
+詳細なビヘイビア（要件）は spec リポの [`04-behavior/`](https://github.com/Fandhe-AI/fandhe-edge-model-spec/blob/main/04-behavior/README.md) を唯一の正（SSOT）とします。
 
 ## `evaluate` 工程の出力（REQ-24・REQ-27・REQ-33・#314）
 
