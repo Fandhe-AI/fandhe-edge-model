@@ -28,6 +28,28 @@
 #   - protobuf==7.36.2（onnx の推移的依存）: BSD-3-Clause
 #   - ml-dtypes==0.6.0（onnx の推移的依存）: Apache-2.0
 #   - typing-extensions==4.16.0（onnx の推移的依存）: PSF-2.0
+#
+# 保守状況・ネイティブビルドの有無・配布サイズ／推論レイテンシへの影響（AGENTS.md
+# 「依存の追加・更新」が承認の記録に求める項目。#860。根拠は `uv.lock` の wheel の
+# ファイル名・`size`・`upload-time`。wheel のサイズはダウンロード時の圧縮後の値）:
+#   - 保守状況: lock の版の公開日は mlx・mlx-metal・mlx-cpu 2026-08-25 / numpy
+#     2026-09-06 / onnx 2026-09-18 / protobuf 2026-09-17 / ml-dtypes 2026-08-13 /
+#     typing-extensions 2026-07-02 / ruff 2026-09-24 / pytest 2026-06-19 /
+#     pytest の推移的依存 iniconfig 2025-10-18・packaging 2026-08-04・
+#     pluggy 2025-05-15・pygments 2026-08-17。各プロジェクトの最新リリース日・
+#     リポジトリの活動状況は未確認
+#   - ネイティブビルドの有無: lock 対象の 2 環境（macOS arm64・Linux x86_64）とも、
+#     その環境で入るパッケージすべてにビルド済みの wheel があり、インストール時に
+#     C/C++ のビルドは走らない（mlx・mlx-metal・mlx-cpu は sdist 自体が無い）。mlx・mlx-metal・
+#     mlx-cpu・numpy・onnx・protobuf・ml-dtypes・ruff の wheel はプラットフォーム別の
+#     ビルド済みバイナリ（ネイティブ拡張・実行ファイル）を含む。それ以外は
+#     純 Python（py3-none-any）
+#   - 配布サイズ・推論レイテンシへの影響: 学習ワーカーの依存で、配布パッケージと
+#     推論ランタイム（Rust）には入らない（REQ-32）ため、どちらへの影響も無い。
+#     学習環境へのダウンロード量は macOS arm64 で mlx-metal 約 43〜64 MB（OS の版で
+#     wheel が異なる）・numpy 約 5〜12 MB・onnx 約 9.7 MB・ruff 約 9.9 MB、
+#     Linux x86_64 で numpy 約 17 MB・ruff 約 10 MB・mlx-cpu 約 10 MB・onnx 約 8.9 MB、
+#     ほかは 1.3 MB 以下。展開後のインストール容量は未確認
 [project]
 name = "fandhe-edge-model-trainer"
 version = "0.0.0"
