@@ -1527,7 +1527,7 @@ fn req39_stop_request_shape_is_strict() {
     let _ = fs::remove_dir_all(&ws);
 }
 
-/// 1 行を読んだら `reply`（無ければ何も返さない）を書く偽の常駐。`hold` が真なら接続を閉じない。
+/// 1 行を読んだら `reply`（無ければ何も返さない）を書く偽の常駐。`hold` が真なら 60 秒は接続を閉じない。
 fn fake_serve(dir: &Path, reply: Option<&'static str>, hold: bool) {
     fs::create_dir_all(dir).expect("mkdir");
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).expect("chmod");
@@ -1542,7 +1542,8 @@ fn fake_serve(dir: &Path, reply: Option<&'static str>, hold: bool) {
                     let _ = stream.write_all(r.as_bytes());
                 }
                 if hold {
-                    thread::sleep(Duration::from_secs(5));
+                    // 期限で打ち切らない `serve --stop` は、閉じた後の EOF で exit 0 になり試験が落ちる。
+                    thread::sleep(Duration::from_secs(60));
                 }
             }
         }
@@ -1558,7 +1559,8 @@ fn req21_serve_stop_failures_map_to_exit_codes() {
     let (code, stdout, took) = serve_stop(&dir);
     assert_eq!(code, Some(20), "{stdout}");
     assert!(stdout.contains("limit_exceeded"), "{stdout}");
-    assert!(took >= Duration::from_millis(900) && took < Duration::from_secs(4));
+    // 接続は開いたままなので、exit 20 は自分の期限で打ち切った証し。経過時間は下限だけ見る（負荷で伸びる）。
+    assert!(took >= Duration::from_millis(900), "{took:?}");
     remove_root(&dir);
 
     for (tag, reply) in [
