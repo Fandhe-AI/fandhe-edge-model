@@ -14,7 +14,7 @@ fandhe-edge-model リポジトリのコードベース・spec の横断調査を
 - 実装箇所・定義箇所の特定（Rust の crate 群・学習ワーカー〔Python〕の横断検索）
 - モジュール構造・層間依存（`cargo tree`・`cargo metadata`）の把握。特に推論ランタイムが学習側に依存していないか（REQ-32）
 - 変更の影響範囲調査（定義ファイル・判定型・JSON 入出力契約・終了コード・配布パッケージ形式を跨ぐ変更）
-- `docs/spec`（private submodule）の要件（`04-requirements.md`）・タスク（`05-tasks.md`）・ロードマップ（`06-roadmap.md`）・PoC 成果物（`03-poc/`・`02-poc-plan.md`）の参照
+- `docs/spec`（private submodule）のビヘイビア定義（`04-behavior/`）・タスク（`05-tasks.md`）・ロードマップ（`06-roadmap.md`）・PoC 成果物（`03-poc/`・`02-poc-plan.md`）の参照
 - 移植元となる PoC コード（例: `03-poc/core-cli-vertical-slice/core`）の構造把握
 
 ## 制約

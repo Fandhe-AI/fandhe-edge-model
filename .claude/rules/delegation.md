@@ -6,7 +6,7 @@ main セッションはオーケストレーションに徹し、コンテキス
 （ファイルの大量読み込み・横断検索・外部仕様調査）は subagent へ委譲する。
 main が直接ファイルを読むのは、委譲結果の確認や小さなピンポイント参照に限る。
 
-特に `docs/spec` は 1 ファイルが数百 KB 規模（`02-poc-plan.md`・`04-requirements.md`・`05-tasks.md`）のため、main で通読しない。必ず explorer に対象 REQ-n / TASK-n を指定して抜粋を報告させる。
+特に `docs/spec` は 1 ファイルが数百 KB 規模（`02-poc-plan.md`・`05-tasks.md`）であり、`04-behavior/` も多数のファイルに分かれるため、main で通読しない。必ず explorer に対象のビヘイビア ID（旧 REQ-n）/ TASK-n を指定して抜粋を報告させる。
 
 ## パスベース切り替え表（調査）
 
