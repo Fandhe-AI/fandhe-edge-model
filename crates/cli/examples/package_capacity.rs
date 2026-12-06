@@ -98,38 +98,20 @@ fn main() -> std::process::ExitCode {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/temp_root.rs"]
+mod temp_root;
+
+#[cfg(test)]
 mod tests {
+    use super::temp_root::TempRoot;
     use super::*;
 
-    fn root() -> PathBuf {
-        // 予測可能なパスを再利用・上書きしない。一意なディレクトリを create_dir で排他作成し、
-        // ファイルは create_new で作る（衝突時は名前を変えて再試行）。
-        use std::io::Write as _;
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        for _ in 0..100 {
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos());
-            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir()
-                .join(format!("fandhe_cap_ex_{}_{nanos}_{n}", std::process::id()));
-            match std::fs::create_dir(&dir) {
-                Ok(()) => {
-                    std::fs::create_dir(dir.join("sub")).unwrap();
-                    let mut f = std::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(dir.join("sub").join("m.json"))
-                        .unwrap();
-                    f.write_all(b"{}").unwrap();
-                    return dir.canonicalize().unwrap();
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => panic!("create temp dir: {e}"),
-            }
-        }
-        panic!("could not create a unique temp dir");
+    /// `sub/m.json` を置いた一時ルート。Drop で消える。
+    fn root() -> TempRoot {
+        let root = TempRoot::new("fandhe_cap_ex");
+        std::fs::create_dir(root.path().join("sub")).unwrap();
+        std::fs::write(root.path().join("sub").join("m.json"), b"{}").unwrap();
+        root
     }
 
     /// REQ-39: Linux・macOS ではルート配下の相対パスは受理され、`..`・ルート外の絶対パス・
@@ -138,14 +120,15 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn req39_open_confined_accepts_inside_and_rejects_escapes() {
-        let root = root();
-        assert!(open_confined(&root, Path::new("sub/m.json")).is_ok());
+        let tmp = root();
+        let root = tmp.path();
+        assert!(open_confined(root, Path::new("sub/m.json")).is_ok());
         std::os::unix::fs::symlink(root.join("sub").join("m.json"), root.join("sub/in_link"))
             .unwrap();
-        assert!(open_confined(&root, Path::new("sub/in_link")).is_ok());
+        assert!(open_confined(root, Path::new("sub/in_link")).is_ok());
         std::os::unix::fs::symlink("/etc/passwd", root.join("sub/out_link")).unwrap();
         for bad in ["sub/out_link", "/etc/passwd", "../x", "sub/../../x"] {
-            let e = open_confined(&root, Path::new(bad)).unwrap_err();
+            let e = open_confined(root, Path::new(bad)).unwrap_err();
             assert_eq!(e.code, ExitCode::InvalidInput, "{bad}");
             assert!(e.message.starts_with("path rejected: "), "{bad}");
         }
@@ -155,8 +138,9 @@ mod tests {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     #[test]
     fn req39_open_confined_is_unsupported_on_other_platforms() {
-        let root = root();
-        let e = open_confined(&root, Path::new("sub/m.json")).unwrap_err();
+        let tmp = root();
+        let root = tmp.path();
+        let e = open_confined(root, Path::new("sub/m.json")).unwrap_err();
         assert_eq!(e.code, ExitCode::RuntimeError);
         assert_eq!(e.message, "path rejected: unsupported_platform");
     }
@@ -165,20 +149,22 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn req39_open_confined_rejects_linked_parent_outside_root() {
-        let root = root();
+        let tmp = root();
+        let root = tmp.path();
         std::os::unix::fs::symlink("/etc", root.join("escape")).unwrap();
-        let e = open_confined(&root, Path::new("escape/passwd")).unwrap_err();
+        let e = open_confined(root, Path::new("escape/passwd")).unwrap_err();
         assert_eq!(e.code, ExitCode::InvalidInput);
     }
 
     /// REQ-39: 引数件数の上限を超えたら、ファイルを開く前に InvalidInput で拒否する。
     #[test]
     fn req39_too_many_arguments_rejected_before_open() {
-        let root = root();
+        let tmp = root();
+        let root = tmp.path();
         let args: Vec<OsString> = (0..=MAX_ARGS)
             .map(|_| OsString::from("metadata=sub/m.json"))
             .collect();
-        let err = parse(&args, &root).unwrap_err();
+        let err = parse(&args, root).unwrap_err();
         assert_eq!(err.message, "too many arguments");
     }
 
@@ -186,11 +172,12 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn req21_missing_and_directory_are_invalid_input() {
-        let root = root();
-        let missing = open_confined(&root, Path::new("sub/none.json")).unwrap_err();
+        let tmp = root();
+        let root = tmp.path();
+        let missing = open_confined(root, Path::new("sub/none.json")).unwrap_err();
         assert_eq!(missing.code, ExitCode::InvalidInput);
         assert_eq!(missing.message, "path rejected: path_unresolvable");
-        let dir = open_confined(&root, Path::new("sub")).unwrap_err();
+        let dir = open_confined(root, Path::new("sub")).unwrap_err();
         assert_eq!(dir.code, ExitCode::InvalidInput);
         assert_eq!(dir.message, "path rejected: not_regular_file");
     }
@@ -200,8 +187,9 @@ mod tests {
     #[test]
     fn req21_non_utf8_argument_is_invalid_input() {
         use std::os::unix::ffi::OsStringExt;
-        let root = root();
+        let tmp = root();
+        let root = tmp.path();
         let arg = OsString::from_vec(b"metadata=\xff".to_vec());
-        assert!(parse(&[arg], &root).is_err());
+        assert!(parse(&[arg], root).is_err());
     }
 }

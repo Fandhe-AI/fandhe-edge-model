@@ -6,6 +6,9 @@
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
+#[path = "support/temp_root.rs"]
+mod temp_root;
+
 use fandhe_edge_cli::infer_supervisor::run_supervised;
 use fandhe_edge_core::exitcode::ExitCode;
 use fandhe_edge_guard::resource::{GuardedCommand, MemoryLimit, RunConfig, TimeLimit};
@@ -150,15 +153,12 @@ fn req39_within_limits_output_is_relayed() {
     );
 }
 
-/// 一時 cwd と、その下の空のプロジェクト `proj` を作る。
-fn package_project(case: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-    let cwd = std::fs::canonicalize(std::env::temp_dir())
-        .expect("temp")
-        .join(format!("fandhe-sup-{case}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&cwd);
-    let proj = cwd.join("proj");
-    std::fs::create_dir_all(&proj).expect("proj");
-    (cwd, proj)
+/// 一時 cwd（Drop で消える）と、その下の空のプロジェクト `proj` を作る。
+fn package_project(case: &str) -> (temp_root::TempRoot, std::path::PathBuf) {
+    let root = temp_root::TempRoot::new(&format!("fandhe-sup-{case}"));
+    let proj = root.path().join("proj");
+    std::fs::create_dir(&proj).expect("proj");
+    (root, proj)
 }
 
 /// 偽の package worker（`mode`）を 300 ms で kill させ、launch 前の記録に基づく後始末つきで監督する。
@@ -199,8 +199,9 @@ fn supervise_package(
 /// launch 前に無かったので親が片付ける。出力は `limit_exceeded` の固定語彙のまま。
 #[test]
 fn req39_issue662_killed_package_removes_staging_and_ledger_created_by_worker() {
-    let (cwd, proj) = package_project("kill");
-    let (code, text) = supervise_package("stage", &cwd, &proj);
+    let (root, proj) = package_project("kill");
+    let cwd = root.path();
+    let (code, text) = supervise_package("stage", cwd, &proj);
     assert_eq!(code, ExitCode::LimitExceeded);
     assert_eq!(
         text,
@@ -219,11 +220,12 @@ fn req39_issue662_killed_package_removes_staging_and_ledger_created_by_worker() 
 /// REQ-39・#662: launch 前からあったステージング・台帳は利用者の物として消さない。
 #[test]
 fn req39_issue662_killed_package_keeps_staging_and_ledger_that_existed_before_launch() {
-    let (cwd, proj) = package_project("keep");
+    let (root, proj) = package_project("keep");
+    let cwd = root.path();
     std::fs::create_dir(proj.join("package.staging")).expect("staging");
     std::fs::write(proj.join("package.staging").join("note"), b"x").expect("note");
     std::fs::write(proj.join("version_ledger.json"), b"old").expect("ledger");
-    let (code, _) = supervise_package("sleep", &cwd, &proj);
+    let (code, _) = supervise_package("sleep", cwd, &proj);
     assert_eq!(code, ExitCode::LimitExceeded);
     assert!(proj.join("package.staging").join("note").is_file());
     assert_eq!(
@@ -235,8 +237,9 @@ fn req39_issue662_killed_package_keeps_staging_and_ledger_that_existed_before_la
 /// REQ-39・#662: `package/` が出来ている場合、`package/` と対の台帳は消さない（ステージングだけ片付ける）。
 #[test]
 fn req39_issue662_killed_package_keeps_ledger_when_package_exists() {
-    let (cwd, proj) = package_project("published");
-    let (code, _) = supervise_package("publish", &cwd, &proj);
+    let (root, proj) = package_project("published");
+    let cwd = root.path();
+    let (code, _) = supervise_package("publish", cwd, &proj);
     assert_eq!(code, ExitCode::LimitExceeded);
     assert!(proj.join("package").is_dir());
     assert!(proj.join("version_ledger.json").is_file());
@@ -247,8 +250,9 @@ fn req39_issue662_killed_package_keeps_ledger_when_package_exists() {
 /// `runtime_error`。
 #[test]
 fn req39_issue662_crashed_package_removes_staging_created_by_worker() {
-    let (cwd, proj) = package_project("crash");
-    let (code, _) = supervise_package("crash", &cwd, &proj);
+    let (root, proj) = package_project("crash");
+    let cwd = root.path();
+    let (code, _) = supervise_package("crash", cwd, &proj);
     assert_eq!(code, ExitCode::RuntimeError);
     assert!(!proj.join("package.staging").exists());
 }
@@ -258,11 +262,12 @@ fn req39_issue662_crashed_package_removes_staging_created_by_worker() {
 #[test]
 fn req39_issue662_cleanup_does_not_follow_symlinks_out_of_project() {
     use fandhe_edge_cli::infer_supervisor::PackageRemnants;
-    let (cwd, proj) = package_project("symlink");
+    let (root, proj) = package_project("symlink");
+    let cwd = root.path();
     let outside = cwd.join("outside");
     std::fs::create_dir(&outside).expect("outside");
     std::fs::write(outside.join("keep"), b"x").expect("keep");
-    let remnants = PackageRemnants::snapshot(&cwd, std::path::Path::new("proj"))
+    let remnants = PackageRemnants::snapshot(cwd, std::path::Path::new("proj"))
         .expect("lock")
         .expect("project");
     std::os::unix::fs::symlink(&outside, proj.join("package.staging")).expect("staging link");

@@ -60,3 +60,6 @@ pub mod serve_layout;
 pub mod serve_stop;
 pub mod stage_output;
 pub mod stages;
+#[cfg(test)]
+#[path = "../tests/support/temp_root.rs"]
+mod temp_root;

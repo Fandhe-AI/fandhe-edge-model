@@ -1908,26 +1908,32 @@ mod tests {
     }
 
     /// 複写〜照合の間の差し替えを検査する構成（tokenizer.json 1 つと shard 1 つ）。
+    /// 作業域は `_root` の下に置き、Drop でまとめて消す（`_root` は最後に落ちるよう末尾に置く）。
     struct SwapCase {
         project: Project,
         staging: CreatedDir,
         meta: ArtifactMeta,
         refs: TokenizerPackageRefs,
         handles: ArtifactHandles,
+        _root: crate::temp_root::TempRoot,
     }
 
     fn swap_case(tag: &str) -> SwapCase {
-        let cwd = std::env::temp_dir().join(format!("package-swap-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&cwd);
-        std::fs::create_dir_all(&cwd).expect("cwd");
-        let project = Project::create(&cwd, Path::new("proj")).expect("project");
+        let root = crate::temp_root::TempRoot::new(&format!("package-swap-{tag}"));
+        let project = Project::create(root.path(), Path::new("proj")).expect("project");
         let staging = project
             .create_dir_tracked(PACKAGE_STAGING_DIR)
             .expect("staging");
-        let (tpath, tfile) = temp_vocab(&format!("{tag}-tok"), b"{}");
-        let (spath, sfile) = temp_vocab(&format!("{tag}-shard"), b"shard-bytes");
-        let (mpath, mfile) = temp_vocab(&format!("{tag}-meta"), b"{}");
-        let (opath, ofile) = temp_vocab(&format!("{tag}-onnx"), b"onnx");
+        let source = |name: &str, bytes: &[u8]| {
+            let path = root.path().join(name);
+            std::fs::write(&path, bytes).expect("write");
+            let file = File::open(&path).expect("open");
+            (path, file)
+        };
+        let (tpath, tfile) = source("tok", b"{}");
+        let (spath, sfile) = source("shard", b"shard-bytes");
+        let (mpath, mfile) = source("meta", b"{}");
+        let (opath, ofile) = source("onnx", b"onnx");
         let refs = TokenizerPackageRefs {
             tokenizer_file: "tokenizer.json".to_owned(),
             tokenizer_sha256: Sha256Digest::of_bytes(b"{}").to_hex(),
@@ -1959,6 +1965,7 @@ mod tests {
             .expect("meta"),
             refs,
             handles,
+            _root: root,
         }
     }
 

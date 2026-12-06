@@ -779,14 +779,10 @@ mod tests {
 
     /// 候補 2 に `qwen2_lora` の学習結果（共有 fixture の request・result）を置いた小さなプロジェクトを作る。
     #[cfg(unix)] // Project は Linux・macOS 限定（Windows は unsupported_platform）。
-    fn qwen2_project(case: &str) -> (std::path::PathBuf, Project) {
+    fn qwen2_project(case: &str) -> (crate::temp_root::TempRoot, Project) {
         use crate::project::{REQUEST_FILE, RESULT_FILE};
-        let cwd = std::fs::canonicalize(std::env::temp_dir())
-            .expect("temp")
-            .join(format!("fandhe-sup-peek-{case}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&cwd);
-        std::fs::create_dir_all(&cwd).expect("cwd");
-        let project = Project::create(&cwd, Path::new("proj")).expect("project");
+        let cwd = crate::temp_root::TempRoot::new(&format!("fandhe-sup-peek-{case}"));
+        let project = Project::create(cwd.path(), Path::new("proj")).expect("project");
         project.create_dir("candidates").expect("candidates");
         project.create_dir("candidates/2").expect("candidate");
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/train_contract");
@@ -809,7 +805,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn req39_issue662_peek_kind_reads_qwen2_lora_for_evaluate_and_package() {
-        let (cwd, project) = qwen2_project("kind");
+        let (root, project) = qwen2_project("kind");
+        let cwd = root.path();
         project
             .write_new(
                 SELECTION_FILE,
@@ -828,19 +825,19 @@ mod tests {
             previous_project_dir: None,
         };
         assert_eq!(
-            peek_evaluate_kind(&cwd, &evaluate(2)).as_deref(),
+            peek_evaluate_kind(cwd, &evaluate(2)).as_deref(),
             Some("qwen2_lora")
         );
         assert_eq!(
-            peek_package_kind(&cwd, &package).as_deref(),
+            peek_package_kind(cwd, &package).as_deref(),
             Some("qwen2_lora")
         );
         // 学習結果の無い候補・存在しないプロジェクトは `None`。
-        assert_eq!(peek_evaluate_kind(&cwd, &evaluate(0)), None);
+        assert_eq!(peek_evaluate_kind(cwd, &evaluate(0)), None);
         let missing = PackageArgs {
             project_dir: "nope".into(),
             ..package
         };
-        assert_eq!(peek_package_kind(&cwd, &missing), None);
+        assert_eq!(peek_package_kind(cwd, &missing), None);
     }
 }
