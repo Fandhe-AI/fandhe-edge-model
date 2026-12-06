@@ -12,7 +12,7 @@ edition = "2024"
 version = "0.1.0"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Fandhe-AI/fandhe-edge-model"
-# crates.io の公開名・公開方針は未確定（release.yml は無効化中）。
+# crates.io の公開名・公開方針は未確定（release.yml は公開可能な member が無いと対象の解決で止まる）。
 # 誤公開を防ぐため、当面すべての member crate で publish = false を継承する。
 publish = false
 
