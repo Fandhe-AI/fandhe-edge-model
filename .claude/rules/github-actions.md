@@ -103,11 +103,11 @@ description: >
    （`docs/spec` は private）
 5. キャッシュ: Rust は reusable workflow の `cache` か `Swatinem/rust-cache`（SHA 固定）。`python-ci.yml` は意図的に
    キャッシュ無効（汚染回避）なので変えない。キーの設計・保存条件は下の「キャッシュ方針」に従い、確認結果をコミット本文に書く
-6. サードパーティ action はコミット SHA で固定する（`Fandhe-AI/actions` のみ `@latest`）。`permissions` は最小権限・
+6. サードパーティ action はコミット SHA で固定する（`Fandhe-AI/actions` のみ `@latest`。`release.yml` の `crates-release.yml` は例外で SHA 固定。[ci](./ci.md)「ワークフロー変更時の注意」）。`permissions` は最小権限・
    `timeout-minutes` を設定し、`${{ }}` は `run` に直接埋め込まず `env` 経由（[ci](./ci.md)）
 7. 処理は Makefile / `scripts/` の共通コマンドを呼ぶ。CI 独自のロジックを `run:` に長く書かない（[makefile](./makefile.md)）
 8. lefthook と同じ検査を二重に置かない（[git-hooks](./git-hooks.md)）。重い検査の正は CI 側
-9. 変更後に `actionlint .github/workflows/*.yml` を通す（`release.yml` は `inputs` を無効化中のため既存の指摘がある）。
+9. 変更後に `actionlint .github/workflows/*.yml` を通す。
    PR の CI で所要時間を前後比較する
 
 ## キャッシュ方針

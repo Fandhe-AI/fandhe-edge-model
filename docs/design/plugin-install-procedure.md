@@ -158,7 +158,7 @@ serve --stop: {"status":"stopped"}
 3. `make test` と `make py-ci` を通す。
 4. main にマージした commit に注釈付きタグ `v<版>` を切って push する。タグの push は共有状態を変えるため、オーナーが実行するか明示承認を得てから行う。
 
-`release.yml`（crates.io）は無効化中で、本タグとは無関係。ビルド済みバイナリの配布は、Rust を使わない利用者へ広げる段で別に扱う（#726）。
+`release.yml`（crates.io）は本タグとは無関係（公開対象の crate はまだ無い）。ビルド済みバイナリの配布は、Rust を使わない利用者へ広げる段で別に扱う（#726）。
 
 ## 5. 制約・限界
 
