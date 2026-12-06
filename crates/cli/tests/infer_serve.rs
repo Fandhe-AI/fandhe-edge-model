@@ -27,6 +27,7 @@ use fandhe_edge_core::serve_protocol::{
 };
 
 use fandhe_edge_cli::serve::SOCKET_FILE;
+use fandhe_edge_cli::serve_stop::STOP_WAIT;
 
 /// 以前の版（#708）のソケットのファイル名。
 const LEGACY_SOCKET_FILE: &str = "serve.sock";
@@ -1527,14 +1528,21 @@ fn req39_stop_request_shape_is_strict() {
     let _ = fs::remove_dir_all(&ws);
 }
 
-/// 1 行を読んだら `reply`（無ければ何も返さない）を書く偽の常駐。`hold` が真なら 60 秒は接続を閉じない。
-fn fake_serve(dir: &Path, reply: Option<&'static str>, hold: bool) {
+/// 1 行を読んだら `reply`（無ければ何も返さない）を書く偽の常駐。`hold` が真なら自分からは 60 秒閉じず、
+/// 接続を受けてから相手が閉じるまで（相手の期限の分）を返す。
+fn fake_serve(
+    dir: &Path,
+    reply: Option<&'static str>,
+    hold: bool,
+) -> std::sync::mpsc::Receiver<Duration> {
     fs::create_dir_all(dir).expect("mkdir");
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).expect("chmod");
     let listener = UnixListener::bind(dir.join(SOCKET_FILE)).expect("bind");
+    let (tx, rx) = std::sync::mpsc::channel();
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
+            let accepted = Instant::now();
             let mut buf = [0u8; 4096];
             let n = stream.read(&mut buf).unwrap_or(0);
             if n > 0 {
@@ -1542,12 +1550,15 @@ fn fake_serve(dir: &Path, reply: Option<&'static str>, hold: bool) {
                     let _ = stream.write_all(r.as_bytes());
                 }
                 if hold {
-                    // 期限で打ち切らない `serve --stop` は、閉じた後の EOF で exit 0 になり試験が落ちる。
-                    thread::sleep(Duration::from_secs(60));
+                    // 期限で打ち切らない `serve --stop` は、こちらが閉じた後の EOF で exit 0 になり試験が落ちる。
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+                    while stream.read(&mut buf).is_ok_and(|n| n > 0) {}
+                    let _ = tx.send(accepted.elapsed());
                 }
             }
         }
     });
+    rx
 }
 
 /// REQ-21・#728: 受け付けたのに常駐が終わらなければ `limit_exceeded`（exit 20）、停止要求を知らない
@@ -1555,12 +1566,14 @@ fn fake_serve(dir: &Path, reply: Option<&'static str>, hold: bool) {
 #[test]
 fn req21_serve_stop_failures_map_to_exit_codes() {
     let dir = serve_dir("stop-fake-timeout");
-    fake_serve(&dir, Some("{\"status\":\"stopped\"}\n"), true);
+    let held = fake_serve(&dir, Some("{\"status\":\"stopped\"}\n"), true);
     let (code, stdout, took) = serve_stop(&dir);
     assert_eq!(code, Some(20), "{stdout}");
     assert!(stdout.contains("limit_exceeded"), "{stdout}");
-    // 接続は開いたままなので、exit 20 は自分の期限で打ち切った証し。経過時間は下限だけ見る（負荷で伸びる）。
     assert!(took >= Duration::from_millis(900), "{took:?}");
+    // 期限の長さは、負荷で伸びる起動を除いた「接続を受けてから閉じられるまで」で見る。
+    let held = held.recv_timeout(Duration::from_secs(5)).expect("held");
+    assert!(held < STOP_WAIT + Duration::from_secs(3), "{held:?}");
     remove_root(&dir);
 
     for (tag, reply) in [
@@ -1568,7 +1581,7 @@ fn req21_serve_stop_failures_map_to_exit_codes() {
         ("none", None),
     ] {
         let dir = serve_dir(&format!("stop-fake-{tag}"));
-        fake_serve(&dir, reply, false);
+        let _ = fake_serve(&dir, reply, false);
         let (code, stdout, _) = serve_stop(&dir);
         assert_eq!(code, Some(70), "{tag}: {stdout}");
         assert!(stdout.contains("runtime_error"), "{tag}: {stdout}");
