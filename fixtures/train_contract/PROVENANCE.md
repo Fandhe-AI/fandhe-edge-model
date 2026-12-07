@@ -91,7 +91,7 @@ contract.py`・`limits.py`・`artifact.py`・`guard.py`・`supervisor.py`）を
   オブジェクトでない・要素に正解ラベル（`label`）を紛れ込ませる・`input` 欠落・
   `input` が文字列でない・`id` が空／1025 文字・`id` 重複を、いずれも
   `invalid_request`／64 で拒否する（Python・Rust で一致）。
-  `time_limit_seconds_null`・`rss_limit_bytes_null`（PR #220 Bugbot 指摘対応）:
+  `time_limit_seconds_null`・`rss_limit_bytes_null`（PR #220 レビュー指摘対応）:
   キーが存在し値が JSON `null` の場合、両実装とも「省略時の既定値」へは
   解決せず `invalid_request` で拒否する（`contract.py::validate_request` の
   `raw.get(field, DEFAULT)` は値が `null` なら `DEFAULT` を使わず
