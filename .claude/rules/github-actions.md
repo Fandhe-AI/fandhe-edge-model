@@ -29,7 +29,7 @@ description: >
 ## 必須チェック
 
 - ruleset `main-protection` の必須チェック名の一覧は [ci](./ci.md) を参照する（`ci-complete`・`python-ci`・`lint-docs / *`・
-  `rust-ci (<os>) / *`・`rust-ci-default-features (<os>)`・`codex / *`・`Cursor Bugbot`）。集約ジョブは `ci-complete`
+  `rust-ci (<os>) / *`・`rust-ci-default-features (<os>)`・`codex / *`）。集約ジョブは `ci-complete`
 - **ジョブ名・ジョブ ID・matrix の OS・`name:` を変えない**。変えると旧名の必須チェックが報告されず、PR がマージ不能になる。
   変える場合は先に ruleset を新しい名前へ更新する（変更はユーザー判断。Agent は ruleset を変更しない）
 - ジョブを追加したら `ci-complete` の `needs` に加える。必須チェックへの追加は ruleset 側の作業（[ci](./ci.md)）
