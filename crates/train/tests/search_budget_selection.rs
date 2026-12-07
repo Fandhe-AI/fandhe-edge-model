@@ -1260,7 +1260,7 @@ fn task18_1_2_prediction_length_mismatch_is_recorded_and_search_continues() {
     );
 }
 
-/// (T7b・Cursor 指摘対応・REQ-27。issue #84 PR #238 レビュー) 予測列が入力より
+/// (T7b・レビュー指摘対応・REQ-27。issue #84 PR #238 レビュー) 予測列が入力より
 /// **多い**場合も、少ない場合（T7）・`id` が合わない場合（T8b・T8c）と同じく候補単位の
 /// `scoring_failed` になり、他の候補の記録が残って探索が続く（結果の解析が
 /// 結果全体を拒否して探索全体が `SearchError` で止まることはない）。
