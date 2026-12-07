@@ -1,5 +1,5 @@
 # 承認の台帳 2 つと本ファイルの持ち主（#774。2026-11-27 利用者の決定）。
-# ruleset `ledger-approval` が code owner の承認を必須にする。ここに無いファイルには持ち主を付けない。
+# 2026-12-08 の利用者の決定で ruleset `ledger-approval` を削除した（他の repo の設定に合わせるため）。持ち主の承認は必須でない。ここに無いファイルには持ち主を付けない。
 /dependency-approvals.json @yu-doly
 /unsafe-allowlist.json @yu-doly
 /.github/CODEOWNERS @yu-doly
