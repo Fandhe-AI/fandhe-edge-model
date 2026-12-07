@@ -21,10 +21,10 @@
       },
       {
         "name": "serde_json",
-        "version": "1.0.151",
-        "approved_on": "2026-09-27",
+        "version": "1.0.157",
+        "approved_on": "2026-12-07",
         "approved_by": "owner",
-        "record": "dependency-policy.md「承認済みの依存」表（2026-09-27 オーナー承認。PR #193・Issue #112 コメント 2026-09-29 に配置層追加の記録）",
+        "record": "dependency-policy.md「承認済みの依存」表（2026-09-27 オーナー承認。PR #193・Issue #112 コメント 2026-09-29 に配置層追加の記録。2026-12-07 に 1.0.151 → 1.0.157 への更新をオーナー承認。RUSTSEC-2026-0649・RUSTSEC-2026-0650 の解消）",
         "purpose": "JSON の読み書き",
         "layers": [
           "core",
