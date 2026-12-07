@@ -19,7 +19,7 @@
 
 ## 承認済みの依存（Rust）
 
-実装前に承認を得た依存の版と、その承認の記録。導入する PR は本表の版で `[workspace.dependencies]` に `=x.y.z` 固定し、承認の記録（「承認を求める際に提示する情報」の 1〜5 と承認日）を本表と下の「承認時に確認した推移的依存」に残して、台帳 `dependency-approvals.json` の `record`・`basis` からそこを指す（[dependency-approval-flow](../../docs/design/dependency-approval-flow.md) の手順 5）。AGENTS.md「依存の追加・更新」は、台帳と本表・推移的依存の節が同じ PR で依存の変更と合っているかを確かめる。台帳を変える PR には `.github/CODEOWNERS` の持ち主の承認が要る（AGENTS.md「台帳の持ち主」）。GitHub の承認は記録の確認で、事前の明示承認の代わりではない（#774）。表に無い依存・版の変更は改めて承認を得る。
+実装前に承認を得た依存の版と、その承認の記録。導入する PR は本表の版で `[workspace.dependencies]` に `=x.y.z` 固定し、承認の記録（「承認を求める際に提示する情報」の 1〜5 と承認日）を本表と下の「承認時に確認した推移的依存」に残して、台帳 `dependency-approvals.json` の `record`・`basis` からそこを指す（[dependency-approval-flow](../../docs/design/dependency-approval-flow.md) の手順 5）。AGENTS.md「依存の追加・更新」は、台帳と本表・推移的依存の節が同じ PR で依存の変更と合っているかを確かめる。台帳を変える PR に `.github/CODEOWNERS` の持ち主の承認は必須でない（2026-12-08 の利用者の決定で ruleset `ledger-approval` を削除した。AGENTS.md「台帳の持ち主」・#774）。承認の記録が本物か（記録どおりの承認が実際にあり、その範囲が今回の変更に及ぶか）は、誰も確かめない（2026-12-08 利用者の決定。自動開発を優先してリスクを受容）。事前の明示承認は変わらず要る。表に無い依存・版の変更は改めて承認を得る。
 
 | crate | 版 | 目的 | 配置する層 | ライセンス | 承認 |
 | ----- | -- | ---- | ---------- | ---------- | ---- |
