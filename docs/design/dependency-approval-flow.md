@@ -2,7 +2,7 @@
 
 REQ-38・TASK-38.3（#165）。依存の追加・更新・削除は通信を伴う操作（crates.io・PyPI からの取得）で、ユーザーの明示承認を経てから行う（[dependency-policy](../../.claude/rules/dependency-policy.md)）。承認を運用ルールだけに任せず、承認記録を台帳に残し、記録の無い依存変更を機械で止める。根拠は PoC-14・PoC-16 の依存追加運用（すべてユーザー承認済み）。
 
-証拠の種別: 照合ゲートの動作はテストハーネス（合成の変異を加えた pytest）で確認している。承認が本物かは機械でも自動レビューでも判定しない。2026-12-08 の利用者の決定で ruleset `ledger-approval` を削除したため、台帳を変える PR に `.github/CODEOWNERS` の持ち主の承認は必須でなく、承認の実在をサーバー側で確かめる仕組みは今は無い（AGENTS.md「台帳の持ち主」・#774）。承認の記録が本物か・範囲が差分と合うかは、マージ前にマージする担当が確かめる（疑わしければ開発者に確認する）。
+証拠の種別: 照合ゲートの動作はテストハーネス（合成の変異を加えた pytest）で確認している。2026-12-08 の利用者の決定で ruleset `ledger-approval` を削除したため、台帳を変える PR に `.github/CODEOWNERS` の持ち主の承認は必須でない（AGENTS.md「台帳の持ち主」・#774）。承認の記録が本物か（記録どおりの承認が実際にあり、その範囲が今回の変更に及ぶか）は、機械・自動レビュー・人の誰も確かめない（2026-12-08 利用者の決定。自動開発を優先してリスクを受容）。
 
 ## 構成要素
 
@@ -29,7 +29,7 @@ REQ-38・TASK-38.3（#165）。依存の追加・更新・削除は通信を伴�
 3. ユーザーが明示的に承認する。承認前には `cargo add`・`cargo update`・`uv add`・`uv lock`・`uv sync --upgrade` など通信を伴う操作を実行しない
 4. 承認後に操作を実行する（通信は承認の範囲に限る）
 5. `Cargo.toml`・`pyproject.toml`・lock の変更と同じコミットで、`dependency-approvals.json`（`direct` は承認日・`record`、推移的依存は `locked` の `basis`）と承認の記録（5 項目と承認日）を更新する。記録の中身は台帳の `record`・`basis` が指す先に置く（Rust の直接依存は dependency-policy.md の「承認済みの依存」表、推移的依存は同じ文書の「承認時に確認した推移的依存」。Python は `record`・`basis` に書いた `trainer/pyproject.toml` 冒頭コメントなど）。AGENTS.md「依存の追加・更新」は、台帳と記録が同じ PR で依存の変更と合っているかを確かめる
-   - 台帳を変える PR に `.github/CODEOWNERS` の持ち主の承認は必須でない（2026-12-08 の利用者の決定で ruleset `ledger-approval` を削除した。それまでは持ち主の承認を必須にしていた）。台帳の `record`・`basis` が指す承認の記録が本物か・今回の依存・版・配置する層と合うかは、マージ前にマージする担当が確かめる（疑わしければ開発者に確認する）。手順 3 の明示承認は変わらず要る
+   - 台帳を変える PR に `.github/CODEOWNERS` の持ち主の承認は必須でない（2026-12-08 の利用者の決定で ruleset `ledger-approval` を削除した。それまでは持ち主の承認を必須にしていた）。台帳の `record`・`basis` が指す承認の記録が本物か・今回の依存・版・配置する層に及ぶかは、誰も確かめない（2026-12-08 利用者の決定。自動開発を優先してリスクを受容）。手順 3 の明示承認は変わらず要る
 6. `make check-dependency-approvals` と `make ci` を通す。PR では python-ci が同じ照合を実行する
 
 ## PR チェックリスト（依存に触れる PR の本文に貼る）
@@ -48,6 +48,6 @@ REQ-38・TASK-38.3（#165）。依存の追加・更新・削除は通信を伴�
 - 通信なしの契約: 照合は `uv run --no-project --offline`（プロジェクトの同期・解決をしない。Python 本体が未導入ならダウンロードせず失敗）で実行する。`uv run --locked` は環境未構築時に同期（通信）しうるため使わない
 - lefthook の pre-commit は index（staged）の内容を一時ディレクトリへ書き出して照合する。作業ツリーだけを直して通すことはできない。最終の強制は CI（python-ci）。Python 側も `pyproject.toml` の直接依存が `uv.lock` に同じ版で現れることを照合する
 
-- 台帳を同じ PR で書き換えれば照合は通る。承認の実在をサーバー側で確かめる仕組みは今は無い（2026-12-08 の利用者の決定で ruleset `ledger-approval` を削除した。AGENTS.md「台帳の持ち主」）。承認の記録はマージ前にマージする担当が確かめる（疑わしければ開発者に確認する）
+- 台帳を同じ PR で書き換えれば照合は通る。承認の記録が本物かは誰も確かめない（2026-12-08 利用者の決定。自動開発を優先してリスクを受容）。同日に ruleset `ledger-approval` も削除した（AGENTS.md「台帳の持ち主」）
 - Makefile の lint ツール（markdownlint・yamllint・cargo-deny・uv 等）の固定版は照合の対象外
 - `.claude/settings.json` の permissions・PreToolUse hook で `cargo add` や `uv add` を実行前に確認させる案は、権限の変更にあたるため本 Issue の範囲外（ユーザー判断）
