@@ -21,15 +21,16 @@ description: >
     | `ci.yml` | `ubuntu-latest`・`macos-latest`・`windows-latest`（3 OS matrix）・`ci-complete` は `ubuntu-latest` | 3 OS 一級対応（OS 要件による例外） |
     | `python-ci.yml` | `macos-15` | MLX の arm64 wheel と拡張 ACL 検査が macOS 前提（OS 要件による例外） |
     | `update-external.yml`・`release.yml`・`main-red-notify.yml` | `ubuntu-latest` | — |
-    | `ai-review.yml` | preflight / post_feedback は `ubuntu-latest`、review は reusable workflow 既定の self-hosted `codex` 用途ラベル | 既存の例外。codex の資格情報が self-hosted 側にあり、fork PR は reusable 側が fail-closed で拒否する。新たな self-hosted 利用の追加は禁止 |
+    | `ai-review.yml` | preflight / post_feedback / `ai-review-gate` は `ubuntu-latest`（wrapper の `post-feedback-runner`）、review は呼び出し先（`ai-review-multi.yml`）が持つ provider ごとの self-hosted 専用 runner（ラベルは provider 名、local LLM は `llm`） | 既存の例外（組織承認済み。codex は 2026-08-07、antigravity は 2026-12-05、local LLM は 2026-12-06）。資格情報が self-hosted 側にあり、fork PR は reusable 側が fail-closed で拒否する。新たな self-hosted 利用の追加は禁止 |
 
+- ai-review の例外の範囲は、`ai-review.yml` が呼ぶ reusable workflow（`ai-review-multi.yml`）の review ジョブ（provider: codex・antigravity と、gate の外の local LLM）だけ。runner は非 root・sudo なし・docker.sock なし・PAT なし・1 ランナー 1 provider の専用で、適用条件・例外が及ばない範囲は Fandhe-AI/actions の `ai-review/docs/runner-exception.md` に従い、ここへ書き写さない。`preflight`・`post_feedback`・集約の `ai-review-gate` はこの例外を根拠に self-hosted 化しない
 - public リポジトリに新たに self-hosted を指定しない。例外を足す場合は fork PR の実行拒否が機械的に保証されることを確認し、
   理由をワークフロー冒頭に書く
 
 ## 必須チェック
 
 - ruleset `main-protection` の必須チェック名の一覧は [ci](./ci.md) を参照する（`ci-complete`・`python-ci`・`lint-docs / *`・
-  `rust-ci (<os>) / *`・`rust-ci-default-features (<os>)`・`codex / *`）。集約ジョブは `ci-complete`
+  `rust-ci (<os>) / *`・`rust-ci-default-features (<os>)`・`ai-review / ai-review-gate`）。集約ジョブは `ci-complete`。ai-review の必須は gate 1 本で、provider 別の check は必須に入れず autoMerge の `coveredChecks` で宣言する（[ci](./ci.md)「CI の構成」）
 - **ジョブ名・ジョブ ID・matrix の OS・`name:` を変えない**。変えると旧名の必須チェックが報告されず、PR がマージ不能になる。
   変える場合は先に ruleset を新しい名前へ更新する（変更はユーザー判断。Agent は ruleset を変更しない）
 - ジョブを追加したら `ci-complete` の `needs` に加える。必須チェックへの追加は ruleset 側の作業（[ci](./ci.md)）

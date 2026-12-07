@@ -2,7 +2,7 @@
 
 ## 本書の用途
 
-本書は `.github/workflows/ai-review.yml`（`Fandhe-AI/actions` の `ai-review` reusable workflow を呼ぶ wrapper。check 名 `codex / preflight`・`codex / review`・`codex / post_feedback`）が Codex による PR 自動レビューの基準として読む、リポジトリ固有のレビュー観点集である。
+本書は `.github/workflows/ai-review.yml`（`Fandhe-AI/actions` の `ai-review-multi.yml` を呼ぶ wrapper。必須の check 名は `ai-review / ai-review-gate`）が ai-review（codex・antigravity ほか）による PR 自動レビューの基準として読む、リポジトリ固有のレビュー観点集である。
 
 - 本書は日本語で記述する。プログラムの出力文字列（エラーメッセージ・ログ・CLI 出力・JSON）や識別子・コマンドは原語（英語）のままでよい
 - Rust の crate は `crates/<name>/` の 1 階層に置く（パッケージ名は `fandhe-edge-<name>`）。現在は `core`（共通コア）・`data`（データ契約）・`train`（学習ワーカーの Rust 側）・`eval`（評価器）・`runtime`（成果物・推論 SDK）・`cli`・`guard`（操作アダプター）の 7 つ。TUI・MCP の crate は後続 TASK で追加する。本書の層区分は spec の 6 層（共通コア・データ契約・学習ワーカー・評価器・成果物 / 推論 SDK・操作アダプター）に従う
@@ -11,7 +11,7 @@
 
 ### レビューに渡るもの
 
-自動レビュー（codex）に渡るのは、base コミットの本書・PR の差分・変更ファイル一覧と、PR head の作業ツリー・git の読み取り系コマンドの結果である。本書の他の節で「レビューに渡らない」「確かめられない」とあるのは、この項を指す。
+自動レビュー（codex・antigravity ほか）に渡るのは、base コミットの本書・PR の差分・変更ファイル一覧と、PR head の作業ツリー・git の読み取り系コマンドの結果である。本書の他の節で「レビューに渡らない」「確かめられない」とあるのは、この項を指す。
 
 - 効くのは **PR の base コミットの本書** である。本書への変更は当該 PR のレビューには反映されず、**マージ後の次の PR から実効** になる
 - 作業ツリーには `.claude/` が無い。レビューの基準として参照する文書（`.claude/rules/`・`docs/design/cli-contract.md`）は `git show <base>:<path>` で base の版を読む（PR 側の版を基準の根拠にしない。PR が書き換えた規約はマージ後の次の PR から効く）
@@ -25,7 +25,7 @@
 | 優先度 | 意味 | 判断基準 | 扱い |
 | ---- | ---- | ---- | ---- |
 | P0 | マージブロック | セキュリティ・ライセンス・評価契約・アーキテクチャ根幹の違反、または回帰検出の後退（下の「回帰検出の後退」）・実装済みを装う偽装など品質ゲートの破壊 | 修正するまでマージしない |
-| P1 | 強く推奨 | 規約違反・入出力契約の無承認変更・保守性の重大な低下 | 未対応のままマージ不可。直すのは差分で、スレッドへの返信・resolve では ai-review の codex ジョブは通らない。誤検出か基準の誤りと承認者が決めたら、その観点の本文を、どの PR にも当てる基準と条件で直す PR（特定の PR だけを通す記述は書かない）を先にマージし、元の PR は base を取り込んで push し直す（push で再レビューが走る）。本文を直す PR も止まるならマージせず、共通の仕組みの管理者に相談する |
+| P1 | 強く推奨 | 規約違反・入出力契約の無承認変更・保守性の重大な低下 | 未対応のままマージ不可。直すのは差分で、スレッドへの返信・resolve では ai-review の gate（`ai-review / ai-review-gate`）は通らない。誤検出か基準の誤りと承認者が決めたら、その観点の本文を、どの PR にも当てる基準と条件で直す PR（特定の PR だけを通す記述は書かない）を先にマージし、元の PR は base を取り込んで push し直す（push で再レビューが走る）。本文を直す PR も止まるならマージせず、共通の仕組みの管理者に相談する |
 | P2 | 提案 | 改善提案 | CI を fail させない。PR では直さず issue に集め、スレッドにその issue を挙げて resolve する。追跡先の issue が無いときは下の「P2 の起票待ち」に従う |
 
 P2 の起票待ち: 追跡先の issue が無く、起票の承認を待つ間は次のとおりにする。
@@ -256,12 +256,12 @@ make doctor      # 環境診断のみ（何も導入しない）
 | ---- | ---- | ---- |
 | 第三者 action の固定 | サードパーティ action はコミット SHA で固定されているか | P0 |
 | `Fandhe-AI/actions` の例外 | `Fandhe-AI/actions` は組織内（first-party）の上流リポジトリであり、上記「第三者 action の固定」の対象ではない。reusable workflow への参照は組織方針（2026-08-18 オーナー判断）により可変タグ `@latest` の使用が認められている。`@latest` の使用・SHA pin への置き換えを求める指摘をしない。`release.yml` が呼ぶ `crates-release.yml` は 40 桁の SHA で固定する（Trusted Publishing は呼ばれる側の ref を照合しないため、共通側の変更を SHA の更新 PR を経てから効かせる。actions の `docs/crates-release.md` §7.2）。この SHA 固定に `@latest` への置き換えを求める指摘もしない | 指摘しない（例外） |
-| runner 方針 | public リポジトリのため既定は GitHub ホステッドランナー。self-hosted の使用が許可されるのは `ai-review.yml` の `codex / review` ジョブ（組織承認済み例外）のみで、`codex / preflight`・`codex / post_feedback` を含む他ジョブ・他 workflow は GitHub ホステッドランナーになっているか | P0 |
+| runner 方針 | public リポジトリのため既定は GitHub ホステッドランナー。self-hosted の使用が許可されるのは `ai-review.yml` が呼ぶ reusable workflow の review ジョブ（provider: codex・antigravity と、gate の外の local LLM。組織承認済み例外。codex は 2026-08-07、antigravity は 2026-12-05、local LLM は 2026-12-06）のみで、`preflight`・`post_feedback`・`ai-review-gate` を含む他ジョブ・他 workflow は GitHub ホステッドランナーになっているか | P0 |
 | permissions | ワークフロー・ジョブの `permissions` が最小権限で明示されているか | P0 |
 | secrets の扱い | secrets が `pull_request` イベントのログへ出力されていないか。`${{ }}` を `run` へ直接埋め込まず `env` 経由で渡しているか | P0 |
 | `ci.yml` の現状 | `ci.yml` は稼働中（`workflow_dispatch`・`pull_request`・main への `push` で発火）で、集約ジョブ `ci-complete` と各ジョブの check（`lint-docs / *`・`rust-ci (<os>) / *`・`rust-ci-default-features (<os>)`）が必須チェックに登録されている。発火条件（`pull_request`・main への `push`）を外す・絞める差分がないか（外すと必須チェックが PR に報告されず、全 PR のマージがブロックされる）。ただし `pull_request` を必須チェックのある main 向け（`branches: [main]`）に絞るのは除く（必須チェックは main〔既定ブランチ〕にだけ付くため。組織の CI 方針・Fandhe-AI/actions#227）。ジョブ・check 名の観点は下 2 行で確認する | P1 |
 | `ci.yml` への変更 | `ci.yml` を変更する差分では、3 OS matrix（Linux・macOS・Windows）を維持しているか、集約ジョブ `ci-complete` の `needs` に全ジョブが含まれているか、本リポに存在しない `make` ターゲット・`scripts/` を前提にしたジョブが混入していないかを確認する | P1 |
-| 必須チェック名の変更 | ジョブ ID・`name:` の変更で check 名（`codex / *`・`python-ci`・`ci-complete`・`lint-docs / *`・`rust-ci (<os>) / *`・`rust-ci-default-features (<os>)`。matrix の OS の追加・削除を含む）が変わる差分に、ruleset の必須チェックの更新手順（マージ前の置換）がコミット本文に記載されているか。置換は当該 PR のマージ前に行う操作のため、`docs/design/` の手順書へ足しただけでは代わりにならず、コミット本文で確かめる（「レビューに渡るもの」）。旧名のまま残ると全チェック pass でもマージがブロックされる | P1 |
+| 必須チェック名の変更 | ジョブ ID・`name:` の変更で check 名（`ai-review / ai-review-gate`・`python-ci`・`ci-complete`・`lint-docs / *`・`rust-ci (<os>) / *`・`rust-ci-default-features (<os>)`。matrix の OS の追加・削除を含む）が変わる差分に、ruleset の必須チェックの更新手順（マージ前の置換）がコミット本文に記載されているか。置換は当該 PR のマージ前に行う操作のため、`docs/design/` の手順書へ足しただけでは代わりにならず、コミット本文で確かめる（「レビューに渡るもの」）。旧名のまま残ると全チェック pass でもマージがブロックされる | P1 |
 | 台帳の持ち主 | `dependency-approvals.json`・`unsafe-allowlist.json`・`.github/CODEOWNERS` の変更は、ruleset `ledger-approval`（main の保護とは別）により `.github/CODEOWNERS` の持ち主の承認が要る。作成者が唯一の持ち主の利用者である PR は、作成者が自分の PR を承認できないため、利用者が管理者の例外でマージする。別の人が作った PR は、持ち主の承認で通常どおりマージできる。AI は例外を使わない（2026-11-27 利用者の決定・#774）。承認と例外でのマージの有無は差分から確かめられないため指摘しない。`.github/CODEOWNERS` からこの 3 つの指定を外す・持ち主を変える・後ろの行で上書きする・パターンを狭める差分がないか | P1 |
 | `release.yml` | `workflow_dispatch` 限定で、Fandhe-AI/actions の `crates-release.yml` を呼ぶ。全 member が `publish = false`（crates.io の公開名・公開方針は未確定）のため公開対象は 0 件で、実行しても package ジョブの対象の解決で失敗する（fail-closed）。公開対象が 0 件であること自体は指摘しない。environment `crates-io-release`（required reviewers・main のみの deployment branch policy）が未作成であることも、公開対象が 0 件の間に限り指摘しない。member の `publish = false` を外す・公開対象を足す差分では、environment の作成と保護ルールをマージ前に人が確かめる旨がコミット本文にあるかを確かめ、無ければ P1 とする（environment の有無は差分から確かめられないため）。呼び出しジョブの `permissions` が `contents: read` を超える差分（`auth: token` での `id-token: write` を含む）・`secrets: inherit`・`uses:` を SHA 以外へ変える差分は、上の「permissions」「secrets の扱い」の優先度で指摘する | 指摘しない（既知の暫定状態） |
 | `macos-15` ランナーの指定 | GitHub 公式ドキュメント（https://docs.github.com/en/actions/using-github-hosted-runners/using-github-hosted-runners/about-github-hosted-runners の標準ランナー一覧）では、`macos-15`・`macos-latest` は ARM64（Apple Silicon）、Intel（x64）は `macos-15-intel`・`macos-13` 等の別ラベルである。したがって arm64 が必要なジョブの `runs-on: macos-15` は適切なラベルであり、arm64 用ラベルへの変更を求める指摘をしない。Intel 系ラベル（`-intel`・`-large`・`macos-13`）で arm64 を要するジョブを動かす差分は通常どおり P1 とする | 指摘しない（公式ドキュメントに基づく） |
