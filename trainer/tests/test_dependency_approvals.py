@@ -128,10 +128,10 @@ def test_req38_git_source_in_lock_fails(repo: Path, capsys: Capture) -> None:
     assert ("forbidden_source", "g") in kinds(payload)
 
 
-@pytest.mark.parametrize("spec_text", ['"^1.0.151"', '">=1.0"', '"1.0.151"'])
+@pytest.mark.parametrize("spec_text", ['"^1.0.157"', '">=1.0"', '"1.0.157"'])
 def test_req38_range_pin_fails(repo: Path, capsys: Capture, spec_text: str) -> None:
     """範囲指定・`=` 無しの版は完全固定違反で exit 10。"""
-    edit(repo, "Cargo.toml", 'serde_json = "=1.0.151"', f"serde_json = {spec_text}")
+    edit(repo, "Cargo.toml", 'serde_json = "=1.0.157"', f"serde_json = {spec_text}")
     code, payload = run(repo, capsys)
     assert code == 10
     assert ("pin_violation", "serde_json") in kinds(payload)
@@ -417,8 +417,8 @@ def test_req38_workspace_feature_change_fails(repo: Path, capsys: Capture) -> No
     edit(
         repo,
         "Cargo.toml",
-        'serde_json = "=1.0.151"',
-        'serde_json = { version = "=1.0.151", features = ["preserve_order"] }',
+        'serde_json = "=1.0.157"',
+        'serde_json = { version = "=1.0.157", features = ["preserve_order"] }',
     )
     code, payload = run(repo, capsys)
     assert code == 10
@@ -636,19 +636,19 @@ def test_req38_python_build_requires_needs_build_layer(repo: Path, capsys: Captu
 @pytest.mark.parametrize(
     "spec",
     [
-        '{ version = "=1.0.151", features = "preserve_order" }',
-        '{ version = "=1.0.151", features = ["a", 1] }',
-        '{ version = "=1.0.151", features = 1 }',
-        '{ version = "=1.0.151", default-features = "false" }',
-        '{ version = "=1.0.151", default-features = 0 }',
-        '{ version = "=1.0.151", default-features = false, default_features = false }',
+        '{ version = "=1.0.157", features = "preserve_order" }',
+        '{ version = "=1.0.157", features = ["a", 1] }',
+        '{ version = "=1.0.157", features = 1 }',
+        '{ version = "=1.0.157", default-features = "false" }',
+        '{ version = "=1.0.157", default-features = 0 }',
+        '{ version = "=1.0.157", default-features = false, default_features = false }',
     ],
 )
 def test_req38_cargo_malformed_feature_config_is_invalid_input(
     repo: Path, capsys: Capture, spec: str
 ) -> None:
     """features・default-features の型不正は黙って読み替えず exit 64（REQ-38）。"""
-    edit(repo, "Cargo.toml", 'serde_json = "=1.0.151"', f"serde_json = {spec}")
+    edit(repo, "Cargo.toml", 'serde_json = "=1.0.157"', f"serde_json = {spec}")
     assert run(repo, capsys)[0] == 64
 
 
@@ -768,12 +768,12 @@ def test_req38_cargo_pin_only_accepts_plain_x_y_z(pin: str) -> None:
     assert mod.CARGO_PIN_RE.fullmatch("=1.2.3") is not None
 
 
-@pytest.mark.parametrize("pin", ["=1.0.151-alpha", "=1.0.151+meta"])
+@pytest.mark.parametrize("pin", ["=1.0.157-alpha", "=1.0.157+meta"])
 def test_req38_cargo_prerelease_pin_in_manifest_fails(
     repo: Path, capsys: Capture, pin: str
 ) -> None:
     """manifest の `=x.y.z-pre` / `=x.y.z+meta` は pin_violation で exit 10（REQ-38）。"""
-    edit(repo, "Cargo.toml", 'serde_json = "=1.0.151"', f'serde_json = "{pin}"')
+    edit(repo, "Cargo.toml", 'serde_json = "=1.0.157"', f'serde_json = "{pin}"')
     code, payload = run(repo, capsys)
     assert code == 10
     assert ("pin_violation", "serde_json") in kinds(payload)
