@@ -201,9 +201,6 @@ jobs:
           always-run-globs: |
             .claude/hooks/**
             .claude/settings*.json
-      # 以降の step は run が false のときだけ省略する（ジョブは success。`== 'true'` にしない:
-      # 出力が欠けたときに省略してしまうため）。toolchain・cache はこの後の clippy・test だけが使う
-      # stable（rust-toolchain.toml の channel = "stable" を単一真実源として追従）
       # 依存の承認台帳（#165）と unsafe の許可リスト（#335）の照合。これまで PR では python-ci（macos-15）の
       # pytest 経由で効いていたが、python-ci を main への push だけにした（2026-12-08）ため、PR でも
       # 効くように ubuntu の leg で照合スクリプトを直接実行する（標準ライブラリのみ・読み取り専用・通信なし。
@@ -214,6 +211,9 @@ jobs:
       - name: unsafe の許可リストを照合する
         if: runner.os == 'Linux'
         run: python3 -I scripts/check_unsafe_allowlist.py --root .
+      # 以降の step は run が false のときだけ省略する（ジョブは success。`== 'true'` にしない:
+      # 出力が欠けたときに省略してしまうため）。toolchain・cache はこの後の clippy・test だけが使う
+      # stable（rust-toolchain.toml の channel = "stable" を単一真実源として追従）
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         if: steps.paths.outputs.run != 'false'
         with:

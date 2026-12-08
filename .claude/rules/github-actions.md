@@ -82,18 +82,17 @@ description: >
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     ```
 
+  deploy / release / publish / タグ更新の workflow（`release.yml` など）は途中で打ち切らない。`release.yml`・`update-external.yml` は
+  直列化のために固定の `group` と `cancel-in-progress: false` を続ける（二重に実行しない）。
+  例外: `main-red-notify.yml`（`workflow_run` で起動）は `concurrency` を付けない（`cancel-in-progress: false` でも待機枠の
+  置き換えで新しい run の完了通知が取り消され、取りこぼすため。Fandhe-AI/actions の `main-red-issue/README.md`）
 - PR の OS: PR の CI は ubuntu だけで走らせる（2026-12-08 の組織の決定。macOS・Windows の待ちで PR がマージできなく
   なっていたため）。`ci.yml` の `rust-ci`・`rust-ci-default-features` は matrix の `os` をイベントで切り替え
   （`${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') }}`）、
   PR では macOS・Windows の leg を作らない（skipped の check も残らない。ジョブレベルの `if` は使わない）。macOS 専用の
   `python-ci.yml` は PR で発火させない。main への push の失敗は `main-red-notify.yml` が Issue にし、revert を含めて
   直ちに是正する。PR で mlx・ruff・pytest・`make test-trainer-integration` が走らないことは受容済み（ローカルの
-  `make ci` で同じ検査を実行できる）。リリース用の `release.yml` は従来どおり全 OS
-
-  deploy / release / publish / タグ更新の workflow（`release.yml` など）は途中で打ち切らない。`release.yml`・`update-external.yml` は
-  直列化のために固定の `group` と `cancel-in-progress: false` を続ける（二重に実行しない）。
-  例外: `main-red-notify.yml`（`workflow_run` で起動）は `concurrency` を付けない（`cancel-in-progress: false` でも待機枠の
-  置き換えで新しい run の完了通知が取り消され、取りこぼすため。Fandhe-AI/actions の `main-red-issue/README.md`）
+  `make ci` で同じ検査を実行できる）。リリース用の `release.yml` は本方針の対象外で変更しない
 - schedule は必要最小の頻度。現状 `update-external.yml` が日次 1 回（`0 0 * * *`）。増やさない
 - draft PR のスキップはしない。ジョブレベルの `if` は必須チェックの報告を欠かすため（上記）。`ai-review.yml` の
   `opened / synchronize / reopened` も変更しない
