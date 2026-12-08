@@ -10,9 +10,9 @@ REQ-38・TASK-38.3（#165）。依存の追加・更新・削除は通信を伴�
 | ---- | ---- |
 | `dependency-approvals.json`（リポジトリルート） | 承認台帳。`direct`（manifest に直接書く依存。承認日・承認者・記録の参照・目的・配置する層）と `locked`（lock にだけ現れる推移的依存。根拠）を、`cargo` と `pypi` ごとに持つ |
 | `scripts/check_dependency_approvals.py` | manifest・lock と台帳を照合する（標準ライブラリのみ・読み取り専用・通信なし）。終了コードは 0（全件承認済み）・10（未承認・固定違反・余分な記録）・64（形式不正）・70（予期しない例外） |
-| `make check-dependency-approvals` | 上記の実行口。`make ci` の前提に含まれる |
+| `make check-dependency-approvals` | 上記の実行口。`make ci` の前提に含まれる。PR の CI では `ci.yml` の `rust-ci-default-features (ubuntu-latest)` が同じスクリプトを直接実行する（2026-12-08 から） |
 | lefthook の pre-commit `dependency-approvals` | 依存ファイル・台帳が staged のときに照合する |
-| `trainer/tests/test_dependency_approvals.py` | 実リポジトリの照合と、未承認・範囲指定・git source・台帳破損などの陰性対照。python-ci（`make py-ci`）で全 PR に効く |
+| `trainer/tests/test_dependency_approvals.py` | 実リポジトリの照合と、未承認・範囲指定・git source・台帳破損などの陰性対照。python-ci（`make py-ci`）で main への push ごとに実行する（2026-12-08 から python-ci は PR で実行しない） |
 
 ## 照合する内容
 
@@ -30,7 +30,7 @@ REQ-38・TASK-38.3（#165）。依存の追加・更新・削除は通信を伴�
 4. 承認後に操作を実行する（通信は承認の範囲に限る）
 5. `Cargo.toml`・`pyproject.toml`・lock の変更と同じコミットで、`dependency-approvals.json`（`direct` は承認日・`record`、推移的依存は `locked` の `basis`）と承認の記録（5 項目と承認日）を更新する。記録の中身は台帳の `record`・`basis` が指す先に置く（Rust の直接依存は dependency-policy.md の「承認済みの依存」表、推移的依存は同じ文書の「承認時に確認した推移的依存」。Python は `record`・`basis` に書いた `trainer/pyproject.toml` 冒頭コメントなど）。AGENTS.md「依存の追加・更新」は、台帳と記録が同じ PR で依存の変更と合っているかを確かめる
    - 台帳を変える PR に `.github/CODEOWNERS` の持ち主の承認は必須でない（2026-12-08 の利用者の決定で ruleset `ledger-approval` を削除した。それまでは持ち主の承認を必須にしていた）。台帳の `record`・`basis` が指す承認の記録が本物か・今回の依存・版・配置する層に及ぶかは、誰も確かめない（2026-12-08 利用者の決定。自動開発を優先してリスクを受容）。手順 3 の明示承認は変わらず要る
-6. `make check-dependency-approvals` と `make ci` を通す。PR では python-ci が同じ照合を実行する
+6. `make check-dependency-approvals` と `make ci` を通す。PR では `ci.yml` の `rust-ci-default-features (ubuntu-latest)` が同じ照合を実行する
 
 ## PR チェックリスト（依存に触れる PR の本文に貼る）
 
@@ -46,7 +46,7 @@ REQ-38・TASK-38.3（#165）。依存の追加・更新・削除は通信を伴�
 ## 限界
 
 - 通信なしの契約: 照合は `uv run --no-project --offline`（プロジェクトの同期・解決をしない。Python 本体が未導入ならダウンロードせず失敗）で実行する。`uv run --locked` は環境未構築時に同期（通信）しうるため使わない
-- lefthook の pre-commit は index（staged）の内容を一時ディレクトリへ書き出して照合する。作業ツリーだけを直して通すことはできない。最終の強制は CI（python-ci）。Python 側も `pyproject.toml` の直接依存が `uv.lock` に同じ版で現れることを照合する
+- lefthook の pre-commit は index（staged）の内容を一時ディレクトリへ書き出して照合する。作業ツリーだけを直して通すことはできない。最終の強制は CI（PR は `rust-ci-default-features (ubuntu-latest)`、main への push は python-ci も）。Python 側も `pyproject.toml` の直接依存が `uv.lock` に同じ版で現れることを照合する
 
 - 台帳を同じ PR で書き換えれば照合は通る。承認の記録が本物かは誰も確かめない（2026-12-08 利用者の決定。自動開発を優先してリスクを受容）。同日に ruleset `ledger-approval` も削除した（AGENTS.md「台帳の持ち主」）
 - Makefile の lint ツール（markdownlint・yamllint・cargo-deny・uv 等）の固定版は照合の対象外

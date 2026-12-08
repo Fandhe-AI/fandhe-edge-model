@@ -5,21 +5,20 @@ name: Python CI
 #
 # ci.yml とは別ファイルにしている理由: 学習ワーカーは Rust workspace と独立して
 # 先に用意できたため、ci.yml の有効化（#31）を待たずに本 workflow だけ先行して
-# 有効化した。ci.yml は現在稼働中で、必須チェックは `ci-complete` に集約している。
-# 本 workflow のジョブ（python-ci）は独立した必須チェックのまま残しており、
-# ci.yml の `ci-complete` 集約 needs への統合は検討中（統合する場合は ruleset の
-# 必須チェックから python-ci を外す作業と同時に行う）。
+# 有効化した。
 #
-# 実行コストの削減: macOS runner は課金倍率が高いため、実行に影響しないファイル
-# （.claude/・.agents/・skills-lock.json・CLAUDE.md・AGENTS.md・README.md・LICENSE-*）のみを変更する
-# PR（日次のスキル同期 PR 等）では、ジョブ内の変更検知（scripts/ci-docs-only.sh）で重いステップを
-# 省略する。ジョブ自体は成功として報告されるため、必須チェック名 python-ci は維持される。
+# PR では実行しない（2026-12-08 の組織の決定。PR の CI は ubuntu だけにし、macOS は
+# main への push で走らせる。macOS の待ちで PR がマージできなくなっていたため）。
+# main への push と workflow_dispatch で実行し、main の失敗は main-red-notify.yml の
+# notify-python が Issue にする。PR に check を報告しないため、python-ci は ruleset の
+# 必須チェックに入れない。PR では mlx・ruff・pytest・make test-trainer-integration の
+# 検査が走らない（受容済み。ローカルの `make ci` で同じ検査を実行できる）。
 #
-# paths フィルタを付けない理由: 本 workflow のジョブ名（python-ci）は
-# ruleset `main-protection` の必須チェックに登録しているため、trainer/ 以外
-# のみを変更する PR でも本 workflow 自体は必ず発火し「成功」を報告できる必要がある
-# （paths フィルタで発火自体をスキップすると、必須チェックとして登録した場合に
-# その PR がいつまでも「保留中」のまま扱われ、マージがブロックされ続ける）。
+# 変更検知（scripts/ci-docs-only.sh）は pull_request 以外では常に全ステップ実行に倒すため、
+# 現在の発火条件では常に全ステップを実行する（PR に戻すときのために残している）。
+#
+# paths フィルタを付けない理由: main への push は変更ファイルによらず全体を検査する
+# （組織の CI 方針 Fandhe-AI/actions#227）。
 #
 # MLX（macOS arm64 ランナー）について: TASK-19.2（既定候補 C3）の実装で
 # trainer/pyproject.toml の dependencies に mlx・numpy・onnx を追加した。
@@ -52,10 +51,6 @@ name: Python CI
 # ジョブ・トリガー・runner の追加や変更は .claude/rules/github-actions.md に従う。
 
 on:
-  pull_request:
-    # 必須チェックは main にだけ付き、PR のときだけステップを省略するため main 向けに絞る（ci.yml と同じ。
-    # 向き先を main へ付け替えた PR は `edited` のため起動しない。push か close/reopen で起動する）
-    branches: [main]
   push:
     # main への push でも Python の検査を全体で実行する（組織の CI 方針 Fandhe-AI/actions#227）。
     # paths は付けず、scripts/ci-docs-only.sh は pull_request 以外では常に全ステップ実行に倒す
@@ -65,15 +60,15 @@ on:
 permissions:
   contents: read
 
-# 組織の CI 方針（Fandhe-AI/actions#227）の標準形（.claude/rules/github-actions.md「発火条件」。ci.yml と同じ）。
-# PR は PR 番号ごとの group で新しい実行が古い実行を打ち切る。workflow_dispatch は run ごとの group で打ち切らない
-# （main への push は ref ごとの group で、新しい push が古い実行を打ち切る。
-# 最新の push が全体を検査する）
+# 組織の CI 方針（Fandhe-AI/actions#227）の標準形の group（.claude/rules/github-actions.md「発火条件」。ci.yml と同じ）。
+# main への push は ref ごとの group で打ち切らない（実行中の 1 本 + 最新の 1 本の待ち。実行中の run を取り消さずに
+# main-red-notify.yml へ結果を届ける）。workflow_dispatch は run ごとの group で打ち切らない。
+# PR では発火しないので cancel-in-progress は常に false
 # 標準形の式を組織の他 repo と同じ 1 行のまま保つため、この concurrency のブロック（3 行）だけ行長の検査を外す
 # yamllint disable rule:line-length
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+  cancel-in-progress: false
 # yamllint enable rule:line-length
 
 jobs:

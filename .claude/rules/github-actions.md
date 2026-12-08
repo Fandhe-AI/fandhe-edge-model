@@ -18,8 +18,8 @@ description: >
 
     | ワークフロー | runner | 理由 |
     | --- | --- | --- |
-    | `ci.yml` | `ubuntu-latest`・`macos-latest`・`windows-latest`（3 OS matrix）・`ci-complete` は `ubuntu-latest` | 3 OS 一級対応（OS 要件による例外） |
-    | `python-ci.yml` | `macos-15` | MLX の arm64 wheel と拡張 ACL 検査が macOS 前提（OS 要件による例外） |
+    | `ci.yml` | PR は `ubuntu-latest` だけ。main への push・`workflow_dispatch` は `ubuntu-latest`・`macos-latest`・`windows-latest`（3 OS matrix）・`ci-complete` は `ubuntu-latest` | 3 OS 一級対応（OS 要件による例外）。macOS・Windows は main への push で検証する（下の「PR の OS」） |
+    | `python-ci.yml`（main への push・`workflow_dispatch` だけ） | `macos-15` | MLX の arm64 wheel と拡張 ACL 検査が macOS 前提（OS 要件による例外） |
     | `update-external.yml`・`release.yml`・`main-red-notify.yml` | `ubuntu-latest` | — |
     | `ai-review.yml` | preflight / post_feedback / `ai-review-gate` は `ubuntu-latest`（wrapper の `post-feedback-runner`）、review は呼び出し先（`ai-review-multi.yml`）が持つ provider ごとの self-hosted 専用 runner（ラベルは provider 名、local LLM は `llm`） | 既存の例外（組織承認済み。codex は 2026-08-07、antigravity は 2026-12-05、local LLM は 2026-12-06）。資格情報が self-hosted 側にあり、fork PR は reusable 側が fail-closed で拒否する。新たな self-hosted 利用の追加は禁止 |
 
@@ -29,8 +29,8 @@ description: >
 
 ## 必須チェック
 
-- ruleset `main-protection` の必須チェック名の一覧は [ci](./ci.md) を参照する（`ci-complete`・`python-ci`・`lint-docs / *`・
-  `rust-ci (<os>) / *`・`rust-ci-default-features (<os>)`・`ai-review / ai-review-gate`）。集約ジョブは `ci-complete`。ai-review の必須は gate 1 本で、provider 別の check は必須に入れず autoMerge の `coveredChecks` で宣言する（[ci](./ci.md)「CI の構成」）
+- ruleset `main-protection` の必須チェック名の一覧は [ci](./ci.md) を参照する（`ci-complete`・`lint-docs / *`・
+  `rust-ci (ubuntu-latest) / *`・`rust-ci-default-features (ubuntu-latest)`・`ai-review / ai-review-gate`）。PR に出ない macOS・Windows の check と `python-ci` は必須にしない。集約ジョブは `ci-complete`。ai-review の必須は gate 1 本で、provider 別の check は必須に入れず autoMerge の `coveredChecks` で宣言する（[ci](./ci.md)「CI の構成」）
 - **ジョブ名・ジョブ ID・matrix の OS・`name:` を変えない**。変えると旧名の必須チェックが報告されず、PR がマージ不能になる。
   変える場合は先に ruleset を新しい名前へ更新する（変更はユーザー判断。Agent は ruleset を変更しない）
 - ジョブを追加したら `ci-complete` の `needs` に加える。必須チェックへの追加は ruleset 側の作業（[ci](./ci.md)）
@@ -43,11 +43,11 @@ description: >
 - 必須チェックを持つ workflow の `pull_request` は main 向け（`branches: [main]`）に絞ってよい（必須チェックは ruleset `main-protection` で
   main〔既定ブランチ〕にだけ付く。ruleset が main 以外のブランチを対象にしたら見直す）。PR のときだけステップを省略する workflow は main 向けに絞る（check-run は head の commit に
   付くため、別の向き先の PR の省略結果が main の必須チェックを満たさないようにする。組織の CI 方針・Fandhe-AI/actions#227）。
-  `ci.yml`・`python-ci.yml` は main 向けに絞っている。向き先を main へ付け替えた PR は `edited` のため CI が起動しない
+  `ci.yml` は main 向けに絞っている（`python-ci.yml` は PR では発火しない）。向き先を main へ付け替えた PR は `edited` のため CI が起動しない
   （push か close/reopen で起動する）。`edited` は `types` に足さない（タイトル・本文の編集のたびに全体が走る）
 - 必須チェックを含む workflow に **workflow 単位の `paths` / `paths-ignore` を `pull_request` へ付けない**
   （発火しないと pending のままマージ不能になる）。実行を減らしたいときは、ジョブ内の変更検知でステップを省略し、
-  ジョブ自体は成功で終える（例: `python-ci.yml` の `scripts/ci-docs-only.sh`、`ci.yml` の Fandhe-AI/actions の `changed-paths`）。
+  ジョブ自体は成功で終える（例: `ci.yml` の Fandhe-AI/actions の `changed-paths`）。
   `push`（main）にも `paths` / `paths-ignore` を付けない（main への push は変更ファイルによらず全体を検査する。Fandhe-AI/actions#227）。省略するのは PR だけ
 - 現行の省略（いずれも `pull_request` の run だけ。ジョブ・check 名は変えず、ジョブは success で終える）
 
@@ -55,7 +55,7 @@ description: >
     | --- | --- | --- | --- |
     | `rust-ci (<os>)` | reusable `rust-base-ci` の `skip-globs` / `always-run-globs`（内部で `changed-paths`） | fmt / clippy / test の toolchain・cache・cargo（`deny` は省略しない） | `.agents/**`・`.claude/**`・`skills-lock.json`・`CLAUDE.md`・`AGENTS.md`・`README.md`・`LICENSE-APACHE`・`LICENSE-MIT`・`docs/**`（`.claude/hooks/**`・`.claude/settings*.json` は全体実行） |
     | `rust-ci-default-features (<os>)` | checkout（`fetch-depth: 2`）直後の `changed-paths`（`if: steps.paths.outputs.run != 'false'`） | toolchain・cache・clippy・test | `rust-ci` と同じ |
-    | `python-ci` | `scripts/ci-docs-only.sh` | setup-uv・`make py-ci`・toolchain・`make test-trainer-integration`（arm64 と `trainer/pyproject.toml` の fail-closed 検査は省略しない） | `.claude/**`・`.agents/**`・`skills-lock.json`・`CLAUDE.md`・`AGENTS.md`・`README.md`・`LICENSE-*`（`docs/**` は pytest が `docs/design/*.md` を読むため入れない） |
+    | `python-ci`（現在は PR で発火しないため使われない。PR に戻すときの形） | `scripts/ci-docs-only.sh` | setup-uv・`make py-ci`・toolchain・`make test-trainer-integration`（arm64 と `trainer/pyproject.toml` の fail-closed 検査は省略しない） | `.claude/**`・`.agents/**`・`skills-lock.json`・`CLAUDE.md`・`AGENTS.md`・`README.md`・`LICENSE-*`（`docs/**` は pytest が `docs/design/*.md` を読むため入れない） |
 
   Rust の 2 ジョブの `docs/**` は、`crates/` の `include_str!`・`include_bytes!`・`CARGO_MANIFEST_DIR` 起点の読み込みが
   `fixtures/`・`scripts/` だけで `docs/` を読まないことを `git grep` で確かめて入れた（`docs/spec` は submodule で CI では取得しない）。
@@ -70,15 +70,25 @@ description: >
   （省略するステップが読む検証用のハッシュ）・CI が使う検証用の台帳（`dependency-approvals.json`・`unsafe-allowlist.json`）は含めない。チェックサム検証・署名・権限の判定、シンボル検査（シンボリックリンク〔`changed-paths` の `symlink-in-tree` を含む〕・公開シンボルの検査）、SHA 固定の検査、シークレット・fork 経路に関する検査は
   弱めない（判定の条件・対象を変えない）。依存の監査（`cargo deny`）・シークレットの検査・SHA 固定と `permissions` の検査のステップは `pull_request` でも省略しない。省略は `pull_request` の run に限り、それ以外の run（main への push・`workflow_dispatch`）と差分を判定できないときは全部実行する
   （Fandhe-AI/actions#227）
-- 検証の workflow（`ci.yml`・`python-ci.yml`）の `concurrency` は組織の CI 方針
-  （Fandhe-AI/actions#227）の標準形にする。PR は PR ごと、main の push は新しい push で古い実行を打ち切る。
-  `workflow_dispatch`・`schedule` などは run ごとの group になり、打ち切らない
+- 検証の workflow（`ci.yml`・`python-ci.yml`）の `concurrency` の group は組織の CI 方針
+  （Fandhe-AI/actions#227）の標準形にする。PR は PR ごとで、新しい実行が古い実行を打ち切る。main の push は
+  打ち切らない（実行中の 1 本 + 最新の 1 本の待ち。macOS・Windows は main への push でだけ走るため、実行中の run を
+  取り消さずに `main-red-notify.yml` へ結果を届ける。2026-12-08 の組織の決定）。`workflow_dispatch`・`schedule` などは
+  run ごとの group になり、打ち切らない。PR で発火しない `python-ci.yml` は `cancel-in-progress: false`
 
     ```yaml
     concurrency:
       group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || format('run-{0}', github.run_id) }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     ```
+
+- PR の OS: PR の CI は ubuntu だけで走らせる（2026-12-08 の組織の決定。macOS・Windows の待ちで PR がマージできなく
+  なっていたため）。`ci.yml` の `rust-ci`・`rust-ci-default-features` は matrix の `os` をイベントで切り替え
+  （`${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') }}`）、
+  PR では macOS・Windows の leg を作らない（skipped の check も残らない。ジョブレベルの `if` は使わない）。macOS 専用の
+  `python-ci.yml` は PR で発火させない。main への push の失敗は `main-red-notify.yml` が Issue にし、revert を含めて
+  直ちに是正する。PR で mlx・ruff・pytest・`make test-trainer-integration` が走らないことは受容済み（ローカルの
+  `make ci` で同じ検査を実行できる）。リリース用の `release.yml` は従来どおり全 OS
 
   deploy / release / publish / タグ更新の workflow（`release.yml` など）は途中で打ち切らない。`release.yml`・`update-external.yml` は
   直列化のために固定の `group` と `cancel-in-progress: false` を続ける（二重に実行しない）。
