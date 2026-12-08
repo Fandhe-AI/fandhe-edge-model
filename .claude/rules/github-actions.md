@@ -23,7 +23,7 @@ description: >
     | `update-external.yml`・`release.yml`・`main-red-notify.yml` | `ubuntu-latest` | — |
     | `ai-review.yml` | preflight / post_feedback / `ai-review-gate` は `ubuntu-latest`（wrapper の `post-feedback-runner`）、review は呼び出し先（`ai-review-multi.yml`）が持つ provider ごとの self-hosted 専用 runner（ラベルは provider 名、local LLM は `llm`） | 既存の例外（組織承認済み。codex は 2026-08-07、antigravity は 2026-12-05、local LLM は 2026-12-06）。資格情報が self-hosted 側にあり、fork PR は reusable 側が fail-closed で拒否する。新たな self-hosted 利用の追加は禁止 |
 
-- ai-review の例外の範囲は、`ai-review.yml` が呼ぶ reusable workflow（`ai-review-multi.yml`）の review ジョブ（provider: codex・antigravity と、gate の外の local LLM）だけ。runner は非 root・sudo なし・docker.sock なし・PAT なし・1 ランナー 1 provider の専用で、適用条件・例外が及ばない範囲は Fandhe-AI/actions の `ai-review/docs/runner-exception.md` に従い、ここへ書き写さない。`preflight`・`post_feedback`・集約の `ai-review-gate` はこの例外を根拠に self-hosted 化しない
+- ai-review の例外の範囲は、`ai-review.yml` が呼ぶ reusable workflow（`ai-review-multi.yml`）の review ジョブ（provider: codex・antigravity・local LLM）だけ。runner は非 root・sudo なし・docker.sock なし・PAT なし・1 ランナー 1 provider の専用で、適用条件・例外が及ばない範囲は Fandhe-AI/actions の `ai-review/docs/runner-exception.md` に従い、ここへ書き写さない。`preflight`・`post_feedback`・集約の `ai-review-gate` はこの例外を根拠に self-hosted 化しない
 - public リポジトリに新たに self-hosted を指定しない。例外を足す場合は fork PR の実行拒否が機械的に保証されることを確認し、
   理由をワークフロー冒頭に書く
 
