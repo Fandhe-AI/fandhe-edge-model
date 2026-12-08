@@ -25,14 +25,15 @@ permissions:
 
 # 組織の CI 方針（Fandhe-AI/actions#227）の標準形（.claude/rules/github-actions.md「発火条件」）。
 # PR は PR 番号ごと（head_ref のみだと fork 間で同名ブランチの別 PR が同一グループになり、
-# 互いの CI を cancel し合う）、main への push は ref ごとの group にし、どちらも新しい実行で古い実行を打ち切る
-# （main の途中の push の結果は残らず、最新の push が全体を検査する。main-red-notify.yml は
-# 置き換えられた run では通知しない）。workflow_dispatch などは run ごとの group で打ち切らない
+# 互いの CI を cancel し合う）、main への push は ref ごとの group にする。PR は新しい実行で古い実行を打ち切る。
+# main への push は打ち切らない（実行中の 1 本 + 最新の 1 本の待ち。macOS・Windows を走らせるのは main への
+# push だけなので、実行中の run を取り消さずに main-red-notify.yml へ結果を届ける。待っている run は、さらに
+# 新しい push が来ると最新の 1 本に置き換わる）。workflow_dispatch などは run ごとの group で打ち切らない
 # 標準形の式を組織の他 repo と同じ 1 行のまま保つため、この concurrency のブロック（3 行）だけ行長の検査を外す
 # yamllint disable rule:line-length
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 # yamllint enable rule:line-length
 
 jobs:
@@ -49,12 +50,14 @@ jobs:
   # `lint-docs / lint-docs-complete`（fail-closed。各 lint ジョブは boolean input の
   # if: を持つ条件付きジョブとして明示リストで skipped を判定する）で単一の result に
   # まとめられているため、本 workflow からは `needs.lint-docs.result` を信頼できる
-  # 単一値として扱える。rust-ci・rust-ci-default-features は 3 OS matrix のため
-  # OS ごとに別名のチェックが生成される。本 workflow 内の集約ジョブ
+  # 単一値として扱える。rust-ci・rust-ci-default-features は OS の matrix のため
+  # OS ごとに別名のチェックが生成される（PR は ubuntu-latest だけ、main への push と
+  # workflow_dispatch は 3 OS。.claude/rules/ci.md）。本 workflow 内の集約ジョブ
   # `ci-complete`（下部）が lint-docs・rust-ci・rust-ci-default-features の結果を
   # まとめて fail-closed 判定する。ruleset（branch protection）の必須チェックには
   # `ci-complete` に加えて、PR HEAD に報告される各ジョブの check（`lint-docs / *`・
-  # `rust-ci (<os>) / *`・`rust-ci-default-features (<os>)`）も個別に登録済み
+  # `rust-ci (ubuntu-latest) / *`・`rust-ci-default-features (ubuntu-latest)`。PR に出ない
+  # macOS・Windows の check は必須にしない）も個別に登録済み
   # （implement-issue-tree の自動マージのゲートは、required に含まれない check が
   # 1 件でもあるとマージを辞退するため。.claude/rules/ci.md）。ジョブ名・matrix の
   # OS・reusable workflow 側のジョブ名が変わると旧名の必須チェックが PR に報告されず
@@ -86,18 +89,22 @@ jobs:
   # （本呼び出しからは `rust-ci (<os>) / rust-base-ci-complete` として見える）。
   #
   # 3 OS 一級対応（macOS・Windows・Linux）: 各ネイティブ runner で rust-base-ci
-  # （fmt/clippy/test/deny）をそれぞれ実行する。fail-fast: false は 1 OS の失敗で
-  # 他 OS の実行を打ち切らせないため（3 OS すべての結果を必ず得る）。
+  # （fmt/clippy/test/deny）をそれぞれ実行する。PR は ubuntu-latest だけで、macOS・Windows は
+  # main への push と workflow_dispatch で実行する（2026-12-08 の組織の決定。macOS・Windows の
+  # 待ちで PR がマージできなくなっていたため。main の失敗は main-red-notify.yml が Issue にする）。
+  # fail-fast: false は 1 OS の失敗で他 OS の実行を打ち切らせないため（全 OS の結果を必ず得る）。
   rust-ci:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # PR は ubuntu-latest だけ。main への push と workflow_dispatch は 3 OS
+        # yamllint disable-line rule:line-length
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     uses: Fandhe-AI/actions/.github/workflows/rust-base-ci.yml@latest
     permissions:
       contents: read
     with:
-      # 3 OS matrix。matrix.os をそのまま runner-label へ渡す
+      # OS の matrix（PR は ubuntu-latest だけ）。matrix.os をそのまま runner-label へ渡す
       # （public リポジトリの GitHub ホステッド runner 方針は維持）
       runner-label: ${{ matrix.os }}
       # make deny（Makefile の deny ターゲット）と同一のチェック集合。
@@ -152,15 +159,17 @@ jobs:
   #   cargo test --workspace
   # （いずれも既定 feature）を本 workflow 内で直接実行し、既定 feature 側の回帰も
   # CI で検出できるようにする。Makefile の `lint`/`test` ターゲット（既定 feature 用）と
-  # 同一コマンドを実行する。rust-ci と同じ 3 OS matrix で実行する（既定 feature 構成の
-  # OS 依存回帰を --all-features 側だけでは検出できないため）。
+  # 同一コマンドを実行する。rust-ci と同じ OS の matrix で実行する（既定 feature 構成の
+  # OS 依存回帰を --all-features 側だけでは検出できないため。PR は ubuntu-latest だけ）。
   # 生の steps を持つジョブのため、第三者 action は SHA 固定で参照する
   # （`@latest` が許されるのは Fandhe-AI/actions のみ）。
   rust-ci-default-features:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # PR は ubuntu-latest だけ。main への push と workflow_dispatch は 3 OS
+        # yamllint disable-line rule:line-length
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     # ハングしたジョブの無期限実行を防ぐ多層防御（release.yml の verify と同じ 30 分）
     timeout-minutes: 30
@@ -192,6 +201,16 @@ jobs:
           always-run-globs: |
             .claude/hooks/**
             .claude/settings*.json
+      # 依存の承認台帳（#165）と unsafe の許可リスト（#335）の照合。これまで PR では python-ci（macos-15）の
+      # pytest 経由で効いていたが、python-ci を main への push だけにした（2026-12-08）ため、PR でも
+      # 効くように ubuntu の leg で照合スクリプトを直接実行する（標準ライブラリのみ・読み取り専用・通信なし。
+      # 照合の内容は make check-dependency-approvals・make check-unsafe-allowlist と同じ）。省略しない
+      - name: 依存の承認台帳を照合する
+        if: runner.os == 'Linux'
+        run: python3 -I scripts/check_dependency_approvals.py --root .
+      - name: unsafe の許可リストを照合する
+        if: runner.os == 'Linux'
+        run: python3 -I scripts/check_unsafe_allowlist.py --root .
       # 以降の step は run が false のときだけ省略する（ジョブは success。`== 'true'` にしない:
       # 出力が欠けたときに省略してしまうため）。toolchain・cache はこの後の clippy・test だけが使う
       # stable（rust-toolchain.toml の channel = "stable" を単一真実源として追従）
@@ -225,10 +244,11 @@ jobs:
   # ci-complete（必須チェック集約ジョブ）
   # --------------------------------------------------
   # ruleset（branch protection）に登録する必須チェックを 1 件に集約する。
-  # rust-ci・rust-ci-default-features は 3 OS matrix ジョブのため、needs 上では
+  # rust-ci・rust-ci-default-features は OS の matrix ジョブのため、needs 上では
   # OS ごとの結果ではなく 1 つの result に集約される（いずれかの OS が失敗・
   # キャンセルされれば全体が failure / cancelled になる。fail-fast: false でも
-  # 集約結果には影響しない）。
+  # 集約結果には影響しない）。PR では macOS・Windows の leg がそもそも作られない（skipped では
+  # ない）ため、needs・skipped の許可リストは変えない。
   #
   # ジョブを追加したら本ジョブの needs にも追加すること（漏れると新ジョブの失敗が
   # 必須チェックに反映されない）。
