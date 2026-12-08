@@ -57,8 +57,8 @@ description: >
 | --- | --- | --- | --- |
 | `rustfmt-check` | `ci.yml` の `rust-ci (<os>)`（fmt） | staged の `.rs` のみ対象。整形漏れはコミット時点で直す方が安い | 0.91 秒（全 `.rs` 237 件。通常のコミットはこれより速い） |
 | `ruff-format-check` | `python-ci.yml` の `python-ci`（`make py-ci` → `py-fmt-check`） | `trainer/**/*.py` が staged のときだけ発火。trainer 全体を走査するが軽量 | 0.03 秒（初回の venv 解決込みで 0.33 秒） |
-| `dependency-approvals` | `python-ci.yml` の `python-ci`（pytest の `test_req38_real_repository_is_fully_approved`） | 依存ファイル・台帳が staged のときだけ発火（低頻度）。承認記録の漏れ（REQ-38・[dependency-policy](./dependency-policy.md)）を PR 前に検知する設計ゲート | 0.08 秒 |
-| `unsafe-allowlist` | `python-ci.yml` の `python-ci`（pytest の `test_real_repository_matches_allowlist`） | 未承認の `unsafe` 追加（REQ-39・[coding-rust](./coding-rust.md)）を PR 前に検知する設計ゲート | 0.78 秒（index の全 `.rs` を照合） |
+| `dependency-approvals` | PR は `ci.yml` の `rust-ci-default-features (ubuntu-latest)`（照合スクリプトの直接実行）、main への push は `python-ci.yml` の `python-ci`（pytest の `test_req38_real_repository_is_fully_approved`） | 依存ファイル・台帳が staged のときだけ発火（低頻度）。承認記録の漏れ（REQ-38・[dependency-policy](./dependency-policy.md)）を PR 前に検知する設計ゲート | 0.08 秒 |
+| `unsafe-allowlist` | PR は `ci.yml` の `rust-ci-default-features (ubuntu-latest)`（照合スクリプトの直接実行）、main への push は `python-ci.yml` の `python-ci`（pytest の `test_real_repository_matches_allowlist`） | 未承認の `unsafe` 追加（REQ-39・[coding-rust](./coding-rust.md)）を PR 前に検知する設計ゲート | 0.78 秒（index の全 `.rs` を照合） |
 
 - `unsafe-allowlist` は `crates/**/*.rs` が staged のたびに発火し、index の全 `.rs` を照合するため予算に最も近い。
   crate の増加で 1 秒を超えたら、照合スクリプトの高速化か CI（`python-ci`）のみへの移行を検討する

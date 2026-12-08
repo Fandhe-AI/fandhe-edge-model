@@ -6,7 +6,7 @@
 - **推論は学習に依存しない**: 推論ランタイム・配布パッケージに学習側の依存（Python・MLX・学習用 crate）を持ち込まない。Python・MLX が PATH に無い `env -i` 環境でも推論が成功すること（REQ-32）
 - **完全固定**: Rust は `Cargo.toml` で `=x.y.z` の完全固定（`^`・`~`・範囲指定は禁止）。workspace 共通依存は `[workspace.dependencies]` に集約する。Python は `pyproject.toml` で `==x.y.z` 固定し、lock ファイルをコミットする
 - **ユーザー承認制**: 依存の追加・更新・削除は必ずユーザーの明示承認を経てから行う
-- **承認記録の台帳と機械照合**: 承認記録は `dependency-approvals.json` に残し、`make check-dependency-approvals`（`make ci`・lefthook pre-commit・python-ci の pytest）が manifest・lock と照合して、記録の無い依存変更を fail-closed で止める（REQ-38・TASK-38.3・#165。手順とチェックリストは [dependency-approval-flow](../../docs/design/dependency-approval-flow.md)）
+- **承認記録の台帳と機械照合**: 承認記録は `dependency-approvals.json` に残し、`make check-dependency-approvals`（`make ci`・lefthook pre-commit・PR の `rust-ci-default-features (ubuntu-latest)`・main への push の python-ci の pytest）が manifest・lock と照合して、記録の無い依存変更を fail-closed で止める（REQ-38・TASK-38.3・#165。手順とチェックリストは [dependency-approval-flow](../../docs/design/dependency-approval-flow.md)）
 - **通信はユーザー承認後**: 依存・モデル重み・データセットの取得など通信を伴う操作は、明示承認を経てから実行する。推論・学習・評価の実行時に本ツール起因の通信を発生させない（REQ-38）
 
 ## 承認を求める際に提示する情報

@@ -41,7 +41,7 @@ name: Python CI
 # 既定の `make test` から分離しており、uv venv と mlx が無い rust-ci の 3 OS runner では
 # 動かせないため。証拠の種別はテストハーネス（合成データ・CPU）で、実機測定ではない。
 # Rust のコールドビルドが加わるため timeout-minutes を 30 にしている。ジョブ ID・name は
-# 変えない（ruleset の必須チェック名を維持するため）。
+# 変えない（main-red-notify.yml と記録の参照先を維持するため。PR では発火しないので必須チェックではない）。
 #
 # Python の版: trainer/.python-version はマイナー版（3.12）までを固定し、patch 版は
 # 環境ごとに解決させる（ローカルは pyenv 等の 3.12.x、CI は uv が python-build-standalone
