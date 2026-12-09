@@ -95,7 +95,7 @@ description: >
   `python-ci.yml` は PR で発火させない。main への push の失敗は `main-red-notify.yml` が Issue にし、revert を含めて
   直ちに是正する。PR で mlx・ruff・pytest・`make test-trainer-integration` が走らないことは受容済み（ローカルの
   `make ci` で同じ検査を実行できる）。リリース用の `release.yml` は本方針の対象外で変更しない
-- schedule は必要最小の頻度。現状 `update-external.yml` が日次 1 回（`0 0 * * *`）。増やさない
+- schedule は必要最小の頻度。現状 `update-external.yml` が日次 1 回（`7 1 * * *`。repo ごとに時刻を分散、2026-12-09）。増やさない
 - draft PR のスキップはしない。ジョブレベルの `if` は必須チェックの報告を欠かすため（上記）。`ai-review.yml` の
   `opened / synchronize / reopened` も変更しない
 - `merge_group` は使っていない（merge queue 未使用）。有効化する場合は ruleset とあわせて検討する
