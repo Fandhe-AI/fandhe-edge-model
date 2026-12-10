@@ -2,7 +2,7 @@
 paths:
   - ".github/workflows/**"
 description: >
-  GitHub Actions のワークフローを編集する際の方針。runner 方針（public は GitHub ホステッド。例外は ai-review の限定のみ）、必須チェック名と
+  GitHub Actions のワークフローを編集する際の方針。runner 方針（public は GitHub ホステッド。例外は ai-review の限定と、軽量 job の light-public）、必須チェック名と
   集約ジョブ、発火条件・concurrency・paths の書き方、ジョブ追加チェックリスト、所要時間の計測方法を規定する。
 ---
 
@@ -14,7 +14,7 @@ description: >
 
 - 本リポは **public**。組織方針（Fandhe-AI/actions の `docs/runner-policy.md`）により GitHub ホステッド runner を使う
   （private は self-hosted）。fork PR 経由で self-hosted runner 上に任意コードを実行させないため。
-  例外は ai-review の 2 つだけで、別枠である（review ジョブの provider 専用 runner と、gate / preflight / post_feedback の light-public。下の 2 項目）
+  例外は 3 つの別枠だけ（review ジョブの provider 専用 runner・gate / preflight / post_feedback の light-public・軽量 job の light-public。下の 3 項目）
 - 現行の runner
 
     | ワークフロー | runner | 理由 |
@@ -22,11 +22,12 @@ description: >
     | `ci.yml` | PR は `ubuntu-latest` だけ。main への push・`workflow_dispatch` は `ubuntu-latest`・`macos-latest`・`windows-latest`（3 OS matrix）・`ci-complete` は `ubuntu-latest` | 3 OS 一級対応（OS 要件による例外）。macOS・Windows は main への push で検証する（下の「PR の OS」） |
     | `python-ci.yml`（main への push・`workflow_dispatch` だけ） | `macos-15` | MLX の arm64 wheel と拡張 ACL 検査が macOS 前提（OS 要件による例外） |
     | `update-external.yml`・`release.yml`・`main-red-notify.yml` | `ubuntu-latest` | — |
-    | `ai-review.yml` | review は呼び出し先（`ai-review-multi.yml`）が持つ provider ごとの self-hosted 専用 runner（ラベルは provider 名、local LLM は `llm`）。preflight / post_feedback / `ai-review-gate` は `ubuntu-latest`（wrapper の `post-feedback-runner`・`gate-runner` の既定）か、別枠の限定許可の `gha-light-public`（wrapper の `post-feedback-runner: gha-light-public`・`gate-runner: gha-light-public` だけで指定する） | review の例外（組織承認済み。codex は 2026-08-07、antigravity は 2026-12-05、local LLM は 2026-12-06）: 資格情報が self-hosted 側にあり、fork PR は reusable 側が fail-closed で拒否する。light-public の限定許可（承認済み 2026-12-09）は review の例外とは別枠で、資格情報を持たず PR のコードを実行しない gate / preflight / post_feedback だけが対象。これ以外の新たな self-hosted 利用の追加は禁止 |
+    | `ai-review.yml` | review は呼び出し先（`ai-review-multi.yml`）が持つ provider ごとの self-hosted 専用 runner（ラベルは provider 名、local LLM は `llm`）。preflight / post_feedback / `ai-review-gate` は `ubuntu-latest`（wrapper の `post-feedback-runner`・`gate-runner` の既定）か、別枠の限定許可の `gha-light-public`（wrapper の `post-feedback-runner: gha-light-public`・`gate-runner: gha-light-public` だけで指定する） | review の例外（組織承認済み。codex は 2026-08-07、antigravity は 2026-12-05、local LLM は 2026-12-06）: 資格情報が self-hosted 側にあり、fork PR は reusable 側が fail-closed で拒否する。light-public の限定許可（承認済み 2026-12-09）は review の例外とは別枠で、資格情報を持たず PR のコードを実行しない gate / preflight / post_feedback だけが対象。上の 3 つの別枠以外の新たな self-hosted 利用の追加は禁止 |
 
 - review ジョブの provider 専用 runner の例外の範囲は、`ai-review.yml` が呼ぶ reusable workflow（`ai-review-multi.yml`）の review ジョブ（provider: codex・antigravity・local LLM）だけ。runner は非 root・sudo なし・docker.sock なし・PAT なし・1 ランナー 1 provider の専用で、適用条件・例外が及ばない範囲は Fandhe-AI/actions の `ai-review/docs/runner-exception.md` に従い、ここへ書き写さない。`preflight`・`post_feedback`・集約の `ai-review-gate` はこの例外を根拠に provider 専用 runner や他の self-hosted へ移さない
-- 上の例外とは別枠の限定許可: AI レビューの gate（`ai-review-gate`）/ preflight / post_feedback は light-public（ラベル `gha-light-public`）可（承認済み 2026-12-09）。指定してよい場所は `ai-review.yml` の `post-feedback-runner`（preflight と post_feedback）と `gate-runner`（gate）の 2 つの値だけ。`runs-on`・`runner`・`runner-label` など他の runner 宣言と他の workflow は、従来どおり GitHub ホステッドだけで `gha-light-public` を指定しない。許可の条件（public 専用グループ・ワークフロー制限など）は Fandhe-AI/actions の `docs/runner-policy.md` §3 を正とし、ここへ書き写さない
-- 上の 2 つ以外に、public リポジトリへ新たに self-hosted を指定しない。例外を足す場合は fork PR の実行拒否が機械的に保証されることを確認し、
+- 上の例外とは別枠の限定許可: AI レビューの gate（`ai-review-gate`）/ preflight / post_feedback は light-public（ラベル `gha-light-public`）可（承認済み 2026-12-09）。指定してよい場所は `ai-review.yml` の `post-feedback-runner`（preflight と post_feedback）と `gate-runner`（gate）の 2 つの値だけ。wrapper の入力として `gha-light-public` を渡してよいのはこの 2 つだけで、この repo の job の `runs-on` への指定は次項に従う。許可の条件（public 専用グループ・ワークフロー制限など）は Fandhe-AI/actions の `docs/runner-policy.md` §3 を正とし、ここへ書き写さない
+- 上の 2 つとは別枠の許可: 軽量の job（条件は Fandhe-AI/actions の `docs/runner-policy.md` §3。ビルド・テスト・Docker・sudo・apt・`GITHUB_TOKEN` 以外の secrets・公開などの影響の大きい書き込み・PR のコードを扱う `pull_request_target` / `issue_comment` を使わない job）は `runs-on: gha-light-public`（単独のラベル。`[self-hosted, gha-light-public]` は割り当たらない）と書いてよい（承認済み 2026-12-10）。`self-hosted` など他のセルフホストのラベルは使わない。メモリ・ツールの不足などで落ちる job は `ubuntu-latest` に戻す。条件は書き写さない。前提は repo の PR の作成が `collaborators_only`（fork PR が来ない。§3 の前提）で、この設定を外さない。`.github/actionlint.yaml` にはこのラベルだけを許可する
+- 上の 3 つ以外に、public リポジトリへ新たに self-hosted を指定しない。例外を足す場合は fork PR の実行拒否が機械的に保証されることを確認し、
   理由をワークフロー冒頭に書く
 
 ## 必須チェック
@@ -119,7 +120,7 @@ description: >
    `timeout-minutes` を設定し、`${{ }}` は `run` に直接埋め込まず `env` 経由（[ci](./ci.md)）
 7. 処理は Makefile / `scripts/` の共通コマンドを呼ぶ。CI 独自のロジックを `run:` に長く書かない（[makefile](./makefile.md)）
 8. lefthook と同じ検査を二重に置かない（[git-hooks](./git-hooks.md)）。重い検査の正は CI 側
-9. 変更後に `actionlint .github/workflows/*.yml` を通す。
+9. 変更後に `actionlint .github/workflows/*.yml` を通す（`runs-on` の `gha-light-public` は `.github/actionlint.yaml` が許可する）。
    PR の CI で所要時間を前後比較する
 
 ## キャッシュ方針
