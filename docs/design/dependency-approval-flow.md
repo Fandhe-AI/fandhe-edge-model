@@ -21,7 +21,7 @@ REQ-38・TASK-38.3（#165）。依存の追加・更新・削除は通信を伴�
 - Rust の配置層と機能: メンバー crate（`crates/<層>`）の依存は、台帳 `cargo.direct[].layers` にその層が含まれること（dev-dependencies のみの利用は `<層>(dev)` でも可。記録の無い層での利用は `unapproved_layer`）。ルートの `features`・`default-features` は台帳の `features`・`default_features` と一致すること（`feature_mismatch`）。メンバー側の features・default-features・optional による上書きは拒否する
 - Python: `pyproject.toml` の依存は `name[extras]==x.y.z` のみで、extras は台帳 `pypi.direct[].extras`（PEP 685 正規化）と一致すること（`extras_mismatch`）。`pypi.direct` に記録があること。 `[build-system].requires` も同じ規則で固定と記録を照合する（uv.lock には現れないため lock 照合は対象外）`uv.lock` の PyPI パッケージは台帳に (name, version) があること
 - Python の走査対象は `[project].dependencies`・`optional-dependencies`・`[dependency-groups]`（`include-group` は参照先の実在を確認）・`[tool.uv].dev-dependencies`。PEP 508 の環境マーカーは構文のみ受理する（承認照合は名前・版・extras）。未知の `[tool.uv]` キー・`dynamic` の依存・解釈できない形式は `invalid_input`（exit 64）。配置層は manifest のディレクトリ名（trainer 層）が台帳 `layers` に含まれること（dev は `trainer(dev)`・build-system は `trainer(build)` でも可。`unapproved_layer`）
-- `tools/` の計測用の独立 crate: 独自の `[workspace]` と `publish = false` を持つこと（`tool_not_isolated`）。直接依存は fandhe-ai 系だけ（`tool_dependency_not_allowed`）で `=x.y.z` 固定、`cargo_tools` に (tool, name, version) の記録があること。`Cargo.lock` は crates.io だけで直接依存を含み、隣に `deny.toml` があること（`tool_missing_deny_config`）。推移的依存は fandhe-ai 側の審査を引き、照合しない（[dependency-policy](../../.claude/rules/dependency-policy.md)「計測用の独立 crate（tools/）」）
+- `tools/` の計測用の独立 crate: 独自の `[workspace]` と `publish = false` を持つこと（`tool_not_isolated`）。直接依存は fandhe-ai 系だけ（`tool_dependency_not_allowed`）で `=x.y.z` 固定、`cargo_tools` に (tool, name, version) の記録があること。直接依存は同じ版であること（`tool_version_mismatch`）。`Cargo.lock` は crates.io だけで直接依存を含み、隣に `deny.toml` があること（`tool_missing_deny_config`）。推移的依存は、タグの fandhe-ai の `Cargo.lock` から抜いた一覧 `fandhe-ai-lock.json`（`tool_missing_transitive_list`）と name・version・checksum が全件一致し（`unapproved_transitive`）、一覧の出典がその版のタグで（`transitive_list_source_mismatch`）、一覧の sha256 が台帳の `transitive_sha256` と一致すること（`unapproved_transitive_list`）（[dependency-policy](../../.claude/rules/dependency-policy.md)「計測用の独立 crate（tools/）」）
 - 台帳にだけ残った記録（削除・版の変更の取りこぼし）も失敗とする
 
 ## 手順
@@ -39,7 +39,7 @@ REQ-38・TASK-38.3（#165）。依存の追加・更新・削除は通信を伴�
 ```text
 - [ ] 承認を得た（名前・版・目的・配置する層・ライセンス・保守状況・推移的依存・サイズ / レイテンシ）。承認の記録は台帳の record・basis が指す先（dependency-policy.md の表・推移的依存の節など）に残した
 - [ ] 承認前に通信を伴う操作（cargo update・uv lock 等）を実行していない
-- [ ] dependency-approvals.json の direct / locked（tools/ の独立 crate は cargo_tools）を更新した（record・basis は実在の記録を指す）
+- [ ] dependency-approvals.json の direct / locked（tools/ の独立 crate は cargo_tools と、推移的依存の一覧 fandhe-ai-lock.json の sha256）を更新した（record・basis は実在の記録を指す）
 - [ ] Cargo は =x.y.z・Python は ==x.y.z の完全固定で、lock をコミットした
 - [ ] make check-dependency-approvals と make ci が通る
 - [ ] 証拠の種別（テストハーネス / 実機）を記した

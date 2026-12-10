@@ -44,10 +44,11 @@ REQ-38・TASK-38.3・#165。依存の追加・更新・削除は通信を伴う�
 - 逆方向: manifest の直接依存が lock に同じ版で現れること（`missing_in_lock`）。
 - 台帳の余分な記録（manifest・lock に無い記録）も失敗（削除にも承認記録の更新が要る）。
 - 計測用の独立 crate（`tools/` 配下で独自の `[workspace]` を持つ manifest）: 直接依存は
-  fandhe-ai 系 crate の `=x.y.z` だけで、台帳 `cargo_tools` に (tool, name, version) と
-  その版のタグで固定した fandhe-ai の deps-policy.md への参照があること。`publish = false`・
-  `Cargo.lock`・道具専用の `deny.toml` を要求する。推移的依存は台帳と照合しない
-  （fandhe-ai 側の審査を引く。`.claude/rules/dependency-policy.md`「計測用の独立 crate」）。
+  fandhe-ai 系 crate の同じ版の `=x.y.z` だけで、台帳 `cargo_tools` に (tool, name, version) が
+  あること。推移的依存（lock の crates.io の行）は、その版のタグの fandhe-ai の Cargo.lock から
+  抜いた一覧 `fandhe-ai-lock.json` と name・version・checksum が全件一致し、一覧の sha256 が
+  台帳の `transitive_sha256` と一致すること。`publish = false`・`Cargo.lock`・道具専用の
+  `deny.toml` を要求する（`.claude/rules/dependency-policy.md`「計測用の独立 crate」）。
 
 限界: 台帳を同じ PR で書き換えれば機械照合は通る。承認が本物かは誰も確かめない
 （2026-12-08 利用者の決定。自動開発を優先してリスクを受容。AGENTS.md「依存の追加・更新」）。
@@ -57,6 +58,7 @@ REQ-38・TASK-38.3・#165。依存の追加・更新・削除は通信を伴う�
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -105,13 +107,14 @@ CARGO_DIRECT_FIELDS = DIRECT_FIELDS | {"features", "default_features"}
 PYPI_DIRECT_FIELDS = DIRECT_FIELDS | {"extras"}
 LOCKED_FIELDS = {"name", "version", "basis"}
 TOOL_FIELDS = {"tool", "name", "version", "approved_on", "approved_by", "record", "purpose"}
-TOOL_FIELDS |= {"transitive_basis"}
+TOOL_FIELDS |= {"transitive_basis", "transitive_sha256"}
 TOOLS_DIR = "tools"
-# 道具の直接依存は自社の fandhe-ai 系 crate だけ（推移的依存の審査を fandhe-ai 側に任せるため）
+# 道具の直接依存は自社の fandhe-ai 系 crate だけ（推移的依存をそのタグの lock に揃えるため）
 TOOL_DEP_RE = re.compile(r"fandhe-ai(?:-[a-z0-9]+)*")
-FANDHE_AI_POLICY_URL = (
-    "https://github.com/Fandhe-AI/fandhe-ai/blob/v{version}/.claude/rules/deps-policy.md"
-)
+# 推移的依存の出典: 直接依存の版のタグの fandhe-ai の Cargo.lock。そこから抜いた一覧を道具の中に置く
+FANDHE_AI_LOCK_URL = "https://github.com/Fandhe-AI/fandhe-ai/blob/v{version}/Cargo.lock"
+TOOL_TRANSITIVE_LIST = "fandhe-ai-lock.json"
+SHA256_RE = re.compile(r"[0-9a-f]{64}")
 
 
 class InputError(Exception):
@@ -213,9 +216,10 @@ def load_tool_ledger(raw: Any) -> dict[tuple[str, str, str], dict[str, Any]]:
             raise InputError("ledger cargo_tools tool must be a plain path under tools/")
         if not TOOL_DEP_RE.fullmatch(name):
             raise InputError("ledger cargo_tools name must be a fandhe-ai crate")
-        # 推移的依存の根拠は、その版のタグで固定した fandhe-ai の審査に限る
-        if entry["transitive_basis"] != FANDHE_AI_POLICY_URL.format(version=version):
+        if entry["transitive_basis"] != FANDHE_AI_LOCK_URL.format(version=version):
             raise InputError("ledger cargo_tools transitive_basis must pin the fandhe-ai tag")
+        if not SHA256_RE.fullmatch(entry["transitive_sha256"]):
+            raise InputError("ledger cargo_tools transitive_sha256 must be a sha256 hex digest")
         key = (tool, name, version)
         if key in table:
             raise InputError("ledger has a duplicate entry in cargo_tools")
@@ -530,6 +534,32 @@ def _tool_manifests(root: Path) -> list[str]:
     return sorted(found)
 
 
+def _transitive_list(root: Path, rel: str) -> tuple[bytes, str, set[tuple[str, str, str]]]:
+    """推移的依存の一覧（出典の URL と name・version・checksum の組）を読んで検証する。"""
+    raw = read_bytes_limited(root, rel)
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise InputError(f"{rel} is not valid JSON") from exc
+    if not isinstance(doc, dict) or set(doc) != {"source", "packages"}:
+        raise InputError(f"{rel} must have exactly source and packages")
+    if not isinstance(doc["source"], str) or not isinstance(doc["packages"], list):
+        raise InputError(f"{rel} source or packages is invalid")
+    rows: set[tuple[str, str, str]] = set()
+    for p in doc["packages"]:
+        if not isinstance(p, dict) or set(p) != {"name", "version", "checksum"}:
+            raise InputError(f"{rel} has an invalid package entry")
+        if not all(isinstance(p[k], str) and p[k] for k in ("name", "version")):
+            raise InputError(f"{rel} has an invalid package entry")
+        if not isinstance(p["checksum"], str) or not SHA256_RE.fullmatch(p["checksum"]):
+            raise InputError(f"{rel} has an invalid checksum")
+        row = (p["name"], p["version"], p["checksum"])
+        if row in rows:
+            raise InputError(f"{rel} has a duplicate package entry")
+        rows.add(row)
+    return raw, doc["source"], rows
+
+
 def check_cargo_tools(
     root: Path, ledger: dict[tuple[str, str, str], dict[str, Any]], v: list[Violation]
 ) -> None:
@@ -577,6 +607,24 @@ def check_cargo_tools(
         rel_deny = f"{tool}/deny.toml"
         if not (root / rel_deny).is_file() or (root / rel_deny).is_symlink():
             v.append(Violation("tool_missing_deny_config", "cargo", pkg["name"], "", rel_deny))
+        # 推移的依存は、タグの fandhe-ai の Cargo.lock から抜いた一覧と全件一致させる。
+        # 一覧を変えたら台帳の transitive_sha256 も変わるため、承認の記録なしでは通らない
+        versions = {ver for _name, ver in direct}
+        tag = next(iter(versions)) if len(versions) == 1 else None
+        if len(versions) > 1:
+            v.append(Violation("tool_version_mismatch", "cargo", pkg["name"], "", rel))
+        rel_list = f"{tool}/{TOOL_TRANSITIVE_LIST}"
+        allowed: set[tuple[str, str, str]] = set()
+        if not (root / rel_list).exists():
+            v.append(Violation("tool_missing_transitive_list", "cargo", pkg["name"], "", rel_list))
+        else:
+            raw_list, list_source, allowed = _transitive_list(root, rel_list)
+            if tag is not None and list_source != FANDHE_AI_LOCK_URL.format(version=tag):
+                v.append(Violation("transitive_list_source_mismatch", "cargo", "", "", rel_list))
+            digest = hashlib.sha256(raw_list).hexdigest()
+            for (t, name, ver), entry in ledger.items():
+                if t == tool and (name, ver) in direct and entry["transitive_sha256"] != digest:
+                    v.append(Violation("unapproved_transitive_list", "cargo", name, ver, rel_list))
         rel_lock = f"{tool}/Cargo.lock"
         packages = load_toml(root, rel_lock).get("package")
         if not isinstance(packages, list):
@@ -588,6 +636,14 @@ def check_cargo_tools(
             name, version, source = p["name"], _lock_version(p, rel_lock), p.get("source")
             if source == CRATES_IO_SOURCE:
                 locked.add((name, version))
+                # fandhe-ai 系は fandhe-ai の lock では path 依存で checksum を持たないため、
+                # タグと同じ版であることだけを見る（crates.io の公開版は版ごとに不変）
+                if TOOL_DEP_RE.fullmatch(name):
+                    ok = version == tag
+                else:
+                    ok = (name, version, p.get("checksum")) in allowed
+                if not ok:
+                    v.append(Violation("unapproved_transitive", "cargo", name, version, rel_lock))
             elif source is not None or name != pkg["name"]:
                 v.append(Violation("forbidden_source", "cargo", name, version, rel_lock))
         for name, ver in sorted(direct - locked):

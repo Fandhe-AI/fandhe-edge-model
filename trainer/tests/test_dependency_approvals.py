@@ -7,6 +7,7 @@ python-ci（`make py-ci`）経由で全 PR に効き、承認記録のない依�
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import re
@@ -832,11 +833,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 name = "ureq"
 version = "3.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-"""
+checksum = "%s"
+""" % ("a" * 64)
+# タグの fandhe-ai の Cargo.lock から抜いた推移的依存の一覧（fandhe-ai 系は載らない）
+TOOL_LIST = json.dumps(
+    {
+        "source": mod.FANDHE_AI_LOCK_URL.format(version="0.17.2"),
+        "packages": [{"name": "ureq", "version": "3.4.2", "checksum": "a" * 64}],
+    }
+)
 
 
 def tool_record(name: str, version: str = "0.17.2") -> dict[str, str]:
-    """`cargo_tools` の 1 件（推移的依存はその版のタグの fandhe-ai の審査を引く）。"""
+    """`cargo_tools` の 1 件（推移的依存の一覧の sha256 を承認として持つ）。"""
     return {
         "tool": TOOL,
         "name": name,
@@ -845,7 +854,8 @@ def tool_record(name: str, version: str = "0.17.2") -> dict[str, str]:
         "approved_by": "user",
         "record": "t",
         "purpose": "t",
-        "transitive_basis": mod.FANDHE_AI_POLICY_URL.format(version=version),
+        "transitive_basis": mod.FANDHE_AI_LOCK_URL.format(version=version),
+        "transitive_sha256": hashlib.sha256(TOOL_LIST.encode()).hexdigest(),
     }
 
 
@@ -857,6 +867,7 @@ def tool_repo(repo: Path) -> Path:
     (d / "Cargo.toml").write_text(TOOL_MANIFEST, encoding="utf-8")
     (d / "Cargo.lock").write_text(TOOL_LOCK, encoding="utf-8")
     (d / "deny.toml").write_text("", encoding="utf-8")
+    (d / "fandhe-ai-lock.json").write_text(TOOL_LIST, encoding="utf-8")
     (d / "target" / "x").mkdir(parents=True)
     (d / "target" / "x" / "Cargo.toml").write_text("not toml [", encoding="utf-8")
     mutate_ledger(
@@ -869,7 +880,7 @@ def tool_repo(repo: Path) -> Path:
 
 
 def test_req38_tool_with_recorded_fandhe_ai_passes(tool_repo: Path, capsys: Capture) -> None:
-    """tools/ の独立 crate は fandhe-ai 系の直接依存だけ台帳と照合し、推移的依存は求めない。"""
+    """直接依存が台帳にあり、推移的依存が一覧と全件一致すれば通る（REQ-38）。"""
     code, payload = run(tool_repo, capsys)
     assert (code, payload["status"]) == (0, "ok")
 
@@ -907,6 +918,42 @@ TOOL_BREAKS: dict[str, tuple[str, str, str, tuple[str, str]]] = {
     ),
     "in-product-workspace": ("Cargo.toml", "[workspace]\n", "", ("tool_not_isolated", "bench")),
     "publishable": ("Cargo.toml", "publish = false\n", "", ("tool_not_isolated", "bench")),
+    "transitive-not-in-list": (
+        "Cargo.lock",
+        'name = "ureq"\nversion = "3.4.2"',
+        'name = "ureq"\nversion = "3.4.3"',
+        ("unapproved_transitive", "ureq"),
+    ),
+    "transitive-checksum-differs": (
+        "Cargo.lock",
+        'checksum = "' + "a" * 64,
+        'checksum = "' + "b" * 64,
+        ("unapproved_transitive", "ureq"),
+    ),
+    "fandhe-ai-transitive-other-version": (
+        "Cargo.lock",
+        'name = "fandhe-ai-backend-metal"\nversion = "0.17.2"',
+        'name = "fandhe-ai-backend-metal"\nversion = "0.17.3"',
+        ("unapproved_transitive", "fandhe-ai-backend-metal"),
+    ),
+    "list-changed-without-ledger": (
+        "fandhe-ai-lock.json",
+        "}]}",
+        '}, {"name": "x", "version": "1.0.0", "checksum": "' + "c" * 64 + '"}]}',
+        ("unapproved_transitive_list", "fandhe-ai"),
+    ),
+    "list-from-other-tag": (
+        "fandhe-ai-lock.json",
+        "v0.17.2",
+        "v0.17.1",
+        ("transitive_list_source_mismatch", ""),
+    ),
+    "mixed-direct-versions": (
+        "Cargo.toml",
+        'fandhe-ai-backend-metal = "=0.17.2"',
+        'fandhe-ai-backend-metal = "=0.17.1"',
+        ("tool_version_mismatch", "bench"),
+    ),
     "lock-git-source": (
         "Cargo.lock",
         'name = "ureq"\nversion = "3.4.2"\nsource = "registry+https://github.com/rust-lang/crates.io-index"',
@@ -929,21 +976,25 @@ def test_req38_tool_violations_fail(tool_repo: Path, capsys: Capture, name: str)
 def test_req38_tool_missing_deny_config_and_stale_record_fail(
     tool_repo: Path, capsys: Capture
 ) -> None:
-    """道具専用の deny.toml が無い・台帳にだけ残った記録は exit 10（REQ-38）。"""
+    """deny.toml・推移的依存の一覧が無い・台帳にだけ残った記録は exit 10（REQ-38）。"""
     (tool_repo / TOOL / "deny.toml").unlink()
+    (tool_repo / TOOL / "fandhe-ai-lock.json").unlink()
     mutate_ledger(tool_repo, lambda g: g["cargo_tools"].append(tool_record("fandhe-ai-autodiff")))
     code, payload = run(tool_repo, capsys)
     assert code == 10
     assert kinds(payload) == {
         ("tool_missing_deny_config", "bench"),
+        ("tool_missing_transitive_list", "bench"),
+        ("unapproved_transitive", "ureq"),
         ("stale_record", "fandhe-ai-autodiff"),
     }
 
 
 TOOL_LEDGER_MUTATIONS: dict[str, Callable[[dict[str, Any]], object]] = {
     "unpinned-basis": lambda g: g["cargo_tools"][0].update(
-        transitive_basis="https://github.com/Fandhe-AI/fandhe-ai/blob/main/.claude/rules/deps-policy.md"
+        transitive_basis="https://github.com/Fandhe-AI/fandhe-ai/blob/main/Cargo.lock"
     ),
+    "bad-sha256": lambda g: g["cargo_tools"][0].update(transitive_sha256="x"),
     "other-crate": lambda g: g["cargo_tools"][0].update(name="serde"),
     "outside-tools": lambda g: g["cargo_tools"][0].update(tool="crates/core"),
     "missing-field": lambda g: g["cargo_tools"][0].pop("record"),
@@ -955,7 +1006,7 @@ TOOL_LEDGER_MUTATIONS: dict[str, Callable[[dict[str, Any]], object]] = {
 def test_req38_malformed_tool_ledger_is_invalid_input(
     tool_repo: Path, capsys: Capture, name: str
 ) -> None:
-    """`cargo_tools` の形式不正（タグで固定していない審査の参照を含む）は exit 64。"""
+    """`cargo_tools` の形式不正（タグで固定していない出典を含む）は exit 64。"""
     mutate_ledger(tool_repo, TOOL_LEDGER_MUTATIONS[name])
     code, payload = run(tool_repo, capsys)
     assert (code, payload["status"]) == (64, "invalid_input")
@@ -977,5 +1028,22 @@ def test_req38_tool_in_hidden_dir_is_checked(tool_repo: Path, capsys: Capture) -
 def test_req38_symlink_under_tools_is_invalid_input(tool_repo: Path, capsys: Capture) -> None:
     """tools/ 配下の symlink のディレクトリは照合を迂回できるため exit 64。"""
     (tool_repo / "tools" / "link").symlink_to(tool_repo / TOOL, target_is_directory=True)
+    code, payload = run(tool_repo, capsys)
+    assert (code, payload["status"]) == (64, "invalid_input")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "[]",
+        '{"source": "s", "packages": [{"name": "ureq", "version": "3.4.2"}]}',
+        '{"source": "s", "packages": [{"name": "ureq", "version": "3.4.2", "checksum": "z"}]}',
+    ],
+)
+def test_req38_malformed_transitive_list_is_invalid_input(
+    tool_repo: Path, capsys: Capture, body: str
+) -> None:
+    """推移的依存の一覧の形式不正は exit 64。"""
+    (tool_repo / TOOL / "fandhe-ai-lock.json").write_text(body, encoding="utf-8")
     code, payload = run(tool_repo, capsys)
     assert (code, payload["status"]) == (64, "invalid_input")

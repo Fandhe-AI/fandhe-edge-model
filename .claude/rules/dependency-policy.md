@@ -52,13 +52,13 @@
 
 ## 計測用の独立 crate（tools/）
 
-製品の workspace の外に置く計測用の道具の依存の決まり（2026-12-10 利用者の決定）。上の「原則」の `[workspace.dependencies]` への集約と、推移的依存の台帳への記録の例外。
+製品の workspace の外に置く計測用の道具の依存の決まり（2026-12-10 利用者の決定）。上の「原則」の `[workspace.dependencies]` への集約と、推移的依存の `locked` への記録の例外。
 
 - 対象: `tools/<名前>/` 配下で、独自の `[workspace]` を持ち `publish = false` の crate。配布パッケージ・推論ランタイムに入らない（REQ-32 の対象外）
-- 直接依存: 自社の fandhe-ai 系 crate（`fandhe-ai`・`fandhe-ai-<名前>`）だけを crates.io から `=x.y.z` で固定する。git・path・別レジストリ・`[patch]`・`[replace]` は使わない。名前と版は台帳 `dependency-approvals.json` の `cargo_tools` に 1 件ずつ載せ（`tool`・`name`・`version`・`approved_on`・`approved_by`・`record`・`purpose`・`transitive_basis`）、版の更新は都度利用者の承認を得る。`record` は承認の記録（名前・版・目的・承認日）の置き場所を指し、道具の `tools/<名前>/README.md` の節に置く
-- 推移的依存: fandhe-ai 側の審査（fandhe-ai の `.claude/rules/deps-policy.md`）を引き、本リポの台帳に 1 つずつ写さない。台帳の `transitive_basis` は、直接依存の版のタグで固定したリンク `https://github.com/Fandhe-AI/fandhe-ai/blob/v<版>/.claude/rules/deps-policy.md` にする
+- 直接依存: 自社の fandhe-ai 系 crate（`fandhe-ai`・`fandhe-ai-<名前>`）だけを crates.io から同じ版の `=x.y.z` で固定する。git・path・別レジストリ・`[patch]`・`[replace]` は使わない。名前と版は台帳 `dependency-approvals.json` の `cargo_tools` に 1 件ずつ載せ（`tool`・`name`・`version`・`approved_on`・`approved_by`・`record`・`purpose`・`transitive_basis`・`transitive_sha256`）、版の更新は都度利用者の承認を得る。`record` は承認の記録（名前・版・目的・承認日）の置き場所を指し、道具の `tools/<名前>/README.md` の節に置く
+- 推移的依存: fandhe-ai 側の審査（fandhe-ai の `.claude/rules/deps-policy.md`）を経た、直接依存の版のタグの fandhe-ai の `Cargo.lock` に揃える。そこから抜いた一覧を `tools/<名前>/fandhe-ai-lock.json`（`source`: タグで固定した `https://github.com/Fandhe-AI/fandhe-ai/blob/v<版>/Cargo.lock`、`packages`: name・version・checksum の組）に置き、CI で外へ取りに行かずに照合する。台帳の `transitive_basis` は同じ URL、`transitive_sha256` は一覧の sha256 にする。一覧の変更は台帳の更新、つまり利用者の承認を要る。fandhe-ai 系の crate は fandhe-ai の lock で path 依存のため一覧に載らず、版がタグと同じことだけを見る（crates.io の公開版は版ごとに不変）
 - lock と監査: `Cargo.lock` と道具専用の `deny.toml` を crate の隣にコミットし、`make deny-tools`（advisories・bans・licenses・sources）を CI（`rust-ci-default-features (ubuntu-latest)`）で省略せず回す。`deny.toml` の許可ライセンスは本リポの `deny.toml` を基にし、識別子を足すときは [licensing](./licensing.md) のとおり都度利用者の判断を仰ぐ
-- 機械照合: `make check-dependency-approvals` が、独立した workspace であること・直接依存の種類と固定・台帳の記録・`Cargo.lock` の source（crates.io のみ）・`deny.toml` の有無を確かめる。推移的依存の名前と版は照合しない
+- 機械照合: `make check-dependency-approvals` が、独立した workspace であること・直接依存の種類と固定・台帳の記録・`Cargo.lock` の source（crates.io のみ）・推移的依存と一覧の全件一致・一覧の出典と sha256・`deny.toml` の有無を確かめる
 - 前例: fandhe-ai の `scripts/bench/framework-compare`（独立 workspace・専用 `deny.toml`・CI での監査）
 
 ## 事前学習済み重み・外部データ
