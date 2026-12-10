@@ -32,19 +32,26 @@ spec.loader.exec_module(mod)
 Capture = pytest.CaptureFixture[str]
 
 
+TOOL_FILES = ("Cargo.toml", "Cargo.lock", "deny.toml", mod.TOOL_TRANSITIVE_LIST)
+
+
+def copy_targets(src: Path, dst: Path) -> None:
+    """src の照合対象ファイルだけを dst へ複製する（道具の欠けたファイルは照合に検出させる）。"""
+    rels = ["Cargo.toml", "Cargo.lock", "dependency-approvals.json"]
+    rels += ["trainer/pyproject.toml", "trainer/uv.lock"]
+    rels += [str(m.relative_to(src)) for m in (src / "crates").glob("*/Cargo.toml")]
+    for manifest in mod._tool_manifests(src):
+        tool = Path(manifest).parent
+        rels += [str(tool / n) for n in TOOL_FILES if (src / tool / n).is_file()]
+    for rel in rels:
+        (dst / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(src / rel, dst / rel)
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     """実リポジトリの照合対象ファイルだけを複製した作業用ルート。"""
-    rels = ["Cargo.toml", "Cargo.lock", "dependency-approvals.json"]
-    rels += ["trainer/pyproject.toml", "trainer/uv.lock"]
-    rels += [str(m.relative_to(REPO)) for m in (REPO / "crates").glob("*/Cargo.toml")]
-    for manifest in mod._tool_manifests(REPO):
-        tool = Path(manifest).parent
-        rels += [str(tool / n) for n in ("Cargo.toml", "Cargo.lock", "deny.toml")]
-    for rel in rels:
-        dst = tmp_path / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(REPO / rel, dst)
+    copy_targets(REPO, tmp_path)
     return tmp_path
 
 
@@ -882,6 +889,16 @@ def tool_repo(repo: Path) -> Path:
 def test_req38_tool_with_recorded_fandhe_ai_passes(tool_repo: Path, capsys: Capture) -> None:
     """直接依存が台帳にあり、推移的依存が一覧と全件一致すれば通る（REQ-38）。"""
     code, payload = run(tool_repo, capsys)
+    assert (code, payload["status"]) == (0, "ok")
+
+
+def test_req38_copy_of_repo_with_tool_passes(
+    tool_repo: Path, tmp_path: Path, capsys: Capture
+) -> None:
+    """tools/ に crate がある木を repo フィクスチャと同じ手順で複製しても通る（REQ-38）。"""
+    dst = tmp_path / "copy"
+    copy_targets(tool_repo, dst)
+    code, payload = run(dst, capsys)
     assert (code, payload["status"]) == (0, "ok")
 
 
