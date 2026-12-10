@@ -4,10 +4,10 @@
     "direct": [
       {
         "name": "serde",
-        "version": "1.0.229",
-        "approved_on": "2026-09-27",
+        "version": "1.0.230",
+        "approved_on": "2026-12-10",
         "approved_by": "owner",
-        "record": "dependency-policy.md「承認済みの依存」表（2026-09-27 オーナー承認。データ契約・学習ワーカー層への配置は 2026-09-28 承認）",
+        "record": "dependency-policy.md「承認済みの依存」表（2026-09-27 オーナー承認。データ契約・学習ワーカー層への配置は 2026-09-28 承認。2026-12-10 に 1.0.229 → 1.0.230 への更新をオーナー承認。1.0.229 が crates.io で yank されたため）",
         "purpose": "定義ファイル・JSON 入出力の型の直列化",
         "layers": [
           "core",
@@ -96,12 +96,12 @@
     "locked": [
       {
         "name": "serde_core",
-        "version": "1.0.229",
+        "version": "1.0.230",
         "basis": "dependency-policy.md「承認時に確認した推移的依存」に記載の推移的依存（親の承認に包含）。親: serde"
       },
       {
         "name": "serde_derive",
-        "version": "1.0.229",
+        "version": "1.0.230",
         "basis": "dependency-policy.md「承認時に確認した推移的依存」に記載の推移的依存（親の承認に包含）。親: serde"
       },
       {

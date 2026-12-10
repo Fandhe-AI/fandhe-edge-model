@@ -39,7 +39,7 @@ fandhe-edge-guard = { path = "crates/guard" }
 # （.claude/rules/dependency-policy.md「承認済みの依存」表に反映済み）。
 # #112 で推論ランタイム層（crates/runtime）にも dev-dependency として配置する（共有ゴールデン
 # ベクタ fixture の読み込み専用。Issue #112 コメント 2026-09-29 の承認記録。版は変更なし）。
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 # sha2 は 2026-09-27 オーナー承認済み（.claude/rules/dependency-policy.md
 # 「承認済みの依存」表。正準化ハッシュ〔TASK-15.5〕の sha256 計算に使う。
