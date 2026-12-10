@@ -211,6 +211,11 @@ jobs:
       - name: unsafe の許可リストを照合する
         if: runner.os == 'Linux'
         run: python3 -I scripts/check_unsafe_allowlist.py --root .
+      # tools/ の計測用の独立 crate はルートの deny（rust-ci の deny ジョブ）の対象外のため、各自の deny.toml で
+      # 監査する（.claude/rules/dependency-policy.md「計測用の独立 crate」）。対象が無ければ何もしない。省略しない
+      - name: tools/ の独立 crate を cargo deny にかける
+        if: runner.os == 'Linux'
+        run: make deny-tools
       # 以降の step は run が false のときだけ省略する（ジョブは success。`== 'true'` にしない:
       # 出力が欠けたときに省略してしまうため）。toolchain・cache はこの後の clippy・test だけが使う
       # stable（rust-toolchain.toml の channel = "stable" を単一真実源として追従）

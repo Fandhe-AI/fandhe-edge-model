@@ -50,3 +50,13 @@ reject_args() {
     exit 2
   fi
 }
+
+# ensure_cargo_deny: cargo-deny の固定版（PIN_CARGO_DENY_VERSION）が無ければ導入する（crates.io からの取得）。
+ensure_cargo_deny() {
+  need_pin PIN_CARGO_DENY_VERSION
+  export PATH="$HOME/.cargo/bin:$PATH"
+  command -v cargo-deny >/dev/null 2>&1 || {
+    echo "cargo-deny を導入します"
+    cargo install "cargo-deny@${PIN_CARGO_DENY_VERSION}" --locked
+  }
+}

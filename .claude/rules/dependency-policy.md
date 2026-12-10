@@ -50,6 +50,17 @@
   - 配布サイズへの影響: 無し（根拠: 配布パッケージの容量〔40MB の目安〕は weights・vocab_or_feature_transform・label_table・calibration・metadata の 5 要素で、実行バイナリを含まない）。実行バイナリの増減は計測していない
   - 推論レイテンシへの影響: 有意な影響は無い見込み（推定。実測なし。`make real-machine-check` の C-1〔p95〕は Mac 実機で人が行う手順で、本更新では実行していない）。`serde_json` は共通コアを通じて推論の 1 件ごとの入力 JSON の解析（`infer_input`）と判定結果の直列化に入るが、1.0.151 からのソースの差分は大半が `raw_value`・`preserve_order`・`arbitrary_precision` feature 限定（本リポはいずれも無効）で、既定 features の経路の変更は値の読み飛ばし・`Value` の `Display` の書き込みのまとめ・非有限の `as_f32` などの小さな修正に限られる
 
+## 計測用の独立 crate（tools/）
+
+製品の workspace の外に置く計測用の道具の依存の決まり（2026-12-10 利用者の決定）。上の「原則」の `[workspace.dependencies]` への集約と、推移的依存の `locked` への記録の例外。
+
+- 対象: `tools/<名前>/` 配下で、独自の `[workspace]` を持ち `publish = false` の crate。配布パッケージ・推論ランタイムに入らない（REQ-32 の対象外）
+- 直接依存: 自社の fandhe-ai 系 crate（`fandhe-ai`・`fandhe-ai-<名前>`）だけを crates.io から同じ版の `=x.y.z` で固定する。git・path・別レジストリ・`[patch]`・`[replace]` は使わない。名前と版は台帳 `dependency-approvals.json` の `cargo_tools` に 1 件ずつ載せ（`tool`・`name`・`version`・`approved_on`・`approved_by`・`record`・`purpose`・`transitive_basis`・`transitive_sha256`）、版の更新は都度利用者の承認を得る。`record` は承認の記録（名前・版・目的・承認日）の置き場所を指し、道具の `tools/<名前>/README.md` の節に置く
+- 推移的依存: fandhe-ai 側の審査（fandhe-ai の `.claude/rules/deps-policy.md`）を経た、直接依存の版のタグの fandhe-ai の `Cargo.lock` に揃える。そこから抜いた一覧を `tools/<名前>/fandhe-ai-lock.json`（`source`: タグで固定した `https://github.com/Fandhe-AI/fandhe-ai/blob/v<版>/Cargo.lock`、`packages`: name・version・checksum の組）に置き、CI で外へ取りに行かずに照合する。台帳の `transitive_basis` は同じ URL、`transitive_sha256` は一覧の sha256 にする。一覧の変更は台帳の更新、つまり利用者の承認を要る。fandhe-ai 系の crate は fandhe-ai の lock で path 依存のため一覧に載らず、版がタグと同じことだけを見る（crates.io の公開版は版ごとに不変）
+- lock と監査: `Cargo.lock` と道具専用の `deny.toml` を crate の隣にコミットし、`make deny-tools`（advisories・bans・licenses・sources）を CI（`rust-ci-default-features (ubuntu-latest)`）で省略せず回す。`deny.toml` の許可ライセンスは本リポの `deny.toml` を基にし、識別子を足すときは [licensing](./licensing.md) のとおり都度利用者の判断を仰ぐ
+- 機械照合: `make check-dependency-approvals` が、独立した workspace であること・直接依存の種類と固定・台帳の記録・`Cargo.lock` の source（crates.io のみ）・推移的依存と一覧の全件一致・一覧の出典と sha256・`deny.toml` の有無を確かめる
+- 前例: fandhe-ai の `scripts/bench/framework-compare`（独立 workspace・専用 `deny.toml`・CI での監査）
+
 ## 事前学習済み重み・外部データ
 
 - 事前学習済みモデルの重み・語彙・外部データセットの取得・同梱は依存追加と同様にユーザー承認事項とする（ライセンス・配布可否・容量を併せて提示する）

@@ -238,6 +238,10 @@ else
 	@echo "skip: Cargo.toml・deny.toml のいずれか未追加、または workspace にメンバー crate が無いため deny をスキップ"
 endif
 
+.PHONY: deny-tools
+deny-tools: ## tools/ の計測用の独立 crate を各自の deny.toml で cargo deny にかける（対象が無ければ skip）
+	@scripts/deny-tools.sh
+
 # --------------------------------------------------
 # 品質チェック（Python 学習ワーカー。trainer/pyproject.toml 追加後に有効化）
 # --------------------------------------------------
@@ -327,7 +331,7 @@ else
 endif
 
 .PHONY: ci
-ci: lint-docs check-workspace-manifest check-dependency-approvals check-unsafe-allowlist fmt-check lint test deny py-ci test-trainer-integration ## ローカルゲート（CI の ci.yml・python-ci.yml と同等のチェック）を一括実行する
+ci: lint-docs check-workspace-manifest check-dependency-approvals check-unsafe-allowlist fmt-check lint test deny deny-tools py-ci test-trainer-integration ## ローカルゲート（CI の ci.yml・python-ci.yml と同等のチェック）を一括実行する
 
 # --------------------------------------------------
 # 後片付け

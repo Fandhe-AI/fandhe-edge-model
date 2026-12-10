@@ -30,6 +30,7 @@ Rust
   check-workspace-manifest  scripts/check-workspace-manifest.sh     cargo verify-project
   fmt / fmt-check / lint / test / clean  make <target>             cargo 直書き（clean は scripts/clean.sh）
   deny                      scripts/deny.sh                         cargo deny（PIN_CARGO_DENY_VERSION）
+  deny-tools                scripts/deny-tools.sh                   tools/*/ の独立 crate を各自の deny.toml で cargo deny
   check-runtime-linkage     scripts/check-runtime-linkage.sh        動的リンク確認（Mac 実機・人間が実行）
   real-machine-check        scripts/real-machine-check.sh [args]    Mac 実機での動作確認 A〜K（make 経由は ARGS='...' をコマンドラインで渡す）
 
