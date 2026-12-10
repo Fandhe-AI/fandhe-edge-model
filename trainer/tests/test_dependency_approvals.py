@@ -106,8 +106,8 @@ def test_req38_version_bump_without_record_fails(repo: Path, capsys: Capture) ->
     edit(
         repo,
         "Cargo.lock",
-        'name = "serde"\nversion = "1.0.229"',
         'name = "serde"\nversion = "1.0.230"',
+        'name = "serde"\nversion = "1.0.231"',
     )
     code, payload = run(repo, capsys)
     assert code == 10
