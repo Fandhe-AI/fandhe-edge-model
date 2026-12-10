@@ -256,7 +256,9 @@ jobs:
     needs: [lint-docs, rust-ci, rust-ci-default-features]
     if: always()
     permissions: {}
-    runs-on: ubuntu-latest
+    # 軽量の job のため org の軽量ランナーの public 用（gha-light-public）で動かす（GitHub ホステッドの
+    # 同時実行の枠を空けるため。条件は Fandhe-AI/actions の docs/runner-policy.md §3、承認済み 2026-12-10）
+    runs-on: gha-light-public
     # 判定は jq のみの軽量処理のため短時間で終わる想定（ハング時の多層防御）
     timeout-minutes: 5
     steps:
