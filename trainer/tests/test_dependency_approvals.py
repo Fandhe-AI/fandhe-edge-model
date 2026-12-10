@@ -877,10 +877,15 @@ def tool_repo(repo: Path) -> Path:
     (d / "fandhe-ai-lock.json").write_text(TOOL_LIST, encoding="utf-8")
     (d / "target" / "x").mkdir(parents=True)
     (d / "target" / "x" / "Cargo.toml").write_text("not toml [", encoding="utf-8")
+    # 実リポジトリの tools/ の承認記録は残して足す（置き換えると本物の crate が未承認になる）
     mutate_ledger(
         repo,
         lambda g: g.update(
-            cargo_tools=[tool_record("fandhe-ai"), tool_record("fandhe-ai-backend-metal")]
+            cargo_tools=[
+                *g.get("cargo_tools", []),
+                tool_record("fandhe-ai"),
+                tool_record("fandhe-ai-backend-metal"),
+            ]
         ),
     )
     return repo
@@ -1005,6 +1010,26 @@ def test_req38_tool_missing_deny_config_and_stale_record_fail(
         ("unapproved_transitive", "ureq"),
         ("stale_record", "fandhe-ai-autodiff"),
     }
+
+
+def test_req38_tool_without_direct_dependency_allows_no_transitive(
+    tool_repo: Path, capsys: Capture
+) -> None:
+    """直接依存が 0 件だと一覧の出典を照合できないため、推移的依存を 1 件も許さない（REQ-38）。"""
+    d = tool_repo / TOOL
+    edit(tool_repo, f"{TOOL}/Cargo.toml", 'fandhe-ai = "=0.17.2"\n', "")
+    edit(tool_repo, f"{TOOL}/Cargo.toml", 'fandhe-ai-backend-metal = "=0.17.2"\n', "")
+    lock = (d / "Cargo.lock").read_text(encoding="utf-8")
+    keep = [b for b in lock.split("\n\n") if 'name = "fandhe-ai' not in b]
+    (d / "Cargo.lock").write_text("\n\n".join(keep), encoding="utf-8")
+    (d / "fandhe-ai-lock.json").write_text(TOOL_LIST.replace("v0.17.2", "v0.0.1"), encoding="utf-8")
+    mutate_ledger(
+        tool_repo,
+        lambda g: g.update(cargo_tools=[x for x in g["cargo_tools"] if x["tool"] != TOOL]),
+    )
+    code, payload = run(tool_repo, capsys)
+    assert code == 10
+    assert kinds(payload) == {("unapproved_transitive", "ureq")}
 
 
 TOOL_LEDGER_MUTATIONS: dict[str, Callable[[dict[str, Any]], object]] = {

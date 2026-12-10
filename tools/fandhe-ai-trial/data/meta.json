@@ -1,0 +1,31 @@
+{
+ "n_train": 885,
+ "t_train": 135,
+ "n_val": 97,
+ "t_val": 126,
+ "labels": [
+  "feat",
+  "fix",
+  "refactor",
+  "perf",
+  "test",
+  "docs",
+  "ci",
+  "build",
+  "chore"
+ ],
+ "config": {
+  "lr": 0.001,
+  "weight_decay": 0.0001,
+  "epochs": 40,
+  "batch_size": 64,
+  "emb": 64,
+  "filters": 128,
+  "widths": [
+   3,
+   5,
+   7
+  ],
+  "dropout": 0.3
+ }
+}

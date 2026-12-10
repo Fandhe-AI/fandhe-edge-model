@@ -1,0 +1,5 @@
+work/
+results/
+c3trial/target/
+data/*_ids.i32
+data/*_labels.i32

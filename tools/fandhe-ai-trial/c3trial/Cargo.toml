@@ -1,0 +1,23 @@
+# #895 の測り方の道具。製品の workspace には入れず、配布物にも含めない。
+# 直接依存の承認は台帳の cargo_tools と ../README.md「依存の承認の記録」
+[package]
+name = "c3trial"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+fandhe-ai = "=0.17.2"
+fandhe-ai-autodiff = "=0.17.2"
+fandhe-ai-tensor-core = "=0.17.2"
+
+# Metal の転送回数の診断用。fandhe-ai 本体も macOS でだけ Metal を結線する
+[target.'cfg(target_os = "macos")'.dependencies]
+fandhe-ai-backend-metal = "=0.17.2"
+
+[profile.release]
+debug = 1
+
+# 製品の workspace には入れない
+[workspace]

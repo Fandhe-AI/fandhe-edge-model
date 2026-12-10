@@ -637,11 +637,13 @@ def check_cargo_tools(
             if source == CRATES_IO_SOURCE:
                 locked.add((name, version))
                 # fandhe-ai 系は fandhe-ai の lock では path 依存で checksum を持たないため、
-                # タグと同じ版であることだけを見る（crates.io の公開版は版ごとに不変）
+                # タグと同じ版であることだけを見る（crates.io の公開版は版ごとに不変）。
+                # タグが決まらない（直接依存が 0 件・版が混在）と一覧の出典を照合できないため、
+                # 何も許さない
                 if TOOL_DEP_RE.fullmatch(name):
                     ok = version == tag
                 else:
-                    ok = (name, version, p.get("checksum")) in allowed
+                    ok = tag is not None and (name, version, p.get("checksum")) in allowed
                 if not ok:
                     v.append(Violation("unapproved_transitive", "cargo", name, version, rel_lock))
             elif source is not None or name != pkg["name"]:

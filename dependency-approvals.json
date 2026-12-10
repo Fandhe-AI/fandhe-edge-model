@@ -323,5 +323,51 @@
         "basis": "coding-python.md「ツール」に記載の 2026-09-27 ユーザー承認済み pytest の推移的依存（同節に個別名を追記して記録。uv.lock で確認。親の承認に包含）。親: pytest"
       }
     ]
-  }
+  },
+  "cargo_tools": [
+    {
+      "tool": "tools/fandhe-ai-trial/c3trial",
+      "name": "fandhe-ai",
+      "version": "0.17.2",
+      "approved_on": "2026-12-10",
+      "approved_by": "owner",
+      "record": "tools/fandhe-ai-trial/README.md「依存の承認の記録」（2026-12-10 承認。#895）",
+      "purpose": "C3 の学習時間の計測（学習・予測）",
+      "transitive_basis": "https://github.com/Fandhe-AI/fandhe-ai/blob/v0.17.2/Cargo.lock",
+      "transitive_sha256": "25f5c4e233649f8553bf8027f15a46c9e05bfbf1e14aaca0ca0898f72db7ec2a"
+    },
+    {
+      "tool": "tools/fandhe-ai-trial/c3trial",
+      "name": "fandhe-ai-autodiff",
+      "version": "0.17.2",
+      "approved_on": "2026-12-10",
+      "approved_by": "owner",
+      "record": "tools/fandhe-ai-trial/README.md「依存の承認の記録」（2026-12-10 承認。#895）",
+      "purpose": "1 step の内訳の診断（backward）",
+      "transitive_basis": "https://github.com/Fandhe-AI/fandhe-ai/blob/v0.17.2/Cargo.lock",
+      "transitive_sha256": "25f5c4e233649f8553bf8027f15a46c9e05bfbf1e14aaca0ca0898f72db7ec2a"
+    },
+    {
+      "tool": "tools/fandhe-ai-trial/c3trial",
+      "name": "fandhe-ai-tensor-core",
+      "version": "0.17.2",
+      "approved_on": "2026-12-10",
+      "approved_by": "owner",
+      "record": "tools/fandhe-ai-trial/README.md「依存の承認の記録」（2026-12-10 承認。#895）",
+      "purpose": "1 step の内訳の診断（演算）",
+      "transitive_basis": "https://github.com/Fandhe-AI/fandhe-ai/blob/v0.17.2/Cargo.lock",
+      "transitive_sha256": "25f5c4e233649f8553bf8027f15a46c9e05bfbf1e14aaca0ca0898f72db7ec2a"
+    },
+    {
+      "tool": "tools/fandhe-ai-trial/c3trial",
+      "name": "fandhe-ai-backend-metal",
+      "version": "0.17.2",
+      "approved_on": "2026-12-10",
+      "approved_by": "owner",
+      "record": "tools/fandhe-ai-trial/README.md「依存の承認の記録」（2026-12-10 承認。#895）",
+      "purpose": "Metal の転送回数の診断（macOS）",
+      "transitive_basis": "https://github.com/Fandhe-AI/fandhe-ai/blob/v0.17.2/Cargo.lock",
+      "transitive_sha256": "25f5c4e233649f8553bf8027f15a46c9e05bfbf1e14aaca0ca0898f72db7ec2a"
+    }
+  ]
 }
