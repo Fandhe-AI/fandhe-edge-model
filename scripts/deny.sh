@@ -8,11 +8,5 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${DIR}/lib.sh"
 
 reject_args "$(basename "$0")" "$@"
-need_pin PIN_CARGO_DENY_VERSION
-
-export PATH="$HOME/.cargo/bin:$PATH"
-command -v cargo-deny >/dev/null 2>&1 || {
-  echo "cargo-deny を導入します"
-  cargo install "cargo-deny@${PIN_CARGO_DENY_VERSION}" --locked
-}
+ensure_cargo_deny
 cargo deny --locked check advisories bans licenses sources

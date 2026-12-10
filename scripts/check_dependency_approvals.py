@@ -13,7 +13,8 @@ REQ-38・TASK-38.3・#165。依存の追加・更新・削除は通信を伴う�
 
 入力（引数 `--root` のみ。環境変数は読まない）: ルート相対の固定パス
 `Cargo.toml`・各メンバー crate の `Cargo.toml`・`Cargo.lock`・`trainer/pyproject.toml`・
-`trainer/uv.lock`・`dependency-approvals.json`。読み込む前に `lstat` で通常ファイルであること
+`trainer/uv.lock`・`dependency-approvals.json`・`tools/` 配下の Cargo.toml・Cargo.lock。
+読み込む前に `lstat` で通常ファイルであること
 （symlink を拒否）とサイズ上限（REQ-39 と同じ方針）を確認する。
 
 出力: stdout に JSON 1 行（キーは英語）。終了コードは 7 種のうち 4 つを使う（REQ-21）。
@@ -42,6 +43,11 @@ REQ-38・TASK-38.3・#165。依存の追加・更新・削除は通信を伴う�
   lock 照合は対象外）。
 - 逆方向: manifest の直接依存が lock に同じ版で現れること（`missing_in_lock`）。
 - 台帳の余分な記録（manifest・lock に無い記録）も失敗（削除にも承認記録の更新が要る）。
+- 計測用の独立 crate（`tools/` 配下で独自の `[workspace]` を持つ manifest）: 直接依存は
+  fandhe-ai 系 crate の `=x.y.z` だけで、台帳 `cargo_tools` に (tool, name, version) と
+  その版のタグで固定した fandhe-ai の deps-policy.md への参照があること。`publish = false`・
+  `Cargo.lock`・道具専用の `deny.toml` を要求する。推移的依存は台帳と照合しない
+  （fandhe-ai 側の審査を引く。`.claude/rules/dependency-policy.md`「計測用の独立 crate」）。
 
 限界: 台帳を同じ PR で書き換えれば機械照合は通る。承認が本物かは誰も確かめない
 （2026-12-08 利用者の決定。自動開発を優先してリスクを受容。AGENTS.md「依存の追加・更新」）。
@@ -52,6 +58,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import stat
 import sys
@@ -88,6 +95,8 @@ PY_REQ_RE = re.compile(
 )
 DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 CARGO_DEP_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
+# tools/ は lock の全件照合が無いため、edition 2021 以前の旧表記の表も見る
+TOOL_DEP_TABLES = (*CARGO_DEP_TABLES, "dev_dependencies", "build_dependencies")
 
 DIRECT_FIELDS = {"name", "version", "approved_on", "approved_by", "record", "purpose", "layers"}
 # cargo の直接依存は、承認した機能構成（features・default-features）も台帳に持つ。
@@ -95,6 +104,14 @@ CARGO_DIRECT_FIELDS = DIRECT_FIELDS | {"features", "default_features"}
 # pypi の直接依存は、承認した extras（`mlx[cpu]` の `cpu` 等）も台帳に持つ（REQ-38）。
 PYPI_DIRECT_FIELDS = DIRECT_FIELDS | {"extras"}
 LOCKED_FIELDS = {"name", "version", "basis"}
+TOOL_FIELDS = {"tool", "name", "version", "approved_on", "approved_by", "record", "purpose"}
+TOOL_FIELDS |= {"transitive_basis"}
+TOOLS_DIR = "tools"
+# 道具の直接依存は自社の fandhe-ai 系 crate だけ（推移的依存の審査を fandhe-ai 側に任せるため）
+TOOL_DEP_RE = re.compile(r"fandhe-ai(?:-[a-z0-9]+)*")
+FANDHE_AI_POLICY_URL = (
+    "https://github.com/Fandhe-AI/fandhe-ai/blob/v{version}/.claude/rules/deps-policy.md"
+)
 
 
 class InputError(Exception):
@@ -168,17 +185,59 @@ def _nonempty_str(value: Any, what: str) -> str:
     return value
 
 
-def load_ledger(root: Path) -> dict[str, dict[str, dict[tuple[str, str], dict[str, Any]]]]:
-    """台帳を読み込んで検証し、{生態系: {direct|locked: {(name, version): entry}}} で返す。"""
+def _approved_on(entry: dict[str, Any]) -> None:
+    """approved_on が YYYY-MM-DD の実在する日付であることを検証する。"""
+    on = _nonempty_str(entry["approved_on"], "approved_on")
+    try:
+        if not DATE_RE.match(on):
+            raise ValueError
+        date.fromisoformat(on)
+    except ValueError as exc:
+        raise InputError("ledger approved_on must be YYYY-MM-DD") from exc
+
+
+def load_tool_ledger(raw: Any) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """台帳の `cargo_tools` を検証し、{(tool, name, version): entry} で返す。"""
+    if not isinstance(raw, list):
+        raise InputError("ledger cargo_tools must be a list")
+    table: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for entry in raw:
+        if not isinstance(entry, dict) or set(entry) != TOOL_FIELDS:
+            raise InputError("ledger cargo_tools entry has invalid fields")
+        for f in TOOL_FIELDS - {"approved_on"}:
+            _nonempty_str(entry[f], f)
+        _approved_on(entry)
+        tool, name, version = entry["tool"], entry["name"], entry["version"]
+        parts = Path(tool).parts
+        if parts[:1] != (TOOLS_DIR,) or len(parts) < 2 or ".." in parts or tool.endswith("/"):
+            raise InputError("ledger cargo_tools tool must be a plain path under tools/")
+        if not TOOL_DEP_RE.fullmatch(name):
+            raise InputError("ledger cargo_tools name must be a fandhe-ai crate")
+        # 推移的依存の根拠は、その版のタグで固定した fandhe-ai の審査に限る
+        if entry["transitive_basis"] != FANDHE_AI_POLICY_URL.format(version=version):
+            raise InputError("ledger cargo_tools transitive_basis must pin the fandhe-ai tag")
+        key = (tool, name, version)
+        if key in table:
+            raise InputError("ledger has a duplicate entry in cargo_tools")
+        table[key] = entry
+    return table
+
+
+def load_ledger(root: Path) -> dict[str, Any]:
+    """台帳を読み込んで検証する。
+
+    戻り値は {生態系: {direct|locked: {(name, version): entry}}} に、`cargo_tools`
+    （{(tool, name, version): entry}。台帳に無ければ空）を加えたもの。
+    """
     try:
         raw = json.loads(read_bytes_limited(root, LEDGER_NAME).decode("utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise InputError(f"{LEDGER_NAME} is not valid JSON") from exc
     if not isinstance(raw, dict) or raw.get("schema_version") != SCHEMA_VERSION:
         raise InputError("ledger schema_version is unknown")
-    if set(raw) != {"schema_version", "cargo", "pypi"}:
+    if set(raw) - {"cargo_tools"} != {"schema_version", "cargo", "pypi"}:
         raise InputError("ledger top-level keys are invalid")
-    out: dict[str, dict[str, dict[tuple[str, str], dict[str, Any]]]] = {}
+    out: dict[str, Any] = {"cargo_tools": load_tool_ledger(raw.get("cargo_tools", []))}
     for eco in ("cargo", "pypi"):
         section = raw[eco]
         if not isinstance(section, dict) or set(section) != {"direct", "locked"}:
@@ -198,13 +257,7 @@ def load_ledger(root: Path) -> dict[str, dict[str, dict[tuple[str, str], dict[st
                 if kind == "direct":
                     for f in ("approved_by", "record", "purpose"):
                         _nonempty_str(entry[f], f)
-                    on = _nonempty_str(entry["approved_on"], "approved_on")
-                    try:
-                        if not DATE_RE.match(on):
-                            raise ValueError
-                        date.fromisoformat(on)
-                    except ValueError as exc:
-                        raise InputError("ledger approved_on must be YYYY-MM-DD") from exc
+                    _approved_on(entry)
                     layers = entry["layers"]
                     if not isinstance(layers, list) or not layers:
                         raise InputError("ledger layers must be a non-empty list")
@@ -454,6 +507,95 @@ def check_cargo(
             v.append(Violation("missing_in_lock", "cargo", key[0], key[1], "Cargo.lock"))
 
 
+def _tool_manifests(root: Path) -> list[str]:
+    """`tools/` 配下の Cargo.toml をルート相対で返す。
+
+    crate の隣の `target`（ビルド出力）だけは辿らない。symlink は照合を迂回できるため拒否する。
+    """
+    base = root / TOOLS_DIR
+    if base.is_symlink():
+        raise InputError(f"{TOOLS_DIR} must not be a symlink")
+    if not base.is_dir():
+        return []
+    found: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(base):
+        here = Path(dirpath)
+        for d in dirnames:
+            if (here / d).is_symlink():
+                raise InputError(f"{(here / d).relative_to(root).as_posix()} must not be a symlink")
+        skip_target = "Cargo.toml" in filenames
+        dirnames[:] = sorted(d for d in dirnames if not (skip_target and d == "target"))
+        if "Cargo.toml" in filenames:
+            found.append((Path(dirpath) / "Cargo.toml").relative_to(root).as_posix())
+    return sorted(found)
+
+
+def check_cargo_tools(
+    root: Path, ledger: dict[tuple[str, str, str], dict[str, Any]], v: list[Violation]
+) -> None:
+    """計測用の独立 crate（`tools/`）の直接依存・lock・deny.toml を台帳と照合する。"""
+    declared: set[tuple[str, str, str]] = set()
+    for rel in _tool_manifests(root):
+        tool = rel.removesuffix("/Cargo.toml")
+        manifest = load_toml(root, rel)
+        pkg = manifest.get("package")
+        if not isinstance(pkg, dict) or not isinstance(pkg.get("name"), str):
+            raise InputError(f"{rel} has no package name")
+        # 製品の workspace の外・非公開であること（配布物に入らない前提）
+        if not isinstance(manifest.get("workspace"), dict) or pkg.get("publish") is not False:
+            v.append(Violation("tool_not_isolated", "cargo", pkg["name"], "", rel))
+        for forbidden in ("patch", "replace"):
+            if forbidden in manifest:
+                v.append(Violation("forbidden_source", "cargo", forbidden, "", rel))
+        tables: list[dict[str, Any]] = []
+        for t in TOOL_DEP_TABLES:
+            if t in manifest:
+                tables.append(_toml_table(manifest[t], f"{rel} {t}"))
+        for tname, cfg in _toml_table(manifest.get("target", {}), f"{rel} target").items():
+            cfg = _toml_table(cfg, f"{rel} target.{tname}")
+            tables += [
+                _toml_table(cfg[t], f"{rel} target.{tname}.{t}")
+                for t in TOOL_DEP_TABLES
+                if t in cfg
+            ]
+        direct: set[tuple[str, str]] = set()
+        for table in tables:
+            for name, spec in table.items():
+                if isinstance(spec, dict) and set(spec) == {"version"}:
+                    spec = spec["version"]
+                m = CARGO_PIN_RE.fullmatch(spec) if isinstance(spec, str) else None
+                if not TOOL_DEP_RE.fullmatch(name):
+                    v.append(Violation("tool_dependency_not_allowed", "cargo", name, "", rel))
+                elif m is None:
+                    v.append(Violation("pin_violation", "cargo", name, "", rel))
+                else:
+                    direct.add((name, m.group(1)))
+        for name, ver in sorted(direct):
+            declared.add((tool, name, ver))
+            if (tool, name, ver) not in ledger:
+                v.append(Violation("unapproved_dependency", "cargo", name, ver, rel))
+        rel_deny = f"{tool}/deny.toml"
+        if not (root / rel_deny).is_file() or (root / rel_deny).is_symlink():
+            v.append(Violation("tool_missing_deny_config", "cargo", pkg["name"], "", rel_deny))
+        rel_lock = f"{tool}/Cargo.lock"
+        packages = load_toml(root, rel_lock).get("package")
+        if not isinstance(packages, list):
+            raise InputError(f"{rel_lock} package list is invalid")
+        locked: set[tuple[str, str]] = set()
+        for p in packages:
+            if not isinstance(p, dict) or not isinstance(p.get("name"), str):
+                raise InputError(f"{rel_lock} has an invalid package entry")
+            name, version, source = p["name"], _lock_version(p, rel_lock), p.get("source")
+            if source == CRATES_IO_SOURCE:
+                locked.add((name, version))
+            elif source is not None or name != pkg["name"]:
+                v.append(Violation("forbidden_source", "cargo", name, version, rel_lock))
+        for name, ver in sorted(direct - locked):
+            v.append(Violation("missing_in_lock", "cargo", name, ver, rel_lock))
+    for _tool, name, ver in sorted(set(ledger) - declared):
+        v.append(Violation("stale_record", "cargo", name, ver, LEDGER_NAME))
+
+
 # `[tool.uv]` で読み飛ばしてよいキー（依存・ソース・索引を変えないもの）。それ以外の未知のキー
 # （sources・index・override-dependencies 等）は依存の解決を変えうるため fail-closed にする。
 UV_SAFE_KEYS = {"required-version", "package", "environments", "default-groups"}
@@ -605,6 +747,7 @@ def run(root: Path) -> tuple[int, dict[str, Any]]:
         violations: list[Violation] = []
         check_cargo(root, ledger["cargo"], violations)
         check_pypi(root, ledger["pypi"], violations)
+        check_cargo_tools(root, ledger["cargo_tools"], violations)
     except InputError as exc:
         return EXIT_INVALID_INPUT, {
             "status": "invalid_input",

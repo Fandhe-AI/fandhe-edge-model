@@ -185,6 +185,9 @@ pre-commit:
         - "trainer/pyproject.toml"
         - "trainer/uv.lock"
         - "dependency-approvals.json"
+        - "tools/**/Cargo.toml"
+        - "tools/**/Cargo.lock"
+        - "tools/**/deny.toml"
       run: |
         # 作業ツリーではなく index（staged）の内容（検証スクリプト本体を含む）を一時ディレクトリへ
         # 書き出し、その版のスクリプトで照合する。
@@ -200,6 +203,7 @@ pre-commit:
           trap 'rm -rf "$tmp"' EXIT
           git ls-files -z -- Cargo.toml 'crates/*/Cargo.toml' Cargo.lock \
             trainer/pyproject.toml trainer/uv.lock dependency-approvals.json \
+            'tools/**/Cargo.toml' 'tools/**/Cargo.lock' 'tools/**/deny.toml' \
             scripts/check_dependency_approvals.py \
             | xargs -0 git checkout-index --prefix="$tmp/" -- || exit 1
           uv run --no-project --offline --directory trainer python -I \

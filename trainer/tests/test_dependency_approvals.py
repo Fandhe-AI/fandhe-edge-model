@@ -37,6 +37,9 @@ def repo(tmp_path: Path) -> Path:
     rels = ["Cargo.toml", "Cargo.lock", "dependency-approvals.json"]
     rels += ["trainer/pyproject.toml", "trainer/uv.lock"]
     rels += [str(m.relative_to(REPO)) for m in (REPO / "crates").glob("*/Cargo.toml")]
+    for manifest in mod._tool_manifests(REPO):
+        tool = Path(manifest).parent
+        rels += [str(tool / n) for n in ("Cargo.toml", "Cargo.lock", "deny.toml")]
     for rel in rels:
         dst = tmp_path / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -792,3 +795,187 @@ def test_req38_cargo_prerelease_pin_in_manifest_fails(
 def test_req38_python_pre_post_dev_local_and_wildcard_pins_are_rejected(req: str) -> None:
     """Python の固定は `==x.y.z` のみ（pre・post・dev・local・ワイルドカードは拒否。REQ-38）。"""
     assert mod.PY_REQ_RE.fullmatch(req) is None
+
+
+TOOL = "tools/trial/bench"
+TOOL_MANIFEST = """[package]
+name = "bench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+fandhe-ai = "=0.17.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+fandhe-ai-backend-metal = "=0.17.2"
+
+[workspace]
+"""
+TOOL_LOCK = """version = 4
+
+[[package]]
+name = "bench"
+version = "0.0.0"
+
+[[package]]
+name = "fandhe-ai"
+version = "0.17.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "fandhe-ai-backend-metal"
+version = "0.17.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "ureq"
+version = "3.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"""
+
+
+def tool_record(name: str, version: str = "0.17.2") -> dict[str, str]:
+    """`cargo_tools` の 1 件（推移的依存はその版のタグの fandhe-ai の審査を引く）。"""
+    return {
+        "tool": TOOL,
+        "name": name,
+        "version": version,
+        "approved_on": "2026-12-10",
+        "approved_by": "user",
+        "record": "t",
+        "purpose": "t",
+        "transitive_basis": mod.FANDHE_AI_POLICY_URL.format(version=version),
+    }
+
+
+@pytest.fixture
+def tool_repo(repo: Path) -> Path:
+    """承認済みの計測用の独立 crate を 1 つ足した作業用ルート。"""
+    d = repo / TOOL
+    d.mkdir(parents=True)
+    (d / "Cargo.toml").write_text(TOOL_MANIFEST, encoding="utf-8")
+    (d / "Cargo.lock").write_text(TOOL_LOCK, encoding="utf-8")
+    (d / "deny.toml").write_text("", encoding="utf-8")
+    (d / "target" / "x").mkdir(parents=True)
+    (d / "target" / "x" / "Cargo.toml").write_text("not toml [", encoding="utf-8")
+    mutate_ledger(
+        repo,
+        lambda g: g.update(
+            cargo_tools=[tool_record("fandhe-ai"), tool_record("fandhe-ai-backend-metal")]
+        ),
+    )
+    return repo
+
+
+def test_req38_tool_with_recorded_fandhe_ai_passes(tool_repo: Path, capsys: Capture) -> None:
+    """tools/ の独立 crate は fandhe-ai 系の直接依存だけ台帳と照合し、推移的依存は求めない。"""
+    code, payload = run(tool_repo, capsys)
+    assert (code, payload["status"]) == (0, "ok")
+
+
+TOOL_BREAKS: dict[str, tuple[str, str, str, tuple[str, str]]] = {
+    "version-bump": (
+        "Cargo.toml",
+        'fandhe-ai = "=0.17.2"',
+        'fandhe-ai = "=0.17.3"',
+        ("unapproved_dependency", "fandhe-ai"),
+    ),
+    "range-pin": (
+        "Cargo.toml",
+        'fandhe-ai = "=0.17.2"',
+        'fandhe-ai = "0.17.2"',
+        ("pin_violation", "fandhe-ai"),
+    ),
+    "other-crate": (
+        "Cargo.toml",
+        "[workspace]",
+        '[dev-dependencies]\nserde = "=1.0.229"\n\n[workspace]',
+        ("tool_dependency_not_allowed", "serde"),
+    ),
+    "legacy-dev-table": (
+        "Cargo.toml",
+        "[workspace]",
+        '[dev_dependencies]\nserde = "*"\n\n[workspace]',
+        ("tool_dependency_not_allowed", "serde"),
+    ),
+    "git-dep": (
+        "Cargo.toml",
+        'fandhe-ai = "=0.17.2"',
+        'fandhe-ai = { git = "https://example.invalid/x" }',
+        ("pin_violation", "fandhe-ai"),
+    ),
+    "in-product-workspace": ("Cargo.toml", "[workspace]\n", "", ("tool_not_isolated", "bench")),
+    "publishable": ("Cargo.toml", "publish = false\n", "", ("tool_not_isolated", "bench")),
+    "lock-git-source": (
+        "Cargo.lock",
+        'name = "ureq"\nversion = "3.4.2"\nsource = "registry+https://github.com/rust-lang/crates.io-index"',
+        'name = "ureq"\nversion = "3.4.2"\nsource = "git+https://example.invalid/ureq"',
+        ("forbidden_source", "ureq"),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(TOOL_BREAKS))
+def test_req38_tool_violations_fail(tool_repo: Path, capsys: Capture, name: str) -> None:
+    """tools/ の独立 crate の規則違反は exit 10（REQ-38）。"""
+    rel, old, new, expected = TOOL_BREAKS[name]
+    edit(tool_repo, f"{TOOL}/{rel}", old, new)
+    code, payload = run(tool_repo, capsys)
+    assert code == 10
+    assert expected in kinds(payload)
+
+
+def test_req38_tool_missing_deny_config_and_stale_record_fail(
+    tool_repo: Path, capsys: Capture
+) -> None:
+    """道具専用の deny.toml が無い・台帳にだけ残った記録は exit 10（REQ-38）。"""
+    (tool_repo / TOOL / "deny.toml").unlink()
+    mutate_ledger(tool_repo, lambda g: g["cargo_tools"].append(tool_record("fandhe-ai-autodiff")))
+    code, payload = run(tool_repo, capsys)
+    assert code == 10
+    assert kinds(payload) == {
+        ("tool_missing_deny_config", "bench"),
+        ("stale_record", "fandhe-ai-autodiff"),
+    }
+
+
+TOOL_LEDGER_MUTATIONS: dict[str, Callable[[dict[str, Any]], object]] = {
+    "unpinned-basis": lambda g: g["cargo_tools"][0].update(
+        transitive_basis="https://github.com/Fandhe-AI/fandhe-ai/blob/main/.claude/rules/deps-policy.md"
+    ),
+    "other-crate": lambda g: g["cargo_tools"][0].update(name="serde"),
+    "outside-tools": lambda g: g["cargo_tools"][0].update(tool="crates/core"),
+    "missing-field": lambda g: g["cargo_tools"][0].pop("record"),
+    "not-a-list": lambda g: g.update(cargo_tools={}),
+}
+
+
+@pytest.mark.parametrize("name", list(TOOL_LEDGER_MUTATIONS))
+def test_req38_malformed_tool_ledger_is_invalid_input(
+    tool_repo: Path, capsys: Capture, name: str
+) -> None:
+    """`cargo_tools` の形式不正（タグで固定していない審査の参照を含む）は exit 64。"""
+    mutate_ledger(tool_repo, TOOL_LEDGER_MUTATIONS[name])
+    code, payload = run(tool_repo, capsys)
+    assert (code, payload["status"]) == (64, "invalid_input")
+
+
+def test_req38_tool_in_hidden_dir_is_checked(tool_repo: Path, capsys: Capture) -> None:
+    """隠しディレクトリの crate も照合し、迂回できない（REQ-38）。"""
+    d = tool_repo / "tools" / ".hidden"
+    d.mkdir()
+    (d / "Cargo.toml").write_text('[package]\nname = "hid"\n\n[dependencies]\nserde = "*"\n')
+    (d / "Cargo.lock").write_text('version = 4\n\n[[package]]\nname = "hid"\nversion = "0.0.0"\n')
+    code, payload = run(tool_repo, capsys)
+    assert code == 10
+    assert {("tool_not_isolated", "hid"), ("tool_dependency_not_allowed", "serde")} <= kinds(
+        payload
+    )
+
+
+def test_req38_symlink_under_tools_is_invalid_input(tool_repo: Path, capsys: Capture) -> None:
+    """tools/ 配下の symlink のディレクトリは照合を迂回できるため exit 64。"""
+    (tool_repo / "tools" / "link").symlink_to(tool_repo / TOOL, target_is_directory=True)
+    code, payload = run(tool_repo, capsys)
+    assert (code, payload["status"]) == (64, "invalid_input")
