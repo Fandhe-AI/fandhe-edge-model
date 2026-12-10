@@ -19,9 +19,10 @@ description: >
 
     | ワークフロー | runner | 理由 |
     | --- | --- | --- |
-    | `ci.yml` | PR は `ubuntu-latest` だけ。main への push・`workflow_dispatch` は `ubuntu-latest`・`macos-latest`・`windows-latest`（3 OS matrix）・`ci-complete` は `ubuntu-latest` | 3 OS 一級対応（OS 要件による例外）。macOS・Windows は main への push で検証する（下の「PR の OS」） |
+    | `ci.yml` | PR は `ubuntu-latest` だけ。main への push・`workflow_dispatch` は `ubuntu-latest`・`macos-latest`・`windows-latest`（3 OS matrix）・`ci-complete` は `gha-light-public`（軽量 job の許可。承認済み 2026-12-10） | 3 OS 一級対応（OS 要件による例外）。macOS・Windows は main への push で検証する（下の「PR の OS」） |
     | `python-ci.yml`（main への push・`workflow_dispatch` だけ） | `macos-15` | MLX の arm64 wheel と拡張 ACL 検査が macOS 前提（OS 要件による例外） |
-    | `update-external.yml`・`release.yml`・`main-red-notify.yml` | `ubuntu-latest` | — |
+    | `update-external.yml`・`release.yml` | `ubuntu-latest` | — |
+    | `main-red-notify.yml`（`notify`・`notify-python`） | `gha-light-public` | 軽量 job の許可（承認済み 2026-12-10。`GITHUB_TOKEN` だけで Issue を更新し、PR のコードを動かさない） |
     | `ai-review.yml` | review は呼び出し先（`ai-review-multi.yml`）が持つ provider ごとの self-hosted 専用 runner（ラベルは provider 名、local LLM は `llm`）。preflight / post_feedback / `ai-review-gate` は `ubuntu-latest`（wrapper の `post-feedback-runner`・`gate-runner` の既定）か、別枠の限定許可の `gha-light-public`（wrapper の `post-feedback-runner: gha-light-public`・`gate-runner: gha-light-public` だけで指定する） | review の例外（組織承認済み。codex は 2026-08-07、antigravity は 2026-12-05、local LLM は 2026-12-06）: 資格情報が self-hosted 側にあり、fork PR は reusable 側が fail-closed で拒否する。light-public の限定許可（承認済み 2026-12-09）は review の例外とは別枠で、資格情報を持たず PR のコードを実行しない gate / preflight / post_feedback だけが対象。上の 3 つの別枠以外の新たな self-hosted 利用の追加は禁止 |
 
 - review ジョブの provider 専用 runner の例外の範囲は、`ai-review.yml` が呼ぶ reusable workflow（`ai-review-multi.yml`）の review ジョブ（provider: codex・antigravity・local LLM）だけ。runner は非 root・sudo なし・docker.sock なし・PAT なし・1 ランナー 1 provider の専用で、適用条件・例外が及ばない範囲は Fandhe-AI/actions の `ai-review/docs/runner-exception.md` に従い、ここへ書き写さない。`preflight`・`post_feedback`・集約の `ai-review-gate` はこの例外を根拠に provider 専用 runner や他の self-hosted へ移さない
