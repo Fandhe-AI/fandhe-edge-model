@@ -3,7 +3,8 @@
 fandhe-ai 0.17.2 で C3（バイト入力の小型 CNN）を学習し、学習時間と validation の正解数を MLX と比べる手順。
 結果と経緯の正本は [#895](https://github.com/Fandhe-AI/fandhe-edge-model/issues/895)。ここは同じ測り方を別の機体（Linux・DGX Spark・CUDA・Windows の WSL2）でも回すための入口。
 
-製品（`crates/`・`trainer/`）とは別物で、製品の workspace・承認台帳には入らない。推論・配布パッケージにも入らない。
+製品（`crates/`・`trainer/`）とは別物で、製品の workspace には入らない。推論・配布パッケージにも入らない。
+依存は承認台帳の `cargo_tools` に載せる（「[依存の承認の記録](#依存の承認の記録)」）。
 
 ## 1 コマンドで回す
 
@@ -111,3 +112,22 @@ Fandhe-AI/fandhe-edge-model#895 にコメントで、次の 2 つをそのまま
 
 各段の sha256 を照合し、#895 で使ったデータと 1 つでも違えば止まる。既に `work/` があれば作り直さずに止まる。
 作り直すときは `work/` を別の名前へ移してから `./run.sh` を回す。
+
+## 依存の承認の記録
+
+`c3trial` の直接依存。決まりは `.claude/rules/dependency-policy.md`「計測用の独立 crate（tools/）」。
+台帳 `dependency-approvals.json` の `cargo_tools` の `record` がこの節を指す。
+
+| crate | 版 | 目的 | 承認 |
+| --- | --- | --- | --- |
+| `fandhe-ai` | `=0.17.2` | C3 の学習・予測（テンソル・自動微分・AdamW・デバイスの選択） | 2026-12-10 利用者が承認（#895） |
+| `fandhe-ai-autodiff` | `=0.17.2` | 1 step の内訳（backward の段ごとの時間）の診断 | 2026-12-10 利用者が承認（#895） |
+| `fandhe-ai-tensor-core` | `=0.17.2` | 1 step の内訳（演算ごとの時間）の診断 | 2026-12-10 利用者が承認（#895） |
+| `fandhe-ai-backend-metal` | `=0.17.2` | Metal の転送回数の診断（macOS だけ） | 2026-12-10 利用者が承認（#895） |
+
+- 推移的依存: v0.17.2 のタグの fandhe-ai の `Cargo.lock`
+  （<https://github.com/Fandhe-AI/fandhe-ai/blob/v0.17.2/Cargo.lock>）から crates.io の 138 件を抜いた
+  `c3trial/fandhe-ai-lock.json` に揃える。審査は fandhe-ai の `.claude/rules/deps-policy.md`（同じタグ）
+- ライセンス: `c3trial/deny.toml` は本リポの `deny.toml` の許可に `CDLA-Permissive-2.0`（`webpki-root-certs`。
+  fandhe-ai の `ureq` 経由）を足したもの。道具は配布しないため許す（2026-12-10 の判断）
+- 配布サイズ・推論レイテンシへの影響: 無し（製品の workspace・配布パッケージに入らない）
