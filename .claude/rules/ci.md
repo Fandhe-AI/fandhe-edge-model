@@ -10,6 +10,7 @@ make py-ci       # 学習ワーカー（trainer/）: ruff format --check・ruff 
 make test-trainer-integration  # 実 trainer を Rust から起動する結合テスト（#[ignore] 分離分。issue #258）
 make check-dependency-approvals  # 依存の承認台帳と manifest・lock の照合（REQ-38・TASK-38.3・#165。PR は rust-ci-default-features (ubuntu-latest) が直接実行、main への push は pytest 経由で python-ci も実行）
 make check-unsafe-allowlist  # allow(unsafe_code) の出現箇所と unsafe-allowlist.json の照合（REQ-39・#335。PR は rust-ci-default-features (ubuntu-latest) が直接実行、main への push は pytest 経由で python-ci も実行）
+make deny-tools  # tools/ の計測用の独立 crate を各自の deny.toml で cargo deny（対象が無ければ skip。PR は rust-ci-default-features (ubuntu-latest) が実行）
 make ci          # 上記 + lint-docs + check-workspace-manifest + deny を一括実行
 make doctor      # 環境診断のみ（何も導入しない）
 ```

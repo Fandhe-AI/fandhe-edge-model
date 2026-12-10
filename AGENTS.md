@@ -51,11 +51,12 @@ make fmt-check   # cargo fmt --all --check
 make lint        # cargo clippy --workspace --all-targets -- -D warnings（既定 feature）
 make test        # cargo test --workspace（既定 feature）
 make deny        # cargo deny --locked check advisories bans licenses sources
+make deny-tools  # tools/ の計測用の独立 crate を各自の deny.toml で cargo deny（対象が無ければ skip）
 make py-ci       # 学習ワーカー（trainer/）: ruff format --check・ruff check・pytest（`uv --no-config run --locked`。ユーザー設定の exclude-newer と衝突させない。ミラーは環境変数で指定）
 make test-trainer-integration  # 実 trainer（MLX CPU）を Rust から起動する結合テスト（#[ignore] 分離分。issue #258）
 make check-runtime-linkage  # 推論ランタイムの動的リンク確認（Mac 実機前提。make ci には含まれない。#115）
 make real-machine-check  # Mac 実機での動作確認 A〜K（人が実行。make ci には含まれない。#354）
-make ci          # lint-docs・check-workspace-manifest・check-dependency-approvals・check-unsafe-allowlist と、上の fmt-check・lint・test・deny・py-ci・test-trainer-integration を一括実行（check-runtime-linkage・real-machine-check は含まない）
+make ci          # lint-docs・check-workspace-manifest・check-dependency-approvals・check-unsafe-allowlist と、上の fmt-check・lint・test・deny・deny-tools・py-ci・test-trainer-integration を一括実行（check-runtime-linkage・real-machine-check は含まない）
 make doctor      # 環境診断のみ（何も導入しない）
 ```
 
@@ -185,7 +186,7 @@ make doctor      # 環境診断のみ（何も導入しない）
 | MCP の公開範囲 | MCP サーバーをネットワークインターフェースへ公開していないか（ローカル〔stdio 等〕に限る）。学習・削除など副作用の大きい操作を推論・参照系と分けて公開しているか（REQ-36・REQ-37） | P0 |
 | 外部入力の検証 | 定義ファイル・学習 / 評価データ・モデルファイル・CLI 引数・MCP リクエスト・学習ワーカーの出力の経路で `unwrap`・`expect`・添字アクセス（`[]`）を使わず、`get()`・`try_into()`・checked 演算で処理しているか | P0 |
 | `unsafe`/FFI | `unsafe` の新規追加と、承認済み item の本体の変更が、同じ PR の `unsafe-allowlist.json` の更新と合っているか（出現・件数・`body_sha256`。本体を変えた記録は `approved_on`・`record` も今回の承認へ更新しているか）。`record` が指す承認の記録が実在するか。`unsafe` ブロックに `// SAFETY:` コメント（理由・維持すべき不変条件）があるか。許可リストを変える PR に `.github/CODEOWNERS` の持ち主の承認は必須でない（「台帳の持ち主」）。承認の記録が本物か（上の記録の実在とは別に、記録どおりの承認が実際にあり、その範囲が今回の変更に及ぶか）は、誰も確かめない（2026-12-08 利用者の決定。自動開発を優先してリスクを受容）。自動レビューは上の差分で確かめられる条件だけを判定し、この条件は変えない。実装前の明示の承認（`.claude/rules/coding-rust.md`）は変わらず要る | P0 |
-| 依存の追加・更新 | Rust 依存が `=x.y.z`、Python 依存が `==x.y.z` の完全固定か（lock ファイルのコミットを含む）。Rust は `[workspace.dependencies]` に集約されているか。git 依存・crates.io 以外のレジストリ・バージョン無指定の依存を追加していないか。依存の追加・更新・削除が、同じ PR の `dependency-approvals.json` の更新と合っているか（`make check-dependency-approvals`）。`record` / `basis` が指す承認の記録（名前・バージョン・目的・配置する層、ライセンス、メンテナンス状況、推移的依存・ネイティブビルドの有無、配布サイズ・推論レイテンシへの影響と承認日。置き場所は台帳の `record`・`basis` が指す先で、Rust は `.claude/rules/dependency-policy.md`「承認済みの依存」の表〔推移的依存は同じ文書の「承認時に確認した推移的依存」〕、Python は `trainer/pyproject.toml` 冒頭コメント〔pytest の推移的依存は `.claude/rules/coding-python.md`「ツール」〕。`docs/design/dependency-approval-flow.md` の手順 5）が実在し、今回の名前と版を記しているか。台帳を変える PR に `.github/CODEOWNERS` の持ち主の承認は必須でない（「台帳の持ち主」）。承認の記録が本物か（上の記録の実在とは別に、記録どおりの承認が実際にあり、その範囲が今回の変更に及ぶか）は、台帳を変えるかどうか（環境マーカーなど適用範囲だけを変える差分を含む）によらず誰も確かめない（2026-12-08 利用者の決定。自動開発を優先してリスクを受容）。自動レビューは上の差分で確かめられる条件だけを判定し、この条件は変えない。通信を伴う操作の前の明示の承認（`.claude/rules/dependency-policy.md`）は変わらず要る | P0 |
+| 依存の追加・更新 | Rust 依存が `=x.y.z`、Python 依存が `==x.y.z` の完全固定か（lock ファイルのコミットを含む）。Rust は `[workspace.dependencies]` に集約されているか。git 依存・crates.io 以外のレジストリ・バージョン無指定の依存を追加していないか。依存の追加・更新・削除が、同じ PR の `dependency-approvals.json` の更新と合っているか（`make check-dependency-approvals`）。`record` / `basis` が指す承認の記録（名前・バージョン・目的・配置する層、ライセンス、メンテナンス状況、推移的依存・ネイティブビルドの有無、配布サイズ・推論レイテンシへの影響と承認日。置き場所は台帳の `record`・`basis` が指す先で、Rust は `.claude/rules/dependency-policy.md`「承認済みの依存」の表〔推移的依存は同じ文書の「承認時に確認した推移的依存」〕、Python は `trainer/pyproject.toml` 冒頭コメント〔pytest の推移的依存は `.claude/rules/coding-python.md`「ツール」〕。`docs/design/dependency-approval-flow.md` の手順 5）が実在し、今回の名前と版を記しているか。台帳を変える PR に `.github/CODEOWNERS` の持ち主の承認は必須でない（「台帳の持ち主」）。承認の記録が本物か（上の記録の実在とは別に、記録どおりの承認が実際にあり、その範囲が今回の変更に及ぶか）は、台帳を変えるかどうか（環境マーカーなど適用範囲だけを変える差分を含む）によらず誰も確かめない（2026-12-08 利用者の決定。自動開発を優先してリスクを受容）。自動レビューは上の差分で確かめられる条件だけを判定し、この条件は変えない。通信を伴う操作の前の明示の承認（`.claude/rules/dependency-policy.md`）は変わらず要る。例外: `tools/` の計測用の独立 crate（独自の `[workspace]`・`publish = false`）は、`[workspace.dependencies]` への集約と推移的依存の台帳への記録を求めない。代わりに、直接依存が fandhe-ai 系だけで `=x.y.z` 固定・台帳 `cargo_tools` に名前と版の記録があり、`Cargo.lock` と道具専用の `deny.toml` をコミットしているか（`make check-dependency-approvals`・`make deny-tools`。`.claude/rules/dependency-policy.md`「計測用の独立 crate（tools/）」） | P0 |
 | ライセンス | crate・パッケージのライセンス表記が `MIT OR Apache-2.0` になっているか。GPL / LGPL / AGPL・MPL-2.0 等のコピーレフト系の依存を導入していないか | P0 |
 | 重み・データのライセンス | 事前学習済み重み・語彙・データセットの取得・同梱・配布パッケージへの埋め込みについて、ライセンス・再配布可否をユーザーへ確認しているか（PR 本文に記録があるかで確認） | P0 |
 

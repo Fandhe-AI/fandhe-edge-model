@@ -56,7 +56,7 @@ description: >
 
 | 種別 | ターゲット | 契約 |
 | --- | --- | --- |
-| check（読み取りのみ） | `fmt-check`・`lint`・`test`・`py-fmt-check`・`py-lint`・`py-test`・`lint-*`・`deny`・`check-*`・`doctor` | ソースを書き換えない。失敗は非 0 |
+| check（読み取りのみ） | `fmt-check`・`lint`・`test`・`py-fmt-check`・`py-lint`・`py-test`・`lint-*`・`deny`・`deny-tools`・`check-*`・`doctor` | ソースを書き換えない。失敗は非 0 |
 | fix（書き換える） | `fmt`・`py-fmt` | 書き換える唯一のターゲット。`ci` に含めない |
 | 環境構築 | `setup`・`hooks`・`rustup`・`submodule`・`py-sync` | 冪等。`rustup` は確認のみで自動導入しない |
 | clean | `clean` | 本リポの `./target` のみ。`CARGO_TARGET_DIR` 共有先や symlink の `target/` は消さない（`scripts/clean.sh`） |
