@@ -129,5 +129,5 @@ Fandhe-AI/fandhe-edge-model#895 にコメントで、次の 2 つをそのまま
   （<https://github.com/Fandhe-AI/fandhe-ai/blob/v0.17.2/Cargo.lock>）から crates.io の 138 件を抜いた
   `c3trial/fandhe-ai-lock.json` に揃える。審査は fandhe-ai の `.claude/rules/deps-policy.md`（同じタグ）
 - ライセンス: `c3trial/deny.toml` は本リポの `deny.toml` の許可に `CDLA-Permissive-2.0`（`webpki-root-certs`。
-  fandhe-ai の `ureq` 経由）を足したもの。道具は配布しないため許す（2026-12-10 の判断）
+  fandhe-ai の `ureq` 経由）を足したもの。道具は配布しないため許す（2026-12-10 承認）
 - 配布サイズ・推論レイテンシへの影響: 無し（製品の workspace・配布パッケージに入らない）

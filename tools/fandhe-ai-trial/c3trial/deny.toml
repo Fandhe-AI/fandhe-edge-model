@@ -29,7 +29,7 @@ allow = [
   "0BSD",
   "CC0-1.0",
   "PSF-2.0",
-  # 2026-12-10 オーナー判断〔yu-doly〕：計測用の道具で配布しないため、
+  # 2026-12-10 承認：計測用の道具で配布しないため、
   # webpki-root-certs の CDLA-Permissive-2.0 を許す
   "CDLA-Permissive-2.0",
 ]
