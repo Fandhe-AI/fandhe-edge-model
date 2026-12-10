@@ -15,7 +15,8 @@ cd fandhe-edge-model/tools/fandhe-ai-trial
 
 `run.sh` が順に行うこと:
 
-1. データを作り直す（初回だけ）。`fandhe-edge` をビルドし、`prepare_data.py` で PR の件名から学習・validation データを作り、各段の sha256 を照合する
+1. `work/` が無ければデータを作る。`fandhe-edge` をビルドし、`prepare_data.py` で PR の件名から学習・validation データを作る。
+   その後、毎回 `prepare_data.py --verify` で測定が読む全ファイルの sha256 を照合し、#895 と違えば止まる
 2. `c3trial/`（fandhe-ai 0.17.2 で C3 を学習する小さな Rust のプログラム）をビルドする
 3. 実装ごとに seed 42・43・44 で学習する。周ごとに実装の順番を入れ替え、各回の前に 1 分の load average が `LOAD_MAX` 未満になるのを最大 300 秒待つ
 4. `summarize.py` で表にし、`results/<日時>/summary.md` に書く
@@ -61,7 +62,7 @@ cd fandhe-edge-model/tools/fandhe-ai-trial
 
 ## 出力の読み方
 
-`results/<日時>/summary.md` の例（#895 の Apple M5・低電力モードオフ）:
+`results/<日時>/summary.md` の例（#895。証拠の種別：実機。Apple M5・低電力モードオフ）:
 
 | 実装 | 学習時間の中央値 | 正解数（/97） |
 | --- | --- | --- |
@@ -71,6 +72,7 @@ cd fandhe-edge-model/tools/fandhe-ai-trial
 | fandhe-ai 0.17.2 Metal | 25.6 s | 73・76・76 |
 
 - 学習時間: 40 epoch の学習だけの秒数（データの読み込みと validation の予測を含まない）。3 seed の中央値と各値
+  - 上の表の MLX の値は、モデルの初期化とデータのエンコードも含めて測った。今の `mlx_side.py` は fandhe-ai 側と同じく学習ループだけを測る
 - 正解数: validation 97 件のうち予測が正しかった件数。全部を最多のラベルと答えると 42 件
 - 倍率: `fa-cpu/mlx-cpu` などの比。大きいほど fandhe-ai が遅い
 - 予測の差: 同じ seed で 2 つの実装の予測が食い違った件数と、McNemar 検定の p 値。p ≥ 0.05 なら正解率に差があるとは言えない
@@ -106,4 +108,5 @@ Fandhe-AI/fandhe-edge-model#895 にコメントで、次の 2 つをそのまま
 4. `fandhe-edge register`・`inspect` で group 単位に分ける（seed 42。train 885・validation 97・test 126）
 5. 説明文をバイト id（NFKC・空白の詰め・UTF-8 の各バイト + 1・最大 512）にする
 
-各段の sha256 を照合し、#895 で使ったデータと 1 つでも違えば止まる。
+各段の sha256 を照合し、#895 で使ったデータと 1 つでも違えば止まる。既に `work/` があれば作り直さずに止まる。
+作り直すときは `work/` を別の名前へ移してから `./run.sh` を回す。

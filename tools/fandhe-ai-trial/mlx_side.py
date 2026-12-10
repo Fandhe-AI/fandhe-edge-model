@@ -1,5 +1,7 @@
-"""#895 の MLX 側（Mac だけ）: 製品の C3 で学習して validation を予測する。
+"""#895 の MLX 側（Mac だけ）: 製品の C3 の部品で学習して validation を予測する。
 
+学習ループは `c3.C3Kind.train` と同じ手順。計時は c3trial と同じく、初期化とエンコードの
+後の学習ループだけ（毎バッチの資源検査は c3trial に無いので省く）。
 初期重みと各 epoch の並びも書き出せる。
 
 本文は prepare_data.py が書いた work/ から読む。学習ワーカーの仮想環境の python で動かす。
@@ -9,16 +11,20 @@
 """
 
 import json
+import math
 import sys
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "trainer/src"))
 
+# E402: fandhe_edge_trainer は上の sys.path の追加の後でないと読めないため、import を後ろに置く
 import mlx.core as mx  # noqa: E402
+import mlx.nn as nn  # noqa: E402
+import mlx.optimizers as optim  # noqa: E402
 import numpy as np  # noqa: E402
+
 from fandhe_edge_trainer import budget as budget_mod  # noqa: E402
 from fandhe_edge_trainer.contract import TrainExample  # noqa: E402
 from fandhe_edge_trainer.kinds import c3  # noqa: E402
@@ -41,15 +47,51 @@ def budget(device):
 def run(seed, device, out):
     examples = [TrainExample(input=r["input"], label=r["label"]) for r in rows("train")]
     val_rows = [(r["id"], r["input"]) for r in rows("validation")]
-    req = SimpleNamespace(
-        config={}, label_order=LABELS, max_bytes=MAX_BYTES, seed=seed, device=device
-    )
-    b = budget(device)
-    t0 = time.perf_counter()
-    trained = c3.C3Kind().train(examples, req, b)
-    train_s = time.perf_counter() - t0
-    preds = c3.predict_labels(trained, val_rows, b)
     lid = {lab: i for i, lab in enumerate(LABELS)}
+    b = budget(device)
+    mx.set_default_device(mx.cpu if device == "cpu" else mx.gpu)
+    mx.random.seed(seed)
+    rng = np.random.default_rng(seed)
+    model = c3.ByteCNN(
+        len(LABELS), CFG["emb"], CFG["filters"], tuple(CFG["widths"]), CFG["dropout"]
+    )
+    mx.eval(model.parameters())
+    c3._zero_pad_row(model)
+    opt = optim.AdamW(learning_rate=CFG["lr"], weight_decay=CFG["weight_decay"])
+    ids_arr = c3._encode_examples(examples, MAX_BYTES, b)
+    labels_arr = np.array([lid[ex.label] for ex in examples], dtype=np.int32)
+
+    def loss_fn(mdl, x, m, y):
+        return nn.losses.cross_entropy(mdl(x, m), y, reduction="mean")
+
+    step = nn.value_and_grad(model, loss_fn)
+    bs = CFG["batch_size"]
+    model.train()
+    t0 = time.perf_counter()
+    for _ in range(CFG["epochs"]):
+        order = rng.permutation(len(examples))
+        for start in range(0, len(order), bs):
+            idx = order[start : start + bs]
+            x_np = ids_arr[idx]
+            x, m = mx.array(x_np), mx.array((x_np > 0).astype(np.float32))
+            loss, grads = step(model, x, m, mx.array(labels_arr[idx]))
+            opt.update(model, grads)
+            c3._zero_pad_row(model)
+            mx.eval(model.parameters(), opt.state, loss)
+            if not math.isfinite(float(loss.item())):
+                sys.exit("loss became non-finite")
+    train_s = time.perf_counter() - t0
+    model.eval()
+    trained = c3.C3TrainedModel(
+        model=model,
+        config=dict(CFG),
+        label_order=list(LABELS),
+        max_bytes=MAX_BYTES,
+        seed=seed,
+        epochs_run=CFG["epochs"],
+        resource_budget=b,
+    )
+    preds = c3.predict_labels(trained, val_rows, b)
     rec = {
         "impl": f"mlx-{device}",
         "seed": seed,

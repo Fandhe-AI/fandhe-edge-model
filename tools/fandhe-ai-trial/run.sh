@@ -8,6 +8,7 @@ cd "$(dirname "$0")" || exit 1
 REPO=$(cd ../.. && pwd)
 OS=$(uname -s)
 LOAD_MAX=${LOAD_MAX:-12}
+[[ $LOAD_MAX =~ ^[0-9]+([.][0-9]+)?$ ]] || { echo "error: LOAD_MAX must be a number" >&2; exit 1; }
 MLX_PY=${MLX_PYTHON:-$REPO/trainer/.venv/bin/python}
 
 step() { printf '\n== %s\n' "$*"; }
@@ -15,12 +16,14 @@ die() { echo "error: $*" >&2; exit 1; }
 
 for c in git gh cargo python3; do command -v "$c" >/dev/null || die "$c not found"; done
 
-if [ ! -f data/val_labels.i32 ] || [ ! -f work/validation.jsonl ]; then
+# work/ が無いときだけ新しく作る。既にあれば消さずに照合し、合わなければ止まる
+if [ ! -e work ]; then
   step "fandhe-edge をビルドしてデータを作り直す"
   (cd "$REPO" && cargo build --release --locked -p fandhe-edge-cli) || die "build fandhe-edge failed"
-  rm -rf work
   python3 -I prepare_data.py --fandhe-edge "$REPO/target/release/fandhe-edge" || die "prepare_data failed"
 fi
+step "測定が読む全ファイルの sha256 を照合する"
+python3 -I prepare_data.py --verify || die "inputs differ from #895: move work/ aside and rerun to regenerate"
 
 step "c3trial をビルドする（fandhe-ai 0.17.2）"
 cargo build --release --locked --manifest-path c3trial/Cargo.toml --target-dir c3trial/target || die "build c3trial failed"
@@ -69,7 +72,7 @@ run_one() {
   local impl=$1 seed=$2 tag="$1_$2" waited=0 l1
   while :; do
     l1=$(load1)
-    awk "BEGIN{exit !($l1 < $LOAD_MAX)}" && break
+    awk -v l1="$l1" -v max="$LOAD_MAX" 'BEGIN { exit !(l1 + 0 < max + 0) }' && break
     [ "$waited" -ge 300 ] && break
     sleep 10
     waited=$((waited + 10))
@@ -77,7 +80,7 @@ run_one() {
   echo "{\"tag\":\"$tag\",\"load1\":$l1,\"waited\":$waited}" >> "$R/load.jsonl"
   local cmd
   case $impl in
-    mlx-cpu | mlx-gpu) cmd=("$MLX_PY" mlx_side.py run "$seed" "${impl#mlx-}" "$R/$tag.json") ;;
+    mlx-cpu | mlx-gpu) cmd=("$MLX_PY" -I mlx_side.py run "$seed" "${impl#mlx-}" "$R/$tag.json") ;;
     fa-*) cmd=("$B" train --data data --seed "$seed" --device "${impl#fa-}" --out "$R/$tag.json") ;;
     *) die "unknown impl: $impl" ;;
   esac

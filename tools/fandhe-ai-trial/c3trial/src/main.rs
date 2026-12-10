@@ -217,6 +217,8 @@ struct StepOut {
     bd: Option<BdStep>,
 }
 
+// 1 step の入力（重み・最適化器・データ・行）と計測の切り替えを呼び出し側がそのまま渡す。
+// 呼び出しは train と profile の 2 か所だけで、構造体にまとめても読みやすくならないため抑止する
 #[allow(clippy::too_many_arguments)]
 fn train_step(
     device: Device,
@@ -273,13 +275,13 @@ fn train_step(
     prof.end("backward", None);
     let mut g: Vec<Tensor<f32>> = Vec::with_capacity(leaves.len());
     for l in &leaves {
-        g.push(grads.get(l)?.ok_or("勾配が None")?.clone());
+        g.push(grads.get(l)?.ok_or("gradient is missing")?.clone());
     }
     prof.end("grad_readout", None);
     let pairs: Vec<(&Tensor<f32>, &Tensor<f32>)> = params.iter().zip(g.iter()).collect();
     let updated = opt.step(&pairs)?;
     prof.end("adamw_update", None);
-    let loss_value = loss.to_tensor().get(&[]).ok_or("loss がスカラーでない")?;
+    let loss_value = loss.to_tensor().get(&[]).ok_or("loss is not a scalar")?;
     drop(grads);
     drop((loss, logits, mask, leaves));
     drop(tape);
@@ -296,7 +298,10 @@ fn train_step(
 }
 
 fn zero_row0(emb: &mut Tensor<f32>) -> Result<(), Err> {
-    let mut v = emb.as_slice().ok_or("emb が非 contiguous")?.to_vec();
+    let mut v = emb
+        .as_slice()
+        .ok_or("embedding is not contiguous")?
+        .to_vec();
     v[..EMB].iter_mut().for_each(|x| *x = 0.0);
     *emb = Tensor::from_slice(&v, &[VOCAB, EMB])?;
     Ok(())
@@ -313,7 +318,7 @@ fn predict(device: Device, params: &[Tensor<f32>], data: &Data) -> Result<Vec<us
         let leaves: Vec<Var<'_>> = params.iter().map(|p| tape.var_no_grad(p)).collect();
         let mask = tape.var_no_grad(&mask_t);
         let logits = forward(&leaves, &ids, &mask, 0.0, false, &mut prof)?.to_tensor();
-        let v = logits.as_slice().ok_or("logits 非 contiguous")?;
+        let v = logits.as_slice().ok_or("logits are not contiguous")?;
         for row in v.as_chunks::<CLASSES>().0 {
             // 同点は先頭側（numpy argmax と同じ）
             let mut best = 0;
@@ -355,6 +360,9 @@ fn median(mut v: Vec<f64>) -> f64 {
 fn main() -> Result<(), Err> {
     let args: Vec<String> = std::env::args().collect();
     let mode = args.get(1).ok_or("mode")?.clone();
+    if mode != "train" && mode != "profile" {
+        return Err(format!("unknown mode: {mode} (expected train or profile)").into());
+    }
     let dir = arg(&args, "--data").unwrap_or("data").to_string();
     let device = match arg(&args, "--device").unwrap_or("cpu") {
         "cpu" => Device::Cpu,
@@ -407,7 +415,7 @@ fn main() -> Result<(), Err> {
                     false,
                 )?;
                 if !r.loss.is_finite() {
-                    return Err("loss が非有限".into());
+                    return Err("loss became non-finite".into());
                 }
                 losses.push(r.loss);
             }
@@ -440,6 +448,9 @@ fn main() -> Result<(), Err> {
         })
         .filter(|b: &Vec<usize>| b.len() == BATCH)
         .collect();
+    if batches.is_empty() {
+        return Err(format!("profile needs at least {BATCH} training rows").into());
+    }
     let dev = dev_name(device);
     for layer in ["0", "a", "d"] {
         fandhe_ai::manual_seed(42);
