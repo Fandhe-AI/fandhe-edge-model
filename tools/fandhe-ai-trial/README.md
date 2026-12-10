@@ -79,6 +79,7 @@ cd fandhe-edge-model/tools/fandhe-ai-trial
 - 最大 RSS・peak footprint（Mac）: `/usr/bin/time` の値。学習全体の最大
 - `load.jsonl`: 各回の開始時の load average と待った秒数。`LOAD_MAX` を超えたまま始まった回は時間が伸びている
 - 同じ seed・同じ device なら正解数は機体によらず近い値になる見込み。学習時間は機体と負荷で変わる
+  - MLX GPU は同じ seed でも回ごとに予測が数件変わる（同じ機体での再実行で 1〜2 件）
 
 ## 結果の貼り方
 

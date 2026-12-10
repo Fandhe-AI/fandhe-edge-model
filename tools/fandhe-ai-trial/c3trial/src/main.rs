@@ -372,6 +372,13 @@ fn main() -> Result<(), Err> {
         d => return Err(format!("device {d}").into()),
     };
     let out_path = arg(&args, "--out").ok_or("--out")?.to_string();
+    let max_steps: usize = arg(&args, "--max-steps")
+        .map(|s| s.parse())
+        .transpose()?
+        .unwrap_or(usize::MAX);
+    if max_steps == 0 {
+        return Err("--max-steps must be at least 1".into());
+    }
     let data = load(&dir)?;
     let n = data.labels.len();
     let lr_cfg = AdamWConfig {
@@ -384,10 +391,6 @@ fn main() -> Result<(), Err> {
     if mode == "train" {
         let seed: u64 = arg(&args, "--seed").ok_or("--seed")?.parse()?;
         let no_dropout = args.iter().any(|a| a == "--no-dropout");
-        let max_steps: usize = arg(&args, "--max-steps")
-            .map(|s| s.parse())
-            .transpose()?
-            .unwrap_or(usize::MAX);
         let order = read_order(&dir, seed, n)?;
         fandhe_ai::manual_seed(seed);
         let mut params = init_params(&dir, seed)?;
@@ -429,7 +432,7 @@ fn main() -> Result<(), Err> {
             "{{\"impl\":\"fandhe-ai-0.17.2-{dev}\",\"seed\":{seed},\"train_seconds\":{train_s},\"steps\":{},\"no_dropout\":{no_dropout},\"losses_first14\":[{}],\"loss_last\":{},\"pred\":{:?}}}",
             losses.len(),
             ls.join(","),
-            losses.last().copied().unwrap_or(f32::NAN),
+            losses.last().map_or("null".into(), |l| l.to_string()),
             pred
         )?;
         return Ok(());
