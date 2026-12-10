@@ -349,6 +349,19 @@ fn arg<'a>(args: &'a [String], key: &str) -> Option<&'a str> {
         .map(|s| s.as_str())
 }
 
+/// profile の (steps, warmup, warmup + steps)。0 回の計測と合計の溢れは出力を作る前に拒む。
+fn profile_counts(args: &[String]) -> Result<(usize, usize, usize), Err> {
+    let steps: usize = arg(args, "--steps").unwrap_or("70").parse()?;
+    if steps == 0 {
+        return Err("--steps must be at least 1".into());
+    }
+    let warmup: usize = arg(args, "--warmup").unwrap_or("10").parse()?;
+    let total = warmup
+        .checked_add(steps)
+        .ok_or("--warmup + --steps overflows")?;
+    Ok((steps, warmup, total))
+}
+
 fn median(mut v: Vec<f64>) -> f64 {
     if v.is_empty() {
         return 0.0;
@@ -379,6 +392,11 @@ fn main() -> Result<(), Err> {
     if max_steps == 0 {
         return Err("--max-steps must be at least 1".into());
     }
+    let profile = if mode == "profile" {
+        Some(profile_counts(&args)?)
+    } else {
+        None
+    };
     let data = load(&dir)?;
     let n = data.labels.len();
     let lr_cfg = AdamWConfig {
@@ -439,8 +457,7 @@ fn main() -> Result<(), Err> {
     }
 
     // profile: seed 42 の並びで warmup の後 steps 回。層 0（計時のみ）→ 層 A（区間）→ 層 d（逆伝播内訳）を同じ step 列で順に測る。
-    let steps: usize = arg(&args, "--steps").unwrap_or("70").parse()?;
-    let warmup: usize = arg(&args, "--warmup").unwrap_or("10").parse()?;
+    let (steps, warmup, total) = profile.ok_or("profile counts")?;
     let order = read_order(&dir, 42, n)?;
     let batches: Vec<Vec<usize>> = (0..EPOCHS)
         .flat_map(|e| {
@@ -463,7 +480,7 @@ fn main() -> Result<(), Err> {
         let mut times = Vec::new();
         let mut secs: BTreeMap<&'static str, Vec<f64>> = BTreeMap::new();
         let mut bds = Vec::new();
-        for s in 0..warmup + steps {
+        for s in 0..total {
             let r = train_step(
                 device,
                 &mut params,
@@ -590,4 +607,41 @@ fn metal_json(steps: &[BdStep]) -> String {
 #[cfg(not(target_os = "macos"))]
 fn metal_json(_: &[BdStep]) -> String {
     String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn profile_rejects_zero_steps() {
+        let e = profile_counts(&args(&["c3trial", "profile", "--steps", "0"])).unwrap_err();
+        assert_eq!(e.to_string(), "--steps must be at least 1");
+    }
+
+    #[test]
+    fn profile_rejects_overflowing_total() {
+        let a = args(&[
+            "c3trial",
+            "profile",
+            "--warmup",
+            "18446744073709551615",
+            "--steps",
+            "1",
+        ]);
+        let e = profile_counts(&a).unwrap_err();
+        assert_eq!(e.to_string(), "--warmup + --steps overflows");
+    }
+
+    #[test]
+    fn profile_counts_defaults() {
+        assert_eq!(
+            profile_counts(&args(&["c3trial", "profile"])).unwrap(),
+            (70, 10, 80)
+        );
+    }
 }
