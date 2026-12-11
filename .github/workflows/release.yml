@@ -69,10 +69,8 @@ jobs:
       contents: read
     # uses: のジョブは timeout-minutes を持てない。上限は共通側の各ジョブが持つ
     # （package 20 分・build と verify は既定 30 分・publish は既定 55 分）
-    # actions の @latest 規約の例外。Trusted Publishing は呼ばれる側の ref を照合しないため、
-    # 共通側の変更は SHA の更新 PR を経てから効くようにする（actions の docs/crates-release.md §7.2）
-    # yamllint disable-line rule:line-length
-    uses: Fandhe-AI/actions/.github/workflows/crates-release.yml@69747d9afa096e65ef66671f8a962e554e3c26f6 # main 2026-12-06
+    # Fandhe-AI/actions は組織方針により @latest で参照する（SHA 固定の例外は 2026-12-11 に撤回）
+    uses: Fandhe-AI/actions/.github/workflows/crates-release.yml@latest
     with:
       crates: ${{ inputs.crate != 'all' && inputs.crate || '' }}
       workspace: ${{ inputs.crate == 'all' }}
