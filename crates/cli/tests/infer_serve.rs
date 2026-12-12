@@ -1563,6 +1563,7 @@ fn fake_serve(
 
 /// REQ-21・#728: 受け付けたのに常駐が終わらなければ `limit_exceeded`（exit 20）、停止要求を知らない
 /// 旧い常駐（`version_mismatch`）や応答なしの切断は `runtime_error`（exit 70）。
+/// 期限の上限は、定数と一緒に延びないよう絶対の 4 秒（今の `STOP_WAIT` 1 秒 + 負荷の余裕 3 秒）でも見る。
 #[test]
 fn req21_serve_stop_failures_map_to_exit_codes() {
     let dir = serve_dir("stop-fake-timeout");
@@ -1574,6 +1575,7 @@ fn req21_serve_stop_failures_map_to_exit_codes() {
     // 期限の長さは、負荷で伸びる起動を除いた「接続を受けてから閉じられるまで」で見る。
     let held = held.recv_timeout(Duration::from_secs(5)).expect("held");
     assert!(held < STOP_WAIT + Duration::from_secs(3), "{held:?}");
+    assert!(held < Duration::from_secs(4), "{held:?}");
     remove_root(&dir);
 
     for (tag, reply) in [
