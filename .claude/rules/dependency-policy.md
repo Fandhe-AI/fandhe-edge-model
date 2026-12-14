@@ -1,3 +1,16 @@
+---
+paths:
+  - "**/Cargo.toml"
+  - "**/Cargo.lock"
+  - "trainer/pyproject.toml"
+  - "trainer/uv.lock"
+  - "dependency-approvals.json"
+  - "deny.toml"
+  - "tools/**"
+  - "scripts/check_dependency_approvals.py"
+  - "docs/design/dependency-approval-flow.md"
+---
+
 # 依存管理規約（リポ固有）
 
 ## 原則

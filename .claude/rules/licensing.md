@@ -1,3 +1,14 @@
+---
+paths:
+  - "**/Cargo.toml"
+  - "**/Cargo.lock"
+  - "trainer/pyproject.toml"
+  - "trainer/uv.lock"
+  - "**/deny.toml"
+  - "LICENSE-*"
+  - "fixtures/**"
+---
+
 # ライセンス規約（リポ固有）
 
 ## 本体ライセンス
