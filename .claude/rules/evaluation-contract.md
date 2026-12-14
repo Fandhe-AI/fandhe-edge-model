@@ -1,3 +1,10 @@
+---
+paths:
+  - "crates/**"
+  - "trainer/**"
+  - "fixtures/**"
+---
+
 # 評価契約の不変条件（リポ固有）
 
 評価結果の信頼性は本ツールの中核（README「評価契約」）。以下はコードが破ってはならない不変条件で、変更・緩和は builder の判断で行わず、main が設計しユーザー承認を経る。詳細と境界値は各 REQ-n を spec で確認する（[spec-reference](./spec-reference.md)）。
