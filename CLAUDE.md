@@ -43,9 +43,7 @@ main セッションはオーケストレーションに徹し、調査・実装
 
 ## Rules
 
-「常時」は起動時に読み込まれる。それ以外は frontmatter の `paths:` に合うファイルを読む・書くときだけ読み込まれる。依存の追加・更新、重み・データの取得、ライセンスの判断の前には、該当ファイルを触る前でも dependency-policy.md・licensing.md を読む。
-
-ルールの一覧と内容は `.claude/rules/`、読み込み条件（常時 / `paths:`）は各ファイルの frontmatter を参照。依存の追加・更新、重み・データの取得、ライセンスの判断の前には、該当ファイルを触る前でも [dependency-policy](.claude/rules/dependency-policy.md)・[licensing](.claude/rules/licensing.md) を読む。
+ルールの一覧と内容は `.claude/rules/`、「常時」は起動時に読み込まれ、それ以外は frontmatter の `paths:` に合うファイルを読む・書くときだけ読み込まれる（各ファイルの frontmatter を参照）。依存の追加・更新、重み・データの取得、ライセンスの判断の前には、該当ファイルを触る前でも [dependency-policy](.claude/rules/dependency-policy.md)・[licensing](.claude/rules/licensing.md) を読む。
 
 ## Current Skills
 
