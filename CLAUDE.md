@@ -35,53 +35,15 @@ fandhe-edge-model/
 
 ## 委譲方針（必読）
 
-main セッションはオーケストレーションに徹し、調査・実装・レビューは subagent へ委譲してコンテキスト消費を抑える。詳細は [delegation](.claude/rules/delegation.md)（調査）・[delegation-impl](.claude/rules/delegation-impl.md)（実装）を参照。`docs/spec` は 1 ファイルが数百 KB 規模のため main で通読せず、explorer に REQ-n / TASK-n を指定して抜粋させる。 パス別の委譲先は delegation.md「パスベース切り替え表（調査）」・delegation-impl.md「パスベース委譲マッピング（実装）」、model の配分は delegation.md「model 配分」。
+main セッションはオーケストレーションに徹し、調査・実装・レビューは subagent へ委譲してコンテキスト消費を抑える。詳細は [delegation](.claude/rules/delegation.md)（調査）・[delegation-impl](.claude/rules/delegation-impl.md)（実装）を参照。`docs/spec` は 1 ファイルが数百 KB 規模のため main で通読せず、explorer に REQ-n / TASK-n を指定して抜粋させる。
 
 ## Sub-agents
 
-| カテゴリ | subagent_type | model | 役割 |
-| -------- | ------------- | ----- | ---- |
-| research | explorer | sonnet | コードベース・spec 横断調査（spec は抜粋参照） |
-| research | reference-researcher | sonnet | 外部仕様・依存候補・統計手法の調査 |
-| implement | core-builder | sonnet | 共通コア（定義ファイル・判定型・正準化ハッシュ） |
-| implement | data-builder | sonnet | データ契約（検査・分割と凍結・来歴・読み取り専用配置） |
-| implement | trainer-builder | sonnet | 学習ワーカー・選択口・ジョブ管理（Rust / Python） |
-| implement | evaluator-builder | sonnet | 評価器（指標・有意性・再現性・独立性・回帰） |
-| implement | runtime-builder | sonnet | 配布パッケージ・学習非依存の推論ランタイム |
-| implement | adapter-builder | sonnet | CLI 7 工程・TUI・MCP / Codex・ガード層 |
-| implement | infra-builder | sonnet | workspace・CI・deny・Makefile・lefthook・lint 設定・scripts |
-| testing | test-runner | sonnet | テスト実行と失敗解析（評価契約・決定性・実機前提の区別） |
-| quality | reviewer | sonnet | 層の境界・評価契約・入出力契約・規約準拠のレビュー |
-| quality | security-auditor | sonnet | ガード層・逆シリアル化・ローカル完結・MCP・OWASP 監査 |
-| quality | linter | haiku | rustfmt / clippy / cargo deny / lint-docs（ruff）の機械的確認 |
-| docs | docs-writer | haiku | README・CLAUDE.md・AGENTS.md・docs/design・.claude/ 更新 |
+一覧・model・役割は `.claude/agents/<category>/<name>.md` の frontmatter を参照。
 
 ## Rules
 
-「常時」は起動時に読み込まれる。それ以外は frontmatter の `paths:` に合うファイルを読む・書くときだけ読み込まれる。依存の追加・更新、重み・データの取得、ライセンスの判断の前には、該当ファイルを触る前でも dependency-policy.md・licensing.md を読む。
-
-| ファイル | 内容 | 読み込み |
-| -------- | ---- | -------- |
-| [delegation.md](.claude/rules/delegation.md) | 調査フェーズの委譲原則・パスベース切り替え・spec の抜粋参照 | 常時 |
-| [delegation-impl.md](.claude/rules/delegation-impl.md) | 実装フェーズの委譲マッピング（6 層）・標準フロー・着手条件（明示指示・人間担当タスク・通信・GPU） | 常時 |
-| [coding-rust.md](.claude/rules/coding-rust.md) | Rust 規約（層の境界・推論の学習非依存・型設計・外部入力・数値と決定性・unsafe・テスト） | `**/*.rs`・`**/Cargo.toml` |
-| [coding-python.md](.claude/rules/coding-python.md) | Python 規約（学習ワーカー限定・Rust との JSON 境界・ruff / pytest / uv・安全でない読み込みの禁止） | `**/*.py`・`trainer/**` |
-| [security.md](.claude/rules/security.md) | 秘密情報・ガード層（REQ-39）・ローカル完結（REQ-38）・MCP・OWASP Top 10 | 常時 |
-| [japanese-style.md](.claude/rules/japanese-style.md) | 日本語出力スタイル | 常時 |
-| [conventional-commits.md](.claude/rules/conventional-commits.md) | Conventional Commits 詳細規約（type / 6 層に対応する scope 一覧） | 常時 |
-| [code-comment-style.md](.claude/rules/code-comment-style.md) | コメント規約（役割・契約・理由を短く。経緯は書かない） | コードのファイル（`*.rs`・`*.py`・`*.sh` など） |
-| [out-of-scope-tracking.md](.claude/rules/out-of-scope-tracking.md) | スコープ外事項の Issue 追跡フロー | 常時 |
-| [pr-scope.md](.claude/rules/pr-scope.md) | PR の大きさのやんわりした指針（目的・+300 行 / 1 時間の目安・同じ PR に入れる守りと後へ回せる守り・ルール変更の先行） | 常時 |
-| [spec-reference.md](.claude/rules/spec-reference.md) | **リポ固有**: spec（SSOT）の参照・ID 併記・編集禁止・証拠種別の維持 | 常時 |
-| [evaluation-contract.md](.claude/rules/evaluation-contract.md) | **リポ固有**: 評価契約の不変条件（凍結・ハッシュ・有意性・終了コード・推論一致・決定性） | `crates/**`・`trainer/**`・`fixtures/**` |
-| [dependency-policy.md](.claude/rules/dependency-policy.md) | **リポ固有**: 依存最小・推論の学習非依存・完全固定・ユーザー承認制・通信の承認 | 依存の定義ファイル・lock・台帳・`deny.toml`・`tools/**` |
-| [licensing.md](.claude/rules/licensing.md) | **リポ固有**: MIT OR Apache-2.0・コピーレフト禁止・重み / データのライセンス確認 | 依存の定義ファイル・lock・`deny.toml`・`LICENSE-*`・`fixtures/**` |
-| [ci.md](.claude/rules/ci.md) | **リポ固有**: ローカルゲート・CI 構成（有効化条件）・実機前提テストの扱い | 常時 |
-| [ci-pipeline.md](.claude/rules/ci-pipeline.md) | **リポ固有**: CI の各 workflow の構成・発火条件・ruleset の必須チェック・ai-review の autoMerge 宣言 | `.github/**`・`scripts/ci-docs-only.sh` |
-| [git-hooks.md](.claude/rules/git-hooks.md) | **リポ固有**: lefthook の時間予算・CI と重複する検査を置かない方針・明示的な例外（承認台帳の照合等） | `lefthook.yml` |
-| [makefile.md](.claude/rules/makefile.md) | **リポ固有**: Makefile は薄い入口・scripts/ 規約・ターゲット追加手順・check / fix / clean の契約 | `Makefile`・`scripts/**` |
-| [github-actions.md](.claude/rules/github-actions.md) | **リポ固有**: runner 方針・必須チェック名の維持・発火条件と paths の書き方・ジョブ追加チェックリスト・キャッシュ方針（上限 10GB・キー設計・保存条件）・所要時間の実測 | `.github/workflows/**` |
-| [repo-structure.md](.claude/rules/repo-structure.md) | **リポ固有**: 各ディレクトリ・ファイルの役割と実装済みの範囲（CLAUDE.md の木の詳細） | `crates/**`・`trainer/**`・`scripts/**`・`fixtures/**`・`docs/design/**` など |
+ルールの一覧と内容は `.claude/rules/`、「常時」は起動時に読み込まれ、それ以外は frontmatter の `paths:` に合うファイルを読む・書くときだけ読み込まれる（各ファイルの frontmatter を参照）。依存の追加・更新、重み・データの取得、ライセンスの判断の前には、該当ファイルを触る前でも [dependency-policy](.claude/rules/dependency-policy.md)・[licensing](.claude/rules/licensing.md) を読む。
 
 ## Current Skills
 
@@ -103,5 +65,4 @@ main セッションはオーケストレーションに徹し、調査・実装
 
 ## hooks（settings.json）
 
-- **SessionStart**: 日本語・委譲・Conventional Commits・`--no-verify` 禁止・spec 参照（ID 併記・抜粋参照）・評価契約・推論の学習非依存・依存 / 通信の承認制・実装着手条件・GPU 占有のリマインダーを表示
-- **PostToolUse**（Edit|Write）: `*.rs` 編集後に rustfmt で自動整形（edition はルート `Cargo.toml` から取得し、未作成時は 2024）。`*.py` 編集後に `ruff format` で自動整形。jq / rustfmt / ruff 未導入時は何もしない。整形失敗で作業を止めない
+SessionStart のリマインダーと PostToolUse の自動整形（rustfmt・ruff）は `.claude/settings.json` を参照。
