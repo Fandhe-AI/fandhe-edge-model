@@ -30,7 +30,7 @@ header・本文・footer の各行は 100 文字以内（commitlint。commit-msg
 
 ## scope
 
-scope は spec の 6 層に対応する。TASK-15.2（#28）で core・cli の 2 crate、TASK-16.1-1（#38）・TASK-17.1-1（#44）で data crate（検査・group 単位分割ロジック）、TASK-24.1-1（#59）で eval crate（正解率・ラベル別指標・Macro-F1・混同行列）、issue #177 で train crate（学習リクエスト・結果 JSON の型）のパスが確定し、残りの層のパスは crate 追加時に本表へ反映する。各 crate の実装済みの範囲は [repo-structure](./repo-structure.md) に記す。
+scope は spec の 6 層に対応する。残りの層のパスは crate 追加時に本表へ反映する。層のパスが確定した経緯と各 crate の実装済みの範囲は [repo-structure](./repo-structure.md) に記す。
 
 | scope | 対象 | パス |
 | ----- | ---- | ---- |

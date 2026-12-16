@@ -23,6 +23,10 @@ CLAUDE.md「Repository Structure」の短い木の詳細。各ディレクトリ
 
 Rust の crate は `crates/<name>/` の 1 階層に置く。TASK-15.2（#28）で core・cli の 2 crate、TASK-16.1-1（#38）・TASK-17.1-1（#44）で data crate（検査ロジック・group 単位分割ロジック）、TASK-24.1-1（#59）で eval crate（正解率・ラベル別指標・Macro-F1・混同行列）、issue #177 で train crate（学習リクエスト・結果 JSON の Rust 型と共有 fixture による一致確認）を作成済みで、操作アダプター（TUI・MCP）の crate は後続 TASK で追加する。
 
+委譲表（[delegation-impl](./delegation-impl.md)）と scope 表（[conventional-commits](./conventional-commits.md)）の層のパスが確定した経緯（両 rule から原文のまま移したもの）:
+
+TASK-15.2（#28）で core・cli の 2 crate、TASK-16.1-1（#38）・TASK-17.1-1（#44）で data crate（検査・group 単位分割ロジック）、TASK-24.1-1（#59）で eval crate（正解率・ラベル別指標・Macro-F1・混同行列）、issue #177 で train crate（学習リクエスト・結果 JSON の型）のパスが確定した。
+
 ```text
 fandhe-edge-model/
 ├── CLAUDE.md                      # Claude 運用方針
