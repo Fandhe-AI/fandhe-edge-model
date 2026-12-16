@@ -8,7 +8,7 @@ description: >
 
 # GitHub Actions 編集ルール（リポ固有）
 
-構成の一覧と必須チェックの現状は [ci](./ci.md)「CI の構成」を正とする。本書は変更時の判断基準を定める。
+構成の一覧と必須チェックの現状は [ci](./ci.md)「CI の構成」・[ci-pipeline](./ci-pipeline.md)「CI の構成」を正とする。本書は変更時の判断基準を定める。
 
 ## runner 方針
 

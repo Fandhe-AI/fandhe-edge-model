@@ -12,7 +12,7 @@ tools: [Read, Edit, Write, Glob, Grep, Bash]
 ## 担当範囲
 
 - ルート `Cargo.toml`（workspace 定義・`[workspace.package]` の `license = "MIT OR Apache-2.0"`・release プロファイル）・学習ワーカーの `pyproject.toml`
-- `.github/workflows/`（`ci.yml`・`release.yml` の有効化を含む。`.claude/rules/ci.md`）
+- `.github/workflows/`（`ci.yml`・`release.yml` の有効化を含む。`.claude/rules/ci.md`・`.claude/rules/ci-pipeline.md`）
 - `deny.toml`（`.claude/rules/licensing.md`）・`Makefile`・`lefthook.yml`・lint 設定（`.markdownlint.jsonc`・`.yamllint`・`.editorconfig-checker.json`・`commitlint.config.mjs`）
 - `scripts/`（計測・検査スクリプト）
 
