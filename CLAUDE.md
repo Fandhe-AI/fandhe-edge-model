@@ -14,6 +14,7 @@
 ## Repository Structure
 
 Rust の crate は `crates/<name>/` の 1 階層に置く。各ディレクトリ・ファイルの詳しい中身（実装済みの範囲と REQ-n・TASK-n・Issue）は [repo-structure](.claude/rules/repo-structure.md)（該当するファイルを読む・書くと読み込まれる）。
+<!-- update-docs:tree-details .claude/rules/repo-structure.md -->
 
 ```text
 fandhe-edge-model/
