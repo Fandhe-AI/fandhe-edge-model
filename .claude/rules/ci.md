@@ -18,14 +18,11 @@ make doctor      # 環境診断のみ（何も導入しない）
 - テストは変更のたびに全件実行し、失敗・警告を 1 件でも残したまま進めない（fail-closed）
 - lefthook のフックは CI と重複する重い検査（clippy・test・ruff check・pytest）を実行しない（pre-push は置かない）。上記のローカルゲートはフックに頼らず手で実行する（[git-hooks](./git-hooks.md)）
 - `Cargo.toml`・メンバー crate・`deny.toml` が欠けている場合、cargo 系ターゲットは Makefile 側で `skip:` を表示してスキップされる（HAS_CARGO / HAS_MEMBERS / HAS_DENY）。TASK-15.2 以降はいずれも揃っているため実行される。スキップを「検証済み」と報告しない
-- 学習ワーカー（Python）の ruff / pytest は `make py-ci` として `make ci` に組み込み済み（[coding-python](./coding-python.md)）。`trainer/pyproject.toml` が無い場合は `skip:` になるが、CI（python-ci.yml。main への push で実行）は `trainer/` の欠落を失敗として扱う
 
 ## CI の構成
 
-- `ci.yml`（lint-docs・rust-ci・rust-ci-default-features・集約ジョブ `ci-complete`）・`python-ci.yml`・`ai-review.yml`・`update-external.yml`・`main-red-notify.yml`・`release.yml`（手動。公開対象 0 件）が稼働する
-- PR の CI は ubuntu だけ。macOS・Windows の leg と `python-ci`（`make py-ci`・`make test-trainer-integration`）は main への push で走る（2026-12-08 の組織の決定。PR で走らないことは受容済み）
 - 必須チェックは ruleset `main-protection` の 13 件。チェックを足す・改名する workflow の変更は、マージ前に ruleset を新しい名前へ更新する
-- 各 workflow の発火条件・ジョブの省略・必須チェックの一覧・ai-review の autoMerge 宣言（`coveredChecks`）の詳細は [ci-pipeline](./ci-pipeline.md)（`.github/**` を読む・書くと読み込まれる）
+- 稼働中の workflow の一覧と PR・main への push で走る範囲、各 workflow の発火条件・ジョブの省略・必須チェックの一覧・ai-review の autoMerge 宣言（`coveredChecks`）の詳細は [ci-pipeline](./ci-pipeline.md)（`.github/**` を読む・書くと読み込まれる）
 
 ## 実機前提テスト
 
