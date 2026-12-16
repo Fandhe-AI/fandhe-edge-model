@@ -6,7 +6,7 @@
 
 ## パスベース委譲マッピング（実装）
 
-担当は spec の 6 層（`05-tasks.md`「実装計画の詳細」）で分ける。TASK-15.2（#28）で core・cli の 2 crate、TASK-16.1-1（#38）・TASK-17.1-1（#44）で data crate（検査・group 単位分割ロジック）、TASK-24.1-1（#59）で eval crate（正解率・ラベル別指標・Macro-F1・混同行列）、issue #177 で train crate（学習リクエスト・結果 JSON の型）のパスが確定した。残りの層のパスは crate 追加時に本表へ反映する。各 crate の実装済みの範囲は [repo-structure](./repo-structure.md) に記す。
+担当は spec の 6 層（`05-tasks.md`「実装計画の詳細」）で分ける。残りの層のパスは crate 追加時に本表へ反映する。層のパスが確定した経緯と各 crate の実装済みの範囲は [repo-structure](./repo-structure.md) に記す。
 
 | 層（対象パス） | 委譲先 Agent | model |
 | -------------- | ------------ | ----- |

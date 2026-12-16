@@ -8,9 +8,9 @@ make lint        # cargo clippy --workspace --all-targets -- -D warnings
 make test        # cargo test --workspace
 make py-ci       # 学習ワーカー（trainer/）: ruff format --check・ruff check・pytest
 make test-trainer-integration  # 実 trainer を Rust から起動する結合テスト（#[ignore] 分離分。issue #258）
-make check-dependency-approvals  # 依存の承認台帳と manifest・lock の照合（REQ-38・TASK-38.3・#165。PR は rust-ci-default-features (ubuntu-latest) が直接実行、main への push は pytest 経由で python-ci も実行）
-make check-unsafe-allowlist  # allow(unsafe_code) の出現箇所と unsafe-allowlist.json の照合（REQ-39・#335。PR は rust-ci-default-features (ubuntu-latest) が直接実行、main への push は pytest 経由で python-ci も実行）
-make deny-tools  # tools/ の計測用の独立 crate を各自の deny.toml で cargo deny（対象が無ければ skip。PR は rust-ci-default-features (ubuntu-latest) が実行）
+make check-dependency-approvals  # 依存の承認台帳と manifest・lock の照合（REQ-38・TASK-38.3・#165）
+make check-unsafe-allowlist  # allow(unsafe_code) の出現箇所と unsafe-allowlist.json の照合（REQ-39・#335）
+make deny-tools  # tools/ の計測用の独立 crate を各自の deny.toml で cargo deny（対象が無ければ skip）
 make ci          # 上記 + lint-docs + check-workspace-manifest + deny を一括実行
 make doctor      # 環境診断のみ（何も導入しない）
 ```
@@ -22,7 +22,7 @@ make doctor      # 環境診断のみ（何も導入しない）
 ## CI の構成
 
 - 必須チェックは ruleset `main-protection` の 13 件。チェックを足す・改名する workflow の変更は、マージ前に ruleset を新しい名前へ更新する
-- 稼働中の workflow の一覧と PR・main への push で走る範囲、各 workflow の発火条件・ジョブの省略・必須チェックの一覧・ai-review の autoMerge 宣言（`coveredChecks`）の詳細は [ci-pipeline](./ci-pipeline.md)（`.github/**` を読む・書くと読み込まれる）
+- 稼働中の workflow の一覧と PR・main への push で走る範囲（ローカルゲートの各ターゲットを含む）、各 workflow の発火条件・ジョブの省略・必須チェックの一覧・ai-review の autoMerge 宣言（`coveredChecks`）の詳細は [ci-pipeline](./ci-pipeline.md)（`.github/**` を読む・書くと読み込まれる）
 
 ## 実機前提テスト
 
