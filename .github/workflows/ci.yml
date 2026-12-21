@@ -213,11 +213,41 @@ jobs:
         run: python3 -I scripts/check_unsafe_allowlist.py --root .
       # tools/ の計測用の独立 crate はルートの deny（rust-ci の deny ジョブ）の対象外のため、各自の deny.toml で
       # 監査する（.claude/rules/dependency-policy.md「計測用の独立 crate」）。対象が無ければ何もしない。省略しない
+      # cargo-deny は毎回ソースビルドせず、rust-ci の deny ジョブ（reusable rust-base-ci）が main で保存した
+      # バイナリのキャッシュを同じ path・key で復元して使う（保存はあちらだけ。ここは復元のみで容量を増やさない）。
+      # key の形は reusable の「Restore cargo-deny binary」に合わせ、版は Makefile の CARGO_DENY_VERSION を読む
+      # （reusable の cargo-deny-version の既定と同じ値。ずれたら miss になり、下の make がソースビルドに戻るだけ）。
+      # 対象の判定は deny-tools.sh の git ls-files と同じく深さを問わない（tools/<名前>/<crate>/Cargo.toml がある）。
+      # 復元と make は下の toolchain より前に置く: toolchain の step は docs だけの PR で省略されるが、
+      # deny-tools は省略しないため。miss のときは runner の rustup が rust-toolchain.toml の stable で導入する
+      - name: cargo-deny のキャッシュ key を決める
+        id: deny-bin-key
+        if: runner.os == 'Linux' && hashFiles('tools/**/Cargo.toml') != ''
+        run: |
+          set -euo pipefail
+          image="${ImageOS:-unknown}"
+          if ! printf '%s' "${image}" | grep -qE '^[A-Za-z0-9._-]+$'; then
+            image=unknown
+          fi
+          version="$(sed -n 's/^CARGO_DENY_VERSION := \([0-9][0-9A-Za-z.+-]*\)$/\1/p' Makefile)"
+          if [ -z "${version}" ]; then
+            echo "::error::CARGO_DENY_VERSION is not found in Makefile" >&2
+            exit 1
+          fi
+          echo "image=${image}" >> "${GITHUB_OUTPUT}"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+      - name: cargo-deny のバイナリを復元する
+        if: steps.deny-bin-key.outcome == 'success'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          # yamllint disable-line rule:line-length
+          key: fandhe-edge-model-${{ runner.os }}-${{ runner.arch }}-${{ steps.deny-bin-key.outputs.image }}-cargo-deny-${{ steps.deny-bin-key.outputs.version }}
       - name: tools/ の独立 crate を cargo deny にかける
         if: runner.os == 'Linux'
         run: make deny-tools
       # 以降の step は run が false のときだけ省略する（ジョブは success。`== 'true'` にしない:
-      # 出力が欠けたときに省略してしまうため）。toolchain・cache はこの後の clippy・test だけが使う
+      # 出力が欠けたときに省略してしまうため）。toolchain・rust-cache はこの後の clippy・test だけが使う
       # stable（rust-toolchain.toml の channel = "stable" を単一真実源として追従）
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         if: steps.paths.outputs.run != 'false'
