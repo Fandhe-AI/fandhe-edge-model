@@ -24,7 +24,7 @@ cd fandhe-edge-model/tools/fandhe-ai-trial
 
 | 環境変数 | 既定 | 意味 |
 | --- | --- | --- |
-| `IMPLS` | Mac: `mlx-cpu mlx-gpu fa-cpu fa-metal`（MLX が無ければ `fa-cpu fa-metal`）。Linux: `fa-cpu`（`nvidia-smi` があれば `fa-cpu fa-cuda`） | 測る実装。`mlx-*` は Mac だけ |
+| `IMPLS` | Mac: `mlx-cpu mlx-gpu fa-cpu fa-metal`（MLX が無ければ `fa-cpu fa-metal`）。Linux: `fa-cpu`（`nvidia-smi` があれば `fa-cpu fa-cuda`） | 測る実装。`mlx-cpu`・`mlx-gpu`・`fa-cpu`・`fa-metal`・`fa-cuda` 以外はビルドの前にエラーで止まる（`./test-impls.sh` で確かめる）。`mlx-*` は Mac だけ |
 | `LOAD_MAX` | `12` | 各回の前に待つ load average の上限 |
 | `PROFILE` | `0` | `1` で 1 step の内訳（`profile_<device>.jsonl`）も測る |
 | `MLX_PYTHON` | `../../trainer/.venv/bin/python` | MLX の入った Python |
