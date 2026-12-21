@@ -14,6 +14,26 @@ MLX_PY=${MLX_PYTHON:-$REPO/trainer/.venv/bin/python}
 step() { printf '\n== %s\n' "$*"; }
 die() { echo "error: $*" >&2; exit 1; }
 
+if [ -z "${IMPLS:-}" ]; then
+  IMPLS="fa-cpu"
+  if [ "$OS" = Darwin ]; then
+    IMPLS="$IMPLS fa-metal"
+    if [ -x "$MLX_PY" ]; then IMPLS="mlx-cpu mlx-gpu $IMPLS"; else echo "note: $MLX_PY not found, MLX skipped"; fi
+  elif command -v nvidia-smi >/dev/null; then
+    IMPLS="$IMPLS fa-cuda"
+  fi
+fi
+read -r -a IMPL_LIST <<< "$IMPLS"
+# 結果のファイル名・c3trial の --device・summarize.py の列に使うので、扱う実装だけを通す（#910）。
+# ビルドや results/ の作成より前に拒む
+[ "${#IMPL_LIST[@]}" -gt 0 ] || die "IMPLS is empty"
+for impl in "${IMPL_LIST[@]}"; do
+  case $impl in
+    mlx-cpu | mlx-gpu | fa-cpu | fa-metal | fa-cuda) ;;
+    *) die "unknown impl in IMPLS: $impl (allowed: mlx-cpu mlx-gpu fa-cpu fa-metal fa-cuda)" ;;
+  esac
+done
+
 for c in git gh cargo python3; do command -v "$c" >/dev/null || die "$c not found"; done
 
 # work/ が無いときだけ新しく作る。既にあれば消さずに照合し、合わなければ止まる
@@ -29,16 +49,6 @@ step "c3trial をビルドする（fandhe-ai 0.17.2）"
 cargo build --release --locked --manifest-path c3trial/Cargo.toml --target-dir c3trial/target || die "build c3trial failed"
 B=c3trial/target/release/c3trial
 
-if [ -z "${IMPLS:-}" ]; then
-  IMPLS="fa-cpu"
-  if [ "$OS" = Darwin ]; then
-    IMPLS="$IMPLS fa-metal"
-    if [ -x "$MLX_PY" ]; then IMPLS="mlx-cpu mlx-gpu $IMPLS"; else echo "note: $MLX_PY not found, MLX skipped"; fi
-  elif command -v nvidia-smi >/dev/null; then
-    IMPLS="$IMPLS fa-cuda"
-  fi
-fi
-read -r -a IMPL_LIST <<< "$IMPLS"
 
 R=results/$(date +%Y%m%d-%H%M%S)
 mkdir -p "$R"
@@ -81,7 +91,7 @@ run_one() {
   local cmd
   case $impl in
     mlx-cpu | mlx-gpu) cmd=("$MLX_PY" -I mlx_side.py run "$seed" "${impl#mlx-}" "$R/$tag.json") ;;
-    fa-*) cmd=("$B" train --data data --seed "$seed" --device "${impl#fa-}" --out "$R/$tag.json") ;;
+    fa-cpu | fa-metal | fa-cuda) cmd=("$B" train --data data --seed "$seed" --device "${impl#fa-}" --out "$R/$tag.json") ;;
     *) die "unknown impl: $impl" ;;
   esac
   ${TIME[@]+"${TIME[@]}"} "${cmd[@]}" 2> "$R/$tag.time"
@@ -100,7 +110,7 @@ done
 if [ "${PROFILE:-0}" = 1 ]; then
   step "1 step の内訳を測る（seed 42 の並び・warmup 10・70 step の中央値）"
   for impl in "${IMPL_LIST[@]}"; do
-    case $impl in fa-*) "$B" profile --data data --device "${impl#fa-}" --steps 70 --warmup 10 --out "$R/profile_${impl#fa-}.jsonl" ;; esac
+    case $impl in fa-cpu | fa-metal | fa-cuda) "$B" profile --data data --device "${impl#fa-}" --steps 70 --warmup 10 --out "$R/profile_${impl#fa-}.jsonl" ;; esac
   done
 fi
 
