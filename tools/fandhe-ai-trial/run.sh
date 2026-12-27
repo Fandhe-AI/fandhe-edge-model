@@ -23,6 +23,8 @@ if [ -z "${IMPLS:-}" ]; then
     IMPLS="$IMPLS fa-cuda"
   fi
 fi
+# 下の read は先頭行しか読まないので、2 行目以降を黙って捨てないよう改行を拒む（#931）
+[[ $IMPLS != *$'\n'* ]] || die "IMPLS must be a single line"
 read -r -a IMPL_LIST <<< "$IMPLS"
 # 結果のファイル名・c3trial の --device・summarize.py の列に使うので、扱う実装だけを通す（#910）。
 # ビルドや results/ の作成より前に拒む

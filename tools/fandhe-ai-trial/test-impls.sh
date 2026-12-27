@@ -4,10 +4,11 @@
 set -u
 cd "$(dirname "$0")" || exit 1
 BASH_BIN=$(command -v bash)
-bin=$(mktemp -d)
+# 準備に失敗したら、空の $bin で trap や check へ進まないよう即終了する（#931）
+bin=$(mktemp -d) || exit 1
 trap 'rm -f "$bin/dirname" "$bin/uname"; rmdir "$bin"' EXIT
-ln -s "$(command -v dirname)" "$bin/dirname"
-ln -s "$(command -v uname)" "$bin/uname"
+ln -s "$(command -v dirname)" "$bin/dirname" || exit 1
+ln -s "$(command -v uname)" "$bin/uname" || exit 1
 fail=0
 
 check() { # check <IMPLS> <stderr に含まれるべき文字>
@@ -23,6 +24,7 @@ check "fa-evil" "unknown impl in IMPLS: fa-evil"
 check "fa-cpu fa-../x" "unknown impl in IMPLS: fa-../x"
 check "cpu" "unknown impl in IMPLS: cpu"
 check "   " "IMPLS is empty"
+check $'fa-cpu\nfa-evil' "IMPLS must be a single line"
 check "mlx-cpu mlx-gpu fa-cpu fa-metal fa-cuda" "git not found"
 [ "$fail" -eq 0 ] && echo "ok"
 exit "$fail"
